@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Literal
 
@@ -29,22 +29,27 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # Database
-    database_url: str = (
-        "postgresql+asyncpg://shortlist:shortlist_dev_change_me@localhost:5432/shortlist"
+    database_url: str = Field(
+        default="postgresql+asyncpg://shortlist:shortlist_dev_change_me@localhost:5432/shortlist",
+        repr=False,
     )
 
     # Auth
     auth_mode: Literal["trusted_network", "passcode"] = "trusted_network"
-    app_passcode: str | None = None
+    app_passcode: str | None = Field(default=None, repr=False)
     default_user_email: str = "default@local"
 
     # LLM Gateway (OpenAI-compatible)
     llm_base_url: str = "https://api.openai.com/v1"
-    llm_api_key: str = ""
+    llm_api_key: str = Field(default="", repr=False)
     llm_fast_model: str = "gpt-4o-mini"
     llm_deep_model: str = "gpt-4o"
     llm_custom_headers_json: str = "{}"
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_max_retries: int = Field(default=2, ge=0, le=5)
+    llm_model_pricing_json: str = "{}"
+    llm_default_input_usd_per_1m: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
+    llm_default_output_usd_per_1m: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
 
     # Fail-closed spend caps
     max_daily_tokens: int = Field(default=500_000, ge=0)
@@ -66,11 +71,49 @@ class Settings(BaseSettings):
             raise ValueError("LLM_CUSTOM_HEADERS_JSON must be a JSON object of string key/values")
         return raw
 
+    @field_validator("llm_model_pricing_json")
+    @classmethod
+    def validate_model_pricing_json(cls, value: str) -> str:
+        raw = value.strip() or "{}"
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ValueError("LLM_MODEL_PRICING_JSON must be valid JSON") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("LLM_MODEL_PRICING_JSON must be a JSON object mapping model IDs")
+        for model_id, entry in parsed.items():
+            if not isinstance(model_id, str) or not isinstance(entry, dict):
+                raise ValueError("Each LLM_MODEL_PRICING_JSON entry must be a JSON object")
+            for field in ("input_per_1m", "output_per_1m"):
+                if field not in entry:
+                    raise ValueError(f"Pricing entry for '{model_id}' missing '{field}'")
+                try:
+                    rate = Decimal(str(entry[field]))
+                except (InvalidOperation, ValueError) as exc:
+                    raise ValueError(
+                        f"Pricing '{field}' for '{model_id}' must be a valid decimal"
+                    ) from exc
+                if rate < 0:
+                    raise ValueError(f"Pricing '{field}' for '{model_id}' cannot be negative")
+        return raw
+
     @property
     def llm_custom_headers(self) -> dict[str, str]:
         """Return parsed custom HTTP headers for LLM requests."""
         parsed = json.loads(self.llm_custom_headers_json or "{}")
         return {str(k): str(v) for k, v in parsed.items()}
+
+    @property
+    def llm_model_pricing(self) -> dict[str, tuple[Decimal, Decimal]]:
+        """Return parsed per-model (input_per_1m, output_per_1m) USD pricing."""
+        parsed = json.loads(self.llm_model_pricing_json or "{}")
+        return {
+            str(model_id): (
+                Decimal(str(entry["input_per_1m"])),
+                Decimal(str(entry["output_per_1m"])),
+            )
+            for model_id, entry in parsed.items()
+        }
 
 
 @lru_cache

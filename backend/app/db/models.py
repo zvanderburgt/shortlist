@@ -61,10 +61,44 @@ class User(Base):
     candidate_profiles: Mapped[list[CandidateProfile]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
+    source_documents: Mapped[list[SourceDocument]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
     profile_claims: Mapped[list[ProfileClaim]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
     )
     jobs: Mapped[list[Job]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class SourceDocument(Base):
+    """Pasted or uploaded resume document with local-only raw text and redacted preview."""
+
+    __tablename__ = "source_documents"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    filename: Mapped[str] = mapped_column(
+        String(255), default="pasted-resume.txt", server_default="pasted-resume.txt", nullable=False
+    )
+    mime_type: Mapped[str] = mapped_column(
+        String(100), default="text/plain", server_default="text/plain", nullable=False
+    )
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False)
+    redacted_text: Mapped[str] = mapped_column(Text, nullable=False)
+    redacted_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    contact_header_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONBType, default=dict, nullable=False
+    )
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    uploaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="source_documents")
+    claims: Mapped[list[ProfileClaim]] = relationship(back_populates="source_document")
 
 
 class CandidateProfile(Base):
@@ -102,7 +136,12 @@ class ProfileClaim(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
     )
-    source_doc_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    source_doc_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey("source_documents.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
+    )
     category: Mapped[str] = mapped_column(String(32), nullable=False)
     employer_or_context: Mapped[str] = mapped_column(String(255), nullable=False)
     date_range: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -118,6 +157,7 @@ class ProfileClaim(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="profile_claims")
+    source_document: Mapped[SourceDocument | None] = relationship(back_populates="claims")
 
 
 class Job(Base):

@@ -12,6 +12,7 @@ from app.db.models import Base, new_claim_id
 
 EXPECTED_PHASE1_TABLES = {
     "users",
+    "source_documents",
     "candidate_profiles",
     "profile_claims",
     "jobs",
@@ -35,6 +36,12 @@ def test_every_user_owned_table_has_user_id_fk() -> None:
 
         fk_targets = {fk.target_fullname for fk in table.c.user_id.foreign_keys}
         assert "users.id" in fk_targets, f"{table_name}.user_id must reference users.id"
+
+
+def test_profile_claims_links_to_source_documents() -> None:
+    claims_table = Base.metadata.tables["profile_claims"]
+    fk_targets = {fk.target_fullname for fk in claims_table.c.source_doc_id.foreign_keys}
+    assert "source_documents.id" in fk_targets
 
 
 def test_jobs_and_resume_variants_unique_constraints() -> None:
@@ -61,14 +68,19 @@ def test_claim_id_format() -> None:
     assert len(claim_id) == 16
 
 
-def test_alembic_initial_revision_graph() -> None:
+def test_alembic_revision_graph() -> None:
     backend_root = Path(__file__).resolve().parent.parent
     alembic_cfg = Config(str(backend_root / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(backend_root / "alembic"))
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0001_initial_phase1_schema"]
-    rev = script.get_revision("0001_initial_phase1_schema")
-    assert rev is not None
-    assert rev.down_revision is None
+    assert heads == ["0002_add_source_documents"]
+
+    rev2 = script.get_revision("0002_add_source_documents")
+    assert rev2 is not None
+    assert rev2.down_revision == "0001_initial_phase1_schema"
+
+    rev1 = script.get_revision("0001_initial_phase1_schema")
+    assert rev1 is not None
+    assert rev1.down_revision is None

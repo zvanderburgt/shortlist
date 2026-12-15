@@ -12,6 +12,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.claims import router as claims_router
+from app.api.intake import router as intake_router
+from app.api.ops import router as ops_router
+from app.api.profile import router as profile_router
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
@@ -57,7 +61,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             factory = get_session_factory()
             async with factory() as session:
                 user = await ensure_default_user(session, email=settings.default_user_email)
-                logger.info("default_user_ready", user_id=str(user.id), email=user.email)
+                logger.info("default_user_ready", user_id=str(user.id))
         except Exception as exc:
             logger.warning("default_user_seed_skipped", error=str(exc))
 
@@ -120,6 +124,11 @@ def create_app() -> FastAPI:
             email=user.email,
             auth_mode=cfg.auth_mode,
         )
+
+    application.include_router(intake_router)
+    application.include_router(profile_router)
+    application.include_router(claims_router)
+    application.include_router(ops_router)
 
     return application
 

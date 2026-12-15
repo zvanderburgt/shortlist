@@ -1,0 +1,501 @@
+"""Configurable httpx OpenAI-compatible LLM client with retries, repair, and budget ledger."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import re
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, TypeVar
+
+import httpx
+import structlog
+from pydantic import BaseModel, ValidationError
+
+from app.config import Settings
+from app.llm.errors import LLMRequestError, StructuredOutputError
+from app.llm.ledger import LlmBudgetLedger
+from app.llm.pricing import compute_cost_usd, estimate_input_tokens
+
+logger = structlog.get_logger(__name__)
+
+T = TypeVar("T", bound=BaseModel)
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$", re.DOTALL | re.IGNORECASE)
+
+
+def build_chat_completions_url(base_url: str) -> str:
+    """Join `/chat/completions` cleanly while preserving custom path prefixes (e.g. OpenCode)."""
+    stripped = base_url.strip().rstrip("/")
+    if not stripped:
+        raise ValueError("LLM_BASE_URL must not be empty")
+    if stripped.endswith("/chat/completions"):
+        return stripped
+    return f"{stripped}/chat/completions"
+
+
+def _strip_json_code_fence(text: str) -> str:
+    match = _CODE_FENCE_RE.match(text.strip())
+    return match.group(1).strip() if match else text.strip()
+
+
+def _extract_usage_tokens(body: dict[str, Any]) -> tuple[int, int]:
+    usage = body.get("usage")
+    if not isinstance(usage, dict):
+        return 0, 0
+    prompt_tokens = usage.get("prompt_tokens")
+    if prompt_tokens is None:
+        prompt_tokens = usage.get("input_tokens", 0)
+    completion_tokens = usage.get("completion_tokens")
+    if completion_tokens is None:
+        completion_tokens = usage.get("output_tokens", 0)
+    try:
+        return max(0, int(prompt_tokens or 0)), max(0, int(completion_tokens or 0))
+    except (TypeError, ValueError):
+        return 0, 0
+
+
+def _extract_message_content(body: dict[str, Any]) -> str:
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise StructuredOutputError("LLM response contained no choices", error_code="empty_choices")
+    first = choices[0]
+    if not isinstance(first, dict):
+        raise StructuredOutputError("Invalid LLM choice payload", error_code="invalid_choice")
+    message = first.get("message")
+    if not isinstance(message, dict):
+        raise StructuredOutputError("LLM choice missing message", error_code="missing_message")
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [
+            item.get("text", "")
+            for item in content
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        ]
+        return "".join(parts)
+    raise StructuredOutputError("LLM message content was empty", error_code="empty_content")
+
+
+def _compute_backoff_seconds(attempt: int, retry_after_header: str | None) -> float:
+    if retry_after_header:
+        try:
+            retry_after = float(retry_after_header.strip())
+            if retry_after > 0:
+                return min(retry_after, 10.0)
+        except ValueError:
+            pass
+    base = min(0.5 * (2**attempt), 8.0)
+    return base + random.uniform(0.0, 0.25)
+
+
+@dataclass
+class AttemptOutcome:
+    """Result of one HTTP attempt (already recorded in llm_runs)."""
+
+    raw_content: str
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+    latency_ms: int
+    run_id: uuid.UUID
+
+
+@dataclass
+class StructuredCompletionResult[M: BaseModel]:
+    """Validated Pydantic model plus aggregate usage metadata across attempts."""
+
+    parsed: M
+    model_id: str
+    attempts: int
+    repair_used: bool
+    input_tokens: int
+    output_tokens: int
+    cost_usd: Decimal
+    latency_ms: int
+
+
+class OpenAICompatClient:
+    """Async httpx client for OpenAI-compatible endpoints (OpenCode, OpenAI, OpenRouter, Ollama)."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        ledger: LlmBudgetLedger,
+        *,
+        http_client: httpx.AsyncClient | None = None,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._settings = settings
+        self._ledger = ledger
+        self._http_client = http_client
+        self._sleep = sleep_fn
+
+    def _build_headers(self) -> dict[str, str]:
+        headers: dict[str, str] = {}
+        for key, value in self._settings.llm_custom_headers.items():
+            headers[key] = value
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        if self._settings.llm_api_key:
+            headers["Authorization"] = f"Bearer {self._settings.llm_api_key}"
+        return headers
+
+    async def _post_with_retries(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        user_id: uuid.UUID,
+        task_type: str,
+        model_id: str,
+        messages: list[dict[str, str]],
+        response_schema: type[BaseModel],
+        prompt_version: str | None,
+        prompt_hash: str | None,
+    ) -> tuple[AttemptOutcome, int]:
+        url = build_chat_completions_url(self._settings.llm_base_url)
+        headers = self._build_headers()
+        payload = {
+            "model": model_id,
+            "messages": messages,
+            "temperature": 0,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": response_schema.__name__,
+                    "schema": response_schema.model_json_schema(),
+                },
+            },
+        }
+        estimated_tokens = estimate_input_tokens(messages)
+        max_attempts = 1 + self._settings.llm_max_retries
+        attempts_made = 0
+
+        for attempt in range(max_attempts):
+            attempts_made += 1
+            run_id = await self._ledger.reserve_attempt(
+                user_id=user_id,
+                task_type=task_type,
+                model_id=model_id,
+                prompt_version=prompt_version,
+                prompt_hash=prompt_hash,
+                estimated_input_tokens=estimated_tokens,
+            )
+            started = time.monotonic()
+            finalized = False
+
+            try:
+                response = await client.post(url, headers=headers, json=payload)
+                latency_ms = int((time.monotonic() - started) * 1000)
+
+                if response.status_code == 200:
+                    try:
+                        body = response.json()
+                    except ValueError as exc:
+                        await self._ledger.finalize_attempt(
+                            run_id,
+                            status="error",
+                            input_tokens=0,
+                            output_tokens=0,
+                            cost_usd=Decimal("0"),
+                            latency_ms=latency_ms,
+                            error_code="invalid_http_json",
+                        )
+                        finalized = True
+                        raise LLMRequestError(
+                            "Upstream LLM returned non-JSON HTTP 200 payload.",
+                            status_code=200,
+                            error_code="invalid_http_json",
+                        ) from exc
+
+                    in_tok, out_tok = _extract_usage_tokens(body)
+                    cost = compute_cost_usd(model_id, in_tok, out_tok, self._settings)
+                    try:
+                        raw_content = _extract_message_content(body)
+                    except StructuredOutputError as exc:
+                        await self._ledger.finalize_attempt(
+                            run_id,
+                            status="validation_error",
+                            input_tokens=in_tok,
+                            output_tokens=out_tok,
+                            cost_usd=cost,
+                            latency_ms=latency_ms,
+                            error_code=exc.error_code,
+                        )
+                        finalized = True
+                        raise
+                    # Caller finalizes as succeeded or validation_error after Pydantic validation
+                    finalized = True
+                    return (
+                        AttemptOutcome(
+                            raw_content=raw_content,
+                            input_tokens=in_tok,
+                            output_tokens=out_tok,
+                            cost_usd=cost,
+                            latency_ms=latency_ms,
+                            run_id=run_id,
+                        ),
+                        attempts_made,
+                    )
+
+                error_code = f"http_{response.status_code}"
+                await self._ledger.finalize_attempt(
+                    run_id,
+                    status="http_error",
+                    input_tokens=0,
+                    output_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=latency_ms,
+                    error_code=error_code,
+                )
+                finalized = True
+                logger.warning(
+                    "llm_http_error",
+                    user_id=str(user_id),
+                    task_type=task_type,
+                    model_id=model_id,
+                    attempt=attempts_made,
+                    status_code=response.status_code,
+                )
+
+                if response.status_code in _RETRYABLE_STATUS_CODES and attempt < max_attempts - 1:
+                    delay = _compute_backoff_seconds(attempt, response.headers.get("Retry-After"))
+                    await self._sleep(delay)
+                    continue
+
+                raise LLMRequestError(
+                    f"Upstream LLM returned HTTP {response.status_code}.",
+                    status_code=response.status_code,
+                    error_code=error_code,
+                )
+
+            except httpx.TimeoutException as exc:
+                latency_ms = int((time.monotonic() - started) * 1000)
+                await self._ledger.finalize_attempt(
+                    run_id,
+                    status="timeout",
+                    input_tokens=0,
+                    output_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=latency_ms,
+                    error_code="timeout",
+                )
+                finalized = True
+                logger.warning(
+                    "llm_request_timeout",
+                    user_id=str(user_id),
+                    task_type=task_type,
+                    model_id=model_id,
+                    attempt=attempts_made,
+                )
+                if attempt < max_attempts - 1:
+                    await self._sleep(_compute_backoff_seconds(attempt, None))
+                    continue
+                raise LLMRequestError(
+                    "Upstream LLM request timed out.",
+                    error_code="timeout",
+                ) from exc
+
+            except httpx.TransportError as exc:
+                latency_ms = int((time.monotonic() - started) * 1000)
+                await self._ledger.finalize_attempt(
+                    run_id,
+                    status="error",
+                    input_tokens=0,
+                    output_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=latency_ms,
+                    error_code="transport_error",
+                )
+                finalized = True
+                logger.warning(
+                    "llm_transport_error",
+                    user_id=str(user_id),
+                    task_type=task_type,
+                    model_id=model_id,
+                    attempt=attempts_made,
+                )
+                if attempt < max_attempts - 1:
+                    await self._sleep(_compute_backoff_seconds(attempt, None))
+                    continue
+                raise LLMRequestError(
+                    "Upstream LLM transport failure.",
+                    error_code="transport_error",
+                ) from exc
+
+            finally:
+                if not finalized:
+                    latency_ms = int((time.monotonic() - started) * 1000)
+                    await self._ledger.finalize_attempt(
+                        run_id,
+                        status="error",
+                        input_tokens=0,
+                        output_tokens=0,
+                        cost_usd=Decimal("0"),
+                        latency_ms=latency_ms,
+                        error_code="unexpected_error",
+                    )
+
+        raise LLMRequestError("Exhausted LLM retry attempts.", error_code="retries_exhausted")
+
+    @staticmethod
+    def _validate_structured(
+        raw_content: str, response_schema: type[T]
+    ) -> tuple[T | None, str | None, str | None]:
+        cleaned = _strip_json_code_fence(raw_content)
+        try:
+            parsed_json = json.loads(cleaned)
+        except json.JSONDecodeError as exc:
+            msg = f"Invalid JSON syntax at line {exc.lineno}, col {exc.colno}: {exc.msg}"
+            return None, "invalid_json", msg
+
+        try:
+            validated = response_schema.model_validate(parsed_json)
+            return validated, None, None
+        except ValidationError as exc:
+            compact_errors = [
+                {
+                    "loc": ".".join(str(part) for part in err.get("loc", ())),
+                    "msg": err.get("msg", "validation error"),
+                    "type": err.get("type", "value_error"),
+                }
+                for err in exc.errors()[:10]
+            ]
+            return None, "schema_validation_error", json.dumps(compact_errors)
+
+    async def complete_structured(
+        self,
+        *,
+        user_id: uuid.UUID,
+        task_type: str,
+        messages: list[dict[str, str]],
+        response_schema: type[T],
+        model: str | None = None,
+        prompt_version: str | None = None,
+        prompt_hash: str | None = None,
+    ) -> StructuredCompletionResult[T]:
+        """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
+        model_id = (model or self._settings.llm_fast_model).strip()
+        if not model_id:
+            raise ValueError("LLM model ID must not be empty")
+
+        owns_client = self._http_client is None
+        client = self._http_client or httpx.AsyncClient(
+            timeout=httpx.Timeout(self._settings.llm_timeout_seconds)
+        )
+
+        total_attempts = 0
+        total_input_tokens = 0
+        total_output_tokens = 0
+        total_cost = Decimal("0")
+        total_latency_ms = 0
+        repair_used = False
+
+        try:
+            current_messages = list(messages)
+            for pass_idx in range(2):  # Pass 0: initial call; Pass 1: at most one targeted repair
+                effective_task = task_type if pass_idx == 0 else f"{task_type}:repair"
+                outcome, attempts = await self._post_with_retries(
+                    client=client,
+                    user_id=user_id,
+                    task_type=effective_task,
+                    model_id=model_id,
+                    messages=current_messages,
+                    response_schema=response_schema,
+                    prompt_version=prompt_version,
+                    prompt_hash=prompt_hash,
+                )
+                total_attempts += attempts
+                total_input_tokens += outcome.input_tokens
+                total_output_tokens += outcome.output_tokens
+                total_cost += outcome.cost_usd
+                total_latency_ms += outcome.latency_ms
+
+                validated, error_code, error_detail = self._validate_structured(
+                    outcome.raw_content, response_schema
+                )
+                if validated is not None:
+                    await self._ledger.finalize_attempt(
+                        outcome.run_id,
+                        status="succeeded",
+                        input_tokens=outcome.input_tokens,
+                        output_tokens=outcome.output_tokens,
+                        cost_usd=outcome.cost_usd,
+                        latency_ms=outcome.latency_ms,
+                        error_code=None,
+                    )
+                    logger.info(
+                        "llm_structured_succeeded",
+                        user_id=str(user_id),
+                        task_type=effective_task,
+                        model_id=model_id,
+                        prompt_version=prompt_version,
+                        prompt_hash=prompt_hash,
+                        input_tokens=outcome.input_tokens,
+                        output_tokens=outcome.output_tokens,
+                        cost_usd=str(outcome.cost_usd),
+                        latency_ms=outcome.latency_ms,
+                        repair_used=repair_used,
+                    )
+                    return StructuredCompletionResult(
+                        parsed=validated,
+                        model_id=model_id,
+                        attempts=total_attempts,
+                        repair_used=repair_used,
+                        input_tokens=total_input_tokens,
+                        output_tokens=total_output_tokens,
+                        cost_usd=total_cost,
+                        latency_ms=total_latency_ms,
+                    )
+
+                await self._ledger.finalize_attempt(
+                    outcome.run_id,
+                    status="validation_error",
+                    input_tokens=outcome.input_tokens,
+                    output_tokens=outcome.output_tokens,
+                    cost_usd=outcome.cost_usd,
+                    latency_ms=outcome.latency_ms,
+                    error_code=error_code,
+                )
+                logger.warning(
+                    "llm_structured_validation_failed",
+                    user_id=str(user_id),
+                    task_type=effective_task,
+                    model_id=model_id,
+                    error_code=error_code,
+                    pass_idx=pass_idx,
+                )
+
+                if pass_idx == 0:
+                    repair_used = True
+                    current_messages = [
+                        *messages,
+                        {"role": "assistant", "content": outcome.raw_content},
+                        {
+                            "role": "user",
+                            "content": (
+                                "Your previous JSON response failed schema validation with the "
+                                f"following error: {error_detail}\n"
+                                "Return ONLY corrected valid JSON strictly matching the schema. "
+                                "Do not fabricate or add claims not present in the redacted resume."
+                            ),
+                        },
+                    ]
+                    continue
+
+                raise StructuredOutputError(
+                    "LLM output failed structured schema validation after one repair attempt.",
+                    error_code=error_code or "schema_validation_error",
+                )
+        finally:
+            if owns_client:
+                await client.aclose()
+
+        raise StructuredOutputError("Unexpected end of structured completion loop.")
