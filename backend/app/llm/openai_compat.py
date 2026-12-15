@@ -11,13 +11,14 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 import httpx
 import structlog
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
+from app.llm.catalog import provider
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
@@ -157,6 +158,7 @@ class OpenAICompatClient:
         user_id: uuid.UUID,
         task_type: str,
         model_id: str,
+        slot: Literal["fast", "deep"],
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
         prompt_version: str | None,
@@ -167,7 +169,6 @@ class OpenAICompatClient:
         payload = {
             "model": model_id,
             "messages": messages,
-            "temperature": 0,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
@@ -176,11 +177,34 @@ class OpenAICompatClient:
                 },
             },
         }
-        if task_type == "connection_test":
-            payload["max_tokens"] = 32
+        vendor = provider(self._settings.llm_base_url)
+        mode = (
+            self._settings.llm_deep_thinking if slot == "deep" else self._settings.llm_fast_thinking
+        )
+        if mode != "default":
+            if vendor == "openrouter":
+                payload["reasoning"] = {"effort": mode}
+            elif mode in {"disabled", "enabled"}:
+                payload["thinking"] = {"type": mode}
+            else:
+                payload["reasoning_effort"] = mode
+
+        # Some reasoning models reject temperature, even at zero. Leave sampling
+        # to the provider. Hidden reasoning shares the visible completion budget.
+        modern = bool(re.match(r"^(?:gpt-[5-9]|o[134](?:-|$))", model_id))
+        thinking = mode not in {"default", "none", "disabled"} or (
+            mode == "default" and (modern or vendor in {"opencode", "opencode-go", "openrouter"})
+        )
+        estimate_out = 0
         estimated_tokens = estimate_input_tokens(messages)
         if task_type == "connection_test":
+            estimate_out = 2048 if mode == "default" or thinking else 256
             estimated_tokens += len(json.dumps(payload["response_format"]))
+        elif thinking:
+            estimate_out = 8192
+        if estimate_out:
+            limit = "max_completion_tokens" if vendor == "openai" or modern else "max_tokens"
+            payload[limit] = estimate_out
         max_attempts = 1 + self._settings.llm_max_retries
         attempts_made = 0
 
@@ -193,7 +217,7 @@ class OpenAICompatClient:
                 prompt_version=prompt_version,
                 prompt_hash=prompt_hash,
                 estimated_input_tokens=estimated_tokens,
-                estimated_output_tokens=payload.get("max_tokens", 0),
+                estimated_output_tokens=estimate_out,
             )
             started = time.monotonic()
             finalized = False
@@ -389,11 +413,15 @@ class OpenAICompatClient:
         messages: list[dict[str, str]],
         response_schema: type[T],
         model: str | None = None,
+        slot: Literal["fast", "deep"] = "fast",
         prompt_version: str | None = None,
         prompt_hash: str | None = None,
     ) -> StructuredCompletionResult[T]:
         """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
-        model_id = (model or self._settings.llm_fast_model).strip()
+        configured_model = (
+            self._settings.llm_deep_model if slot == "deep" else self._settings.llm_fast_model
+        )
+        model_id = (model or configured_model).strip()
         if not model_id:
             raise ValueError("LLM model ID must not be empty")
 
@@ -418,6 +446,7 @@ class OpenAICompatClient:
                     user_id=user_id,
                     task_type=effective_task,
                     model_id=model_id,
+                    slot=slot,
                     messages=current_messages,
                     response_schema=response_schema,
                     prompt_version=prompt_version,

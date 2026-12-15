@@ -14,12 +14,21 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from app.auth.deps import get_current_user
-from app.config import Settings, get_settings
+from app.config import Settings, Thinking, get_settings
 from app.db.models import User
-from app.llm.pricing import resolve_model_rates
+from app.llm.catalog import provider
+from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, resolve_model_rates
 
 CAPS = ("max_daily_requests", "max_daily_tokens", "daily_usd_cap", "monthly_usd_cap")
-FIELDS = ("llm_base_url", "llm_fast_model", "llm_deep_model", "llm_keyless_local", *CAPS)
+FIELDS = (
+    "llm_base_url",
+    "llm_fast_model",
+    "llm_deep_model",
+    "llm_keyless_local",
+    "llm_fast_thinking",
+    "llm_deep_thinking",
+    *CAPS,
+)
 
 
 class Rate(BaseModel):
@@ -27,13 +36,18 @@ class Rate(BaseModel):
     output_per_1m: Decimal = Field(ge=0, le=1000000)
 
 
-class Connection(BaseModel):
+class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
     llm_base_url: str = Field(max_length=1000)
+    llm_keyless_local: bool = False
+    api_key: SecretStr = Field(default=SecretStr(""), max_length=8192)
+
+
+class Connection(Credentials):
     llm_fast_model: str = Field(min_length=1, max_length=128)
     llm_deep_model: str = Field(min_length=1, max_length=128)
-    llm_keyless_local: bool = False
-    api_key: SecretStr = SecretStr("")
+    llm_fast_thinking: Thinking = "default"
+    llm_deep_thinking: Thinking = "default"
     fast_rate: Rate
     deep_rate: Rate
     max_daily_requests: int = Field(ge=0)
@@ -179,7 +193,19 @@ def public(cfg: Settings, problem: str | None) -> dict:
     if endpoint_issue(cfg.llm_base_url, cfg.llm_keyless_local):
         result["llm_base_url"] = ""
     for slot in ("fast", "deep"):
-        a, b = resolve_model_rates(getattr(cfg, f"llm_{slot}_model"), cfg)
+        mid = getattr(cfg, f"llm_{slot}_model")
+        a, b = resolve_model_rates(mid, cfg)
+        if mid in cfg.llm_model_pricing:
+            source = "Configured"
+        elif provider(cfg.llm_base_url) == "openai" and mid in BUILTIN_MODEL_PRICING_USD_PER_1M:
+            source = "OpenAI reference"
+        elif cfg.llm_default_input_usd_per_1m or cfg.llm_default_output_usd_per_1m:
+            a, b = cfg.llm_default_input_usd_per_1m, cfg.llm_default_output_usd_per_1m
+            source = "Configured defaults"
+        else:
+            a, b = "", ""
+            source = None
+        result[slot + "_source"] = source
         result[slot + "_rate"] = {"input_per_1m": str(a), "output_per_1m": str(b)}
     return {
         **result,
@@ -189,11 +215,27 @@ def public(cfg: Settings, problem: str | None) -> dict:
     }
 
 
-def candidate(current: Settings, body: Connection) -> Settings:
+def credentials(current: Settings, body: Credentials) -> Settings:
     same = body.llm_base_url == current.llm_base_url and not body.llm_keyless_local
     key = body.api_key.get_secret_value().strip()
     if not key and same:
         key = current.llm_api_key
+    if problem := endpoint_issue(body.llm_base_url, body.llm_keyless_local):
+        raise HTTPException(422, problem)
+    if not body.llm_keyless_local and not key_valid(key):
+        raise HTTPException(422, "Enter a provider key or choose a keyless local service.")
+    return current.model_copy(
+        update={
+            "llm_base_url": body.llm_base_url,
+            "llm_keyless_local": body.llm_keyless_local,
+            "llm_api_key": "" if body.llm_keyless_local else key,
+            "llm_custom_headers_json": current.llm_custom_headers_json if same else "{}",
+        }
+    )
+
+
+def candidate(current: Settings, body: Connection) -> Settings:
+    current = credentials(current, body)
     if body.llm_fast_model == body.llm_deep_model and body.fast_rate != body.deep_rate:
         raise HTTPException(422, "Use the same prices for identical model IDs.")
     rates = {
@@ -203,8 +245,6 @@ def candidate(current: Settings, body: Connection) -> Settings:
     cfg = current.model_copy(
         update={
             **body.model_dump(include=set(FIELDS)),
-            "llm_api_key": "" if body.llm_keyless_local else key,
-            "llm_custom_headers_json": current.llm_custom_headers_json if same else "{}",
             "llm_model_pricing_json": json.dumps(rates),
         }
     )

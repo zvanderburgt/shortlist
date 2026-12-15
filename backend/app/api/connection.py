@@ -14,7 +14,17 @@ from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
-from app.llm.connection import FIELDS, Connection, candidate, cipher, public, resolve
+from app.llm.catalog import discover
+from app.llm.connection import (
+    FIELDS,
+    Connection,
+    Credentials,
+    candidate,
+    cipher,
+    credentials,
+    public,
+    resolve,
+)
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.openai_compat import OpenAICompatClient
@@ -24,6 +34,52 @@ router = APIRouter(prefix="/api/connection", tags=["connection"])
 
 class Probe(BaseModel):
     ok: Literal[True]
+
+
+async def parse(request: Request, schema):
+    # FastAPI's default 422 payload can echo input, including an entire request.
+    if request.headers.get("content-type", "").split(";")[0] != "application/json":
+        raise HTTPException(415, "Use JSON for provider settings.")
+    try:
+        return schema.model_validate_json(await request.body())
+    except ValidationError as exc:
+        fields = {str(err["loc"][0]) for err in exc.errors(include_input=False) if err["loc"]}
+        if "consent" in fields:
+            raise HTTPException(422, "Confirm the model test before connecting.") from None
+        raise HTTPException(
+            422, "Check provider, model IDs, thinking options, prices and limits."
+        ) from None
+
+
+async def lookup(cfg: Settings) -> list[dict]:
+    try:
+        return await discover(cfg)
+    except httpx.HTTPStatusError as exc:
+        hint = {
+            401: "Check your provider key.",
+            403: "Check model list permissions (Models Read).",
+            429: "Provider rate limit reached. Try again later.",
+        }.get(exc.response.status_code, "Check the API base URL or enter model IDs manually.")
+        raise HTTPException(502, "Could not list models. " + hint) from None
+    except (ValueError, httpx.HTTPError, httpx.InvalidURL, TimeoutError, RecursionError):
+        raise HTTPException(
+            502, "No usable list. Check the endpoint or enter models manually."
+        ) from None
+
+
+@router.post("/models")
+async def models(
+    request: Request,
+    response: Response,
+    user: User = Depends(get_current_user),
+    base: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "no-store"
+    body = await parse(request, Credentials)
+    cfg = credentials(resolve(user, base)[0], body)
+    await db.commit()
+    return {"models": await lookup(cfg)}
 
 
 @router.get("")
@@ -44,18 +100,21 @@ async def connect(
     db: AsyncSession = Depends(get_db),
     factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
 ):
-    # FastAPI's default 422 payload can echo input, including an entire request.
-    if request.headers.get("content-type", "").split(";")[0] != "application/json":
-        raise HTTPException(415, "Use JSON for provider settings.")
-    try:
-        body = Connection.model_validate_json(await request.body())
-    except ValidationError as exc:
-        fields = {str(err["loc"][0]) for err in exc.errors(include_input=False) if err["loc"]}
-        if "consent" in fields:
-            raise HTTPException(422, "Confirm the model test before connecting.") from None
-        raise HTTPException(422, "Check model IDs, prices and spending limits.") from None
+    body = await parse(request, Connection)
     current, _ = resolve(user, base)
     cfg = candidate(current, body)
+    await db.commit()
+    selections = [
+        ("fast", cfg.llm_fast_model, cfg.llm_fast_thinking),
+        ("deep", cfg.llm_deep_model, cfg.llm_deep_thinking),
+    ]
+    if any(mode != "default" for _, _, mode in selections):
+        available = {m["id"]: m["modes"] for m in await lookup(cfg)}
+        for slot, mid, mode in selections:
+            if mode != "default" and mode not in available.get(mid, []):
+                raise HTTPException(
+                    422, f"Refresh the {slot} model or use provider default thinking."
+                )
     data = cfg.model_dump(
         mode="json",
         include={*FIELDS, "llm_api_key", "llm_custom_headers_json", "llm_model_pricing_json"},
@@ -67,19 +126,17 @@ async def connect(
         raise HTTPException(
             503, "Check APP_MASTER_KEY and the writable server key volume."
         ) from None
-    await db.commit()
-    test = cfg.model_copy(
-        update={"llm_max_retries": 0, "llm_timeout_seconds": min(cfg.llm_timeout_seconds, 20)}
-    )
+    test = cfg.model_copy(update={"llm_max_retries": 0})
     client = OpenAICompatClient(test, LlmBudgetLedger(factory, test))
-    for slot, model in [("fast", cfg.llm_fast_model), ("deep", cfg.llm_deep_model)]:
-        if slot == "deep" and cfg.llm_deep_model == cfg.llm_fast_model:
+    for slot, model, mode in selections:
+        if slot == "deep" and (model, mode) == selections[0][1:]:
             break
         try:
             await client.complete_structured(
                 user_id=user.id,
                 task_type="connection_test",
                 model=model,
+                slot=slot,
                 messages=[{"role": "user", "content": 'Return only this JSON: {"ok":true}'}],
                 response_schema=Probe,
             )
@@ -91,7 +148,8 @@ async def connect(
                 "http_403": "Check key and model permissions.",
                 "http_404": "Check base URL and model ID.",
                 "http_429": "Provider limit reached. Retry later.",
-                "timeout": "Provider timed out. Check connectivity.",
+                "timeout": "Provider timed out. Check connectivity or lower thinking effort.",
+                "empty_content": "Try less thinking effort or a different model.",
                 "transport_error": "Check the server address and TLS connection.",
             }.get(exc.error_code, "Check the model ID and JSON schema support.")
             raise HTTPException(502, f"{slot.title()} model test failed. {hint}") from None

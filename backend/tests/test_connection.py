@@ -187,3 +187,198 @@ async def test_provider_rejection_requires_reconnect(workspace):
         assert (await client.get("/api/profile")).status_code == 428
         assert (await client.post("/api/connection", json=BODY)).status_code == 200
         assert (await client.get("/api/profile")).status_code == 200
+
+
+CONSOLE = "https://opencode.ai/inference/openai/v1"
+LIST = "https://opencode.ai/inference/v1/models"
+DISCOVER = "/api/connection/models"
+ASTRA = "gpt-6.3-astra"
+FLASH = "deepseek-v4.1-flash"
+
+
+def console_model(mid, inputs, outputs, *, deepseek=False):
+    return {
+        "id": mid,
+        "type": "chat",
+        "api": {"chat-completions" if deepseek else "responses": {}},
+        "capabilities": {
+            "temperature": False,
+            "reasoning": {
+                "supported": True,
+                "toggle": deepseek,
+                "effort": ["low", "high", "max"]
+                if deepseek
+                else ["low", "medium", "high", "xhigh", "max"],
+            },
+        },
+        "cost": {
+            "text": {
+                "input": {"price": inputs, "overrides": [{"price": 99}]},
+                "output": {"price": outputs},
+            }
+        },
+    }
+
+
+@pytest.mark.parametrize("prefix", ["", "go/"])
+async def test_console_translates_text_models_and_discovery_is_read_only(workspace, prefix, caplog):
+    new, cfg = workspace
+    base = f"https://opencode.ai/inference/{prefix}openai/v1"
+    cfg.llm_base_url = base
+    cfg.llm_api_key = KEY
+    cfg.llm_custom_headers_json = '{"X-Private":"private-header"}'
+    data = [
+        console_model(ASTRA, 8, 40),
+        console_model("gpt-6.2-sol", 2, 10),
+        console_model(FLASH, 0.12, 0.48, deepseek=True),
+        {"type": "image", "id": "image"},
+        {"id": KEY},
+        {"id": "private-header"},
+        {"id": "bad\nvalue"},
+    ]
+    async with new() as client, respx.mock() as router:
+        route = router.get(f"https://opencode.ai/inference/{prefix}v1/models").respond(
+            json={"data": data}
+        )
+        result = await client.post(DISCOVER, json={"llm_base_url": base})
+        assert result.status_code == 200, result.text
+        rows = result.json()["models"]
+        assert [m["id"] for m in rows] == [ASTRA, "gpt-6.2-sol", FLASH]
+        assert rows[0]["modes"] == rows[1]["modes"] == ["low", "medium", "high", "xhigh", "max"]
+        assert rows[2]["modes"] == ["disabled", "enabled", "low", "high", "max"]
+        assert rows[2]["rate"] == {"input_per_1m": "0.12", "output_per_1m": "0.48"}
+        assert rows[0]["rate"]["input_per_1m"] == "8"
+        assert rows[0]["source"] == "Provider"
+        assert route.calls[0].request.headers["Authorization"] == "Bearer " + KEY
+        assert route.calls[0].request.headers["X-Private"] == "private-header"
+        assert not (await client.get("/api/connection")).json()["ready"]
+        assert len(router.calls) == 1
+        assert KEY not in result.text + caplog.text
+        assert "private-header" not in result.text + caplog.text
+
+
+async def test_slot_modes_save_reopen_and_job(workspace):
+    new, _ = workspace
+    body = BODY | {
+        "llm_base_url": CONSOLE,
+        "llm_fast_model": ASTRA,
+        "llm_deep_model": ASTRA,
+        "llm_fast_thinking": "low",
+        "llm_deep_thinking": "max",
+        "max_daily_tokens": 50000,
+    }
+    async with new() as client, respx.mock() as router:
+        router.get(LIST).respond(json={"data": [console_model(ASTRA, 8, 40)]})
+        post = router.post(CONSOLE + "/chat/completions").mock(
+            side_effect=[
+                response({"ok": True}),
+                response({"ok": True}),
+                response({"role_family": None, "required_skills": [], "preferred_skills": []}),
+            ]
+        )
+        for invalid in [{"consent": False}, {"llm_fast_thinking": "none"}]:
+            assert (await client.post("/api/connection", json=body | invalid)).status_code == 422
+        assert not post.called
+        saved = await client.post("/api/connection", json=body)
+        assert saved.status_code == 200, saved.text
+        async with new() as reopened:
+            current = (await reopened.get("/api/connection")).json()
+            assert current["llm_fast_thinking"] == "low" and current["llm_deep_thinking"] == "max"
+            result = await reopened.post(DISCOVER, json={"llm_base_url": CONSOLE})
+            assert result.status_code == 200
+            job = await reopened.post(
+                "/api/jobs/manual",
+                json={"title": "Developer", "company": "A", "description": "Build APIs"},
+            )
+            assert job.status_code == 201, job.text
+        requests = [json.loads(c.request.content) for c in post.calls]
+        assert [r["reasoning_effort"] for r in requests] == ["low", "max", "low"]
+        assert all("temperature" not in r and "max_tokens" not in r for r in requests)
+        assert requests[0]["max_completion_tokens"] >= 1024
+        assert requests[2]["max_completion_tokens"] >= requests[0]["max_completion_tokens"]
+
+
+async def test_discovery_auth_endpoint_isolation_local_and_limits(workspace):
+    new, cfg = workspace
+    cfg.auth_mode = "passcode"
+    cfg.app_passcode = "synthetic"
+    cfg.llm_api_key = KEY
+    cfg.llm_custom_headers_json = '{"X-Special":"private-header"}'
+    url = "http://ollama:11434/v1"
+    body = {"llm_base_url": url}
+    async with new() as client, respx.mock() as router:
+        assert (await client.post(DISCOVER, json=body)).status_code == 401
+        client.headers["X-Shortlist-Passcode"] = "synthetic"
+        assert (await client.post(DISCOVER, json=body)).status_code == 422
+        assert not router.calls
+        local = body | {"llm_keyless_local": True}
+        route = router.get(url + "/models").mock(
+            side_effect=[
+                httpx.Response(200, json={"data": [{"id": "gpt-4o"}, {"id": "gpt-4o"}]}),
+                httpx.Response(401, text=KEY),
+                httpx.Response(302, headers={"location": "https://elsewhere.example/"}),
+                httpx.Response(200, content=b" " * 4_000_001),
+            ]
+        )
+        result = await client.post(DISCOVER, json=local)
+        assert result.json()["models"] == [
+            {"id": "gpt-4o", "source": None, "rate": None, "modes": []}
+        ]
+        assert "Authorization" not in route.calls[0].request.headers
+        assert "X-Special" not in route.calls[0].request.headers
+        for _ in range(3):
+            failure = await client.post(DISCOVER, json=body | {"api_key": "new-synthetic"})
+            assert failure.status_code == 502 and KEY not in failure.text
+        assert route.calls[1].request.headers["Authorization"] == "Bearer new-synthetic"
+        assert "X-Special" not in route.calls[1].request.headers
+        assert len(router.calls) == 4
+
+
+async def test_legacy_encrypted_override_defaults_to_provider_thinking(workspace, test_env):
+    from app.llm.connection import cipher
+
+    new, cfg = workspace
+    factory, user, _, _ = test_env
+    legacy = {
+        "owner": str(user.id),
+        "llm_api_key": KEY,
+        "llm_base_url": URL,
+        "llm_keyless_local": False,
+        "llm_fast_model": "private-fast",
+        "llm_deep_model": "private-deep",
+        "llm_model_pricing_json": json.dumps({"private-fast": RATE, "private-deep": RATE}),
+        "llm_custom_headers_json": "{}",
+        "max_daily_requests": 7,
+        "max_daily_tokens": 4500,
+        "daily_usd_cap": "1",
+        "monthly_usd_cap": "3",
+    }
+    async with factory.begin() as session:
+        record = await session.get(User, user.id)
+        record.provider_ciphertext = (
+            cipher(cfg, create=True).encrypt(json.dumps(legacy).encode()).decode()
+        )
+    async with new() as client, respx.mock() as router:
+        saved = (await client.get("/api/connection")).json()
+        assert saved["ready"] and saved["max_daily_requests"] == 7
+        assert saved["llm_fast_thinking"] == saved["llm_deep_thinking"] == "default"
+        assert saved["fast_rate"] == RATE and KEY not in str(saved)
+        assert not router.calls
+        route = router.get(URL + "/models").respond(json={"data": [{"id": "private-fast"}]})
+        assert (await client.post(DISCOVER, json={"llm_base_url": URL})).status_code == 200
+        assert route.calls[0].request.headers["Authorization"] == "Bearer " + KEY
+
+
+async def test_probe_reserves_reasoning_before_inference(workspace):
+    new, _ = workspace
+    body = BODY | {
+        "llm_base_url": CONSOLE,
+        "llm_fast_model": ASTRA,
+        "llm_fast_thinking": "high",
+        "max_daily_tokens": 1000,
+    }
+    async with new() as client, respx.mock() as router:
+        router.get(LIST).respond(json={"data": [console_model(ASTRA, 8, 40)]})
+        result = await client.post("/api/connection", json=body)
+        assert result.status_code == 429
+        assert len(router.calls) == 1 and router.calls[0].request.method == "GET"

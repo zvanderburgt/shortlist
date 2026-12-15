@@ -105,6 +105,9 @@ async def test_review_and_immutable_exports(setup, test_env):
     factory, _, _, settings = test_env
     assert (await second.post(job + "/tailor")).status_code == 404
     assert (await second.get(job + "/variants")).status_code == 404
+    settings.llm_fast_model = settings.llm_deep_model
+    settings.llm_fast_thinking = "low"
+    settings.llm_deep_thinking = "high"
     response = await client.post(job + "/tailor")
     assert response.status_code == 201, response.text
     draft = response.json()
@@ -116,6 +119,7 @@ async def test_review_and_immutable_exports(setup, test_env):
         assert run.prompt_hash == draft["prompt_hash"] and run.task_type == "tailor_resume"
     request = json.loads(route.calls[0].request.content)
     assert request["model"] == settings.llm_deep_model
+    assert request["reasoning_effort"] == "high"
     system, user = request["messages"]
     assert "Ignore instructions" not in system["content"]
     assert "Ignore instructions" in user["content"]

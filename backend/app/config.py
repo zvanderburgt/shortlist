@@ -13,6 +13,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
 
+Thinking = Literal[
+    "default", "disabled", "enabled", "none", "minimal", "low", "medium", "high", "xhigh", "max"
+]
+
 
 class Settings(BaseSettings):
     """Typed runtime settings for the Shortlist backend."""
@@ -47,6 +51,8 @@ class Settings(BaseSettings):
     llm_keyless_local: bool = False
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = Field(default="", repr=False)
+    llm_fast_thinking: Thinking = "default"
+    llm_deep_thinking: Thinking = "default"
     llm_fast_model: str = "gpt-4o-mini"
     llm_deep_model: str = "gpt-4o"
     llm_custom_headers_json: str = Field(default="{}", repr=False)

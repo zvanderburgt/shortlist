@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { KeyRound, ShieldCheck } from "lucide-react";
 import { api, ApiError } from "./api";
 
-type Rate = { input_per_1m: string; output_per_1m: string };
+import {
+  ModelField,
+  type Model,
+  type Rate,
+  type Selection,
+} from "./ModelField";
 export interface ConnectionInfo {
   ready: boolean;
   problem: string | null;
@@ -11,6 +16,10 @@ export interface ConnectionInfo {
   llm_keyless_local: boolean;
   llm_fast_model: string;
   llm_deep_model: string;
+  llm_fast_thinking?: string;
+  llm_deep_thinking?: string;
+  fast_source?: string | null;
+  deep_source?: string | null;
   fast_rate: Rate;
   deep_rate: Rate;
   max_daily_tokens: number;
@@ -21,6 +30,7 @@ export interface ConnectionInfo {
 const presets = {
   OpenAI: "https://api.openai.com/v1",
   "OpenCode Console": "https://opencode.ai/inference/openai/v1",
+  OpenRouter: "https://openrouter.ai/api/v1",
   Local: "http://ollama:11434/v1",
   Custom: "",
 };
@@ -53,10 +63,26 @@ export function Connection({
     [error, setError] = useState(""),
     [testing, busy] = useState(false);
   const [requests, setRequests] = useState(String(initial.max_daily_requests));
-  const [models, setModels] = useState({
-    fast: initial.llm_fast_model,
-    deep: initial.llm_deep_model,
-  });
+  const saved = {
+    fast: {
+      id: initial.llm_fast_model,
+      mode: initial.llm_fast_thinking ?? "default",
+    },
+    deep: {
+      id: initial.llm_deep_model,
+      mode: initial.llm_deep_thinking ?? "default",
+    },
+  };
+  const [models, setModels] =
+    useState<Record<"fast" | "deep", Selection>>(saved);
+  const [catalog, setCatalog] = useState<Model[]>([]);
+  const [manual, setManual] = useState(new Map<string, Rate>());
+  const [looking, setLooking] = useState(false);
+  const [notice, notify] = useState("");
+  const [ready, setReady] = useState(true);
+  const [refresh, reload] = useState(0);
+  const pasted = useRef(false);
+  const active = useRef<AbortController | null>(null);
   const [advanced, expand] = useState(
     !initial.daily_usd_cap ||
       !initial.monthly_usd_cap ||
@@ -65,16 +91,85 @@ export function Connection({
       Number(initial.monthly_usd_cap) <= 0,
   );
   const reusable = initial.has_key && url === initial.llm_base_url && !local;
-  function changeUrl(value: string) {
-    setUrl(value);
-    setKey("");
+  const canList = Boolean(url && (local || reusable || key.trim()));
+  const staleMode = Object.values(models).some(
+    ({ id, mode }) =>
+      mode !== "default" &&
+      !catalog.find((m) => m.id === id)?.modes.includes(mode),
+  );
+  function clearList() {
+    active.current?.abort();
+    setCatalog([]);
+    notify("");
+    setLooking(false);
     allow(false);
+  }
+  function changeUrl(value: string, complete = false) {
+    clearList();
+    setUrl(value);
+    setReady(complete);
+    setKey("");
+    setManual(new Map());
     setModels(
       value === initial.llm_base_url
-        ? { fast: initial.llm_fast_model, deep: initial.llm_deep_model }
-        : { fast: "", deep: "" },
+        ? saved
+        : {
+            fast: { id: "", mode: "default" },
+            deep: { id: "", mode: "default" },
+          },
     );
   }
+
+  // Only a completed paste, blur, saved connection or explicit refresh starts a lookup.
+  useEffect(() => {
+    if (!ready || !canList) return;
+    const request = new AbortController();
+    active.current = request;
+    setLooking(true);
+    notify("");
+    allow(false);
+    const timer = setTimeout(async () => {
+      try {
+        const result = await api<{ models: Model[] }>(
+          "/connection/models",
+          {
+            llm_base_url: url,
+            llm_keyless_local: local,
+            api_key: local ? "" : key.trim(),
+          },
+          "POST",
+          request.signal,
+        );
+        if (request.signal.aborted) return;
+        setCatalog(result.models);
+        notify(
+          result.models.length +
+            (result.models.length === 1 ? " model" : " models") +
+            " available. Search by ID below.",
+        );
+        allow(false);
+      } catch (e) {
+        if (request.signal.aborted) return;
+        if (e instanceof ApiError && e.status === 401) {
+          lock();
+          return;
+        }
+        setCatalog([]);
+        notify(
+          e instanceof ApiError
+            ? e.message
+            : "Cannot load models. Enter model IDs and rates manually.",
+        );
+      } finally {
+        if (!request.signal.aborted) setLooking(false);
+      }
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
+  }, [ready, canList, url, local, key, refresh]);
+
   async function connect(form: HTMLFormElement) {
     const f = Object.fromEntries(new FormData(form));
     const rate = (s: string) => ({
@@ -90,6 +185,8 @@ export function Connection({
         api_key: local ? "" : key,
         llm_fast_model: f.fast,
         llm_deep_model: f.deep,
+        llm_fast_thinking: f.fastMode,
+        llm_deep_thinking: f.deepMode,
         fast_rate: rate("fast"),
         deep_rate: rate("deep"),
         consent,
@@ -132,7 +229,8 @@ export function Connection({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (consent && !testing) void connect(e.currentTarget);
+            if (consent && !testing && !looking && !staleMode)
+              void connect(e.currentTarget);
           }}
           onChange={(e) => {
             if (e.target.getAttribute("name") !== "consent") allow(false);
@@ -147,7 +245,7 @@ export function Connection({
                   onChange={(e) => {
                     const k = e.target.value as keyof typeof presets;
                     setProvider(k);
-                    changeUrl(presets[k]);
+                    changeUrl(presets[k], true);
                     setLocal(k === "Local");
                   }}
                 >
@@ -160,6 +258,7 @@ export function Connection({
                 API base URL
                 <input
                   type="url"
+                  onBlur={() => setReady(true)}
                   placeholder="https://provider.example/v1"
                   value={url}
                   required
@@ -181,6 +280,8 @@ export function Connection({
                 type="checkbox"
                 checked={local}
                 onChange={(e) => {
+                  clearList();
+                  setReady(true);
                   setLocal(e.target.checked);
                   setKey("");
                 }}
@@ -202,7 +303,20 @@ export function Connection({
                   type="password"
                   autoComplete="new-password"
                   value={key}
-                  onChange={(e) => setKey(e.target.value)}
+                  onPaste={() => {
+                    pasted.current = true;
+                  }}
+                  onChange={(e) => {
+                    clearList();
+                    setKey(e.target.value);
+                    setReady(
+                      pasted.current ||
+                        (e.nativeEvent as InputEvent).inputType ===
+                          "insertFromPaste",
+                    );
+                    pasted.current = false;
+                  }}
+                  onBlur={() => setReady(true)}
                   required={!reusable}
                   placeholder={
                     reusable
@@ -215,56 +329,72 @@ export function Connection({
                 </small>
               </label>
             )}
+            <div className="spread">
+              <small role="status">
+                {looking
+                  ? "Loading models…"
+                  : notice ||
+                    "Paste a key or leave the key field to list models. Listing does not run inference."}
+              </small>
+              <button
+                className="secondary"
+                type="button"
+                disabled={!canList || looking}
+                onClick={() => {
+                  setReady(true);
+                  reload((v) => v + 1);
+                }}
+              >
+                Refresh models
+              </button>
+            </div>
             <div className="columns">
-              {(["fast", "deep"] as const).map((s) => (
-                <fieldset key={s} className="stack inset">
-                  <label>
-                    {s === "fast" ? "Fast model" : "Deep model"}
-                    <input
-                      name={s}
-                      value={models[s]}
-                      onChange={(e) =>
-                        setModels({ ...models, [s]: e.target.value })
-                      }
-                      placeholder="Provider model ID"
-                      required
-                      maxLength={128}
-                    />
-                  </label>
-                  <div className="columns">
-                    {(["In", "Out"] as const).map((d) => (
-                      <label key={d}>
-                        {d === "In" ? "Input" : "Output"} USD
-                        <input
-                          key={url + ":" + models[s] + ":" + local}
-                          aria-label={s + " " + d + " USD per million tokens"}
-                          type="number"
-                          min="0"
-                          step="any"
-                          required
-                          name={s + d}
-                          defaultValue={
-                            local
-                              ? "0"
-                              : url === initial.llm_base_url &&
-                                  models[s] === initial[`llm_${s}_model`]
-                                ? initial[`${s}_rate`][
-                                    d === "In"
-                                      ? "input_per_1m"
-                                      : "output_per_1m"
-                                  ]
-                                : ""
-                          }
-                        />
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-              ))}
+              {(["fast", "deep"] as const).map((slot) => {
+                const selected = models[slot];
+                const found = catalog.find((m) => m.id === selected.id);
+                const override = manual.get(selected.id);
+                const priorSlot =
+                  url === initial.llm_base_url
+                    ? (["fast", "deep"] as const).find(
+                        (s) => saved[s].id === selected.id,
+                      )
+                    : undefined;
+                const prior = priorSlot && initial[`${priorSlot}_rate`];
+                const rate = override ??
+                  found?.rate ??
+                  prior ?? { input_per_1m: "", output_per_1m: "" };
+                const source = override
+                  ? "Manual"
+                  : (found?.source ??
+                    (priorSlot && prior?.input_per_1m
+                      ? (initial[`${priorSlot}_source`] ?? "Configured")
+                      : null));
+                return (
+                  <ModelField
+                    key={slot + url}
+                    slot={slot}
+                    selection={selected}
+                    options={catalog}
+                    rate={rate}
+                    source={source}
+                    change={(value) => {
+                      allow(false);
+                      setModels((prev) => ({ ...prev, [slot]: value }));
+                    }}
+                    edit={(value) => {
+                      allow(false);
+                      setManual((prev) =>
+                        new Map(prev).set(selected.id, value),
+                      );
+                    }}
+                  />
+                );
+              })}
             </div>
             <small>
-              Rates per million tokens. Check both prices when changing models.
-              Enter 0 only for free models.
+              Base estimates exclude cache discounts, context tiers and time
+              multipliers. Reasoning can add output tokens. Enter zero only for
+              free models.
             </small>
             <div className="columns">
               <label>
@@ -332,8 +462,8 @@ export function Connection({
                 checked={consent}
                 onChange={(e) => allow(e.target.checked)}
               />
-              I agree to test each distinct model once and save only if both
-              pass.
+              I agree to test each distinct model and thinking combination once
+              and save only if both pass.
             </label>
             {error && (
               <div className="warning" role="alert">
@@ -346,7 +476,11 @@ export function Connection({
                   Cancel
                 </button>
               )}
-              <button disabled={!consent || Number(requests) <= 0}>
+              <button
+                disabled={
+                  looking || staleMode || !consent || Number(requests) <= 0
+                }
+              >
                 {testing ? "Testing connection…" : "Test & save"}
               </button>
             </div>

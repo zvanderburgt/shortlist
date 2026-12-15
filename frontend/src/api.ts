@@ -154,9 +154,11 @@ export async function api<T>(
   path: string,
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
+  signal?: AbortSignal,
 ): Promise<T> {
   const res = await fetch("/api" + path, {
     method,
+    signal,
     headers: {
       ...(passcode ? { "X-Shortlist-Passcode": passcode } : {}),
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),

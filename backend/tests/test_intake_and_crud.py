@@ -31,6 +31,8 @@ async def test_paste_scrub_confirm_extract_and_claim_review_flow(
     test_env: tuple[async_sessionmaker[AsyncSession], User, User, Settings],
 ) -> None:
     factory, user_a, user_b, settings = test_env
+    settings.llm_fast_thinking = "low"
+    settings.llm_deep_thinking = "high"
 
     extracted_llm_json = json.dumps(
         {
@@ -163,6 +165,7 @@ async def test_paste_scrub_confirm_extract_and_claim_review_flow(
 
         assert extract_resp.status_code == 201
         outbound_body = llm_route.calls[0].request.content.decode("utf-8")
+        assert json.loads(outbound_body)["reasoning_effort"] == "low"
         for secret_pii in (
             "Taylor Chen",
             "taylor.chen@example.test",

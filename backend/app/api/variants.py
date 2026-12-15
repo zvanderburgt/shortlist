@@ -138,6 +138,7 @@ async def tailor(
     try:
         result = await client.complete_structured(
             user_id=uid,
+            slot="deep",
             task_type=prompt.task_type,
             messages=messages,
             response_schema=TailoringPlan,

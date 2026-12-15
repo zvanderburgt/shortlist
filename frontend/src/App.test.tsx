@@ -403,7 +403,9 @@ it("drops old endpoint secrets and clears rates when switching providers", async
     screen.getByLabelText<HTMLInputElement>("Requests per day").value,
   ).toBe("7");
   await user.click(await button("Cancel"));
-  expect(calls.filter((c) => c.body)).toHaveLength(0);
+  expect(
+    calls.filter((c) => c.body).map((c) => [c.path, c.body?.api_key]),
+  ).toEqual([["/connection/models", ""]]);
 });
 
 it("retains existing custom entries and saves multi-select choices with opt-in suggestions", async () => {
@@ -453,4 +455,138 @@ it("retains existing custom entries and saves multi-select choices with opt-in s
       other: "kept",
     },
   });
+});
+
+const catalog = {
+  models: [
+    {
+      id: "gpt-6.3-astra",
+      source: "Provider",
+      rate: { input_per_1m: "8", output_per_1m: "40" },
+      modes: ["low", "high", "max"],
+    },
+    {
+      id: "deepseek-v4.1-flash",
+      source: "Provider",
+      rate: { input_per_1m: "0.12", output_per_1m: "0.48" },
+      modes: ["enabled", "disabled", "low", "high", "max"],
+    },
+    { id: "private-model", source: null, rate: null, modes: [] },
+  ],
+};
+
+it("lists models on paste, shares rates and submits independent fast and deep settings", async () => {
+  responses["/connection"] = firstRun;
+  responses["/connection/models"] = catalog;
+  const user = userEvent.setup();
+  render(<App />);
+  await user.selectOptions(
+    await screen.findByLabelText("Provider"),
+    "OpenCode Console",
+  );
+  await user.click(screen.getByLabelText(/API key/));
+  await user.paste("synthetic");
+  await screen.findByText(/3 models available/);
+  expect(calls.filter((c) => c.body)).toHaveLength(1);
+  expect(calls.find((c) => c.path === "/connection/models")?.body).toEqual({
+    llm_base_url: "https://opencode.ai/inference/openai/v1",
+    api_key: "synthetic",
+    llm_keyless_local: false,
+  });
+  await user.type(
+    screen.getByLabelText("Fast model"),
+    "astra{ArrowDown}{Enter}",
+  );
+  await user.click(screen.getByLabelText("Deep model"));
+  await user.click(screen.getByRole("option", { name: /gpt-6.3-astra/ }));
+  expect(screen.getAllByText(/Provider · USD per million/)).toHaveLength(2);
+  expect(
+    screen.getByLabelText<HTMLInputElement>("fast In USD per million tokens")
+      .value,
+  ).toBe("8");
+  expect(
+    screen.getByLabelText<HTMLInputElement>("deep Out USD per million tokens")
+      .value,
+  ).toBe("40");
+  await user.selectOptions(screen.getByLabelText("Fast thinking"), "low");
+  await user.selectOptions(screen.getByLabelText("Deep thinking"), "max");
+  await user.click(await button("Use 20 requests per day"));
+  expect(calls.filter((c) => c.body)).toHaveLength(1);
+  await user.click(screen.getByLabelText(/I agree/));
+  responses["/connection"] = { ...firstRun, ready: true };
+  await user.click(await button("Test & save"));
+  await screen.findByRole("navigation");
+  expect(
+    calls.find((c) => c.path === "/connection" && c.body)?.body,
+  ).toMatchObject({
+    llm_fast_model: "gpt-6.3-astra",
+    llm_deep_model: "gpt-6.3-astra",
+    llm_fast_thinking: "low",
+    llm_deep_thinking: "max",
+    fast_rate: catalog.models[0].rate,
+    deep_rate: catalog.models[0].rate,
+  });
+});
+
+it("waits for blur, supports refresh and leaves unknown prices blank", async () => {
+  responses["/connection"] = firstRun;
+  responses["/connection/models"] = catalog;
+  const user = userEvent.setup();
+  render(<App />);
+  await user.type(await screen.findByLabelText(/API key/), "synthetic");
+  expect(calls.filter((c) => c.body)).toHaveLength(0);
+  await user.tab();
+  await screen.findByText(/3 models available/);
+  await user.click(screen.getByLabelText("Fast model"));
+  await user.click(screen.getByRole("option", { name: /private-model/ }));
+  expect(
+    screen.getByLabelText<HTMLInputElement>("fast In USD per million tokens")
+      .value,
+  ).toBe("");
+  expect(
+    screen.getByLabelText<HTMLSelectElement>("Fast thinking").options.length,
+  ).toBe(1);
+  responses["/connection/models"] = { models: [catalog.models[0]] };
+  await user.click(await button("Refresh models"));
+  await screen.findByText(/1 model.*available/);
+  expect(calls.filter((c) => c.body)).toHaveLength(2);
+});
+
+it("ignores a late saved-key lookup after switching to keyless local", async () => {
+  responses["/connection"] = { ...firstRun, has_key: true };
+  responses["/connection/models"] = { models: [catalog.models[2]] };
+  let finish!: (response: Response) => void;
+  const delayed = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const original = fetch;
+  const mock = vi.fn((url: RequestInfo | URL, init?: RequestInit) => {
+    if (
+      String(url).endsWith("/connection/models") &&
+      String(init?.body).includes("api.openai.com")
+    )
+      return delayed;
+    return original(url, init);
+  });
+  vi.stubGlobal("fetch", mock);
+  const user = userEvent.setup();
+  render(<App />);
+  await waitFor(() =>
+    expect(
+      mock.mock.calls.some(([url]) =>
+        String(url).endsWith("/connection/models"),
+      ),
+    ).toBe(true),
+  );
+  await user.selectOptions(screen.getByLabelText("Provider"), "Local");
+  await screen.findByText(/1 model.*available/);
+  expect(calls.find((c) => c.body)?.body).toEqual({
+    llm_base_url: "http://ollama:11434/v1",
+    llm_keyless_local: true,
+    api_key: "",
+  });
+  finish(Response.json(catalog));
+  await user.click(screen.getByLabelText("Deep model"));
+  expect(screen.queryByRole("option", { name: /gpt-6.3-astra/ })).toBeNull();
+  expect(screen.getByRole("option", { name: /private-model/ })).toBeTruthy();
 });

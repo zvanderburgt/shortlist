@@ -7,6 +7,20 @@ from fastapi import FastAPI
 app = FastAPI()
 
 
+@app.get("/v1/models")
+async def models():
+    return {
+        "data": [
+            {
+                "id": mid,
+                "pricing": {"input_per_1m": 0, "output_per_1m": 0},
+                "capabilities": {"reasoning": {"supported": True, "effort": ["low", "high"]}},
+            }
+            for mid in ("synthetic-fast", "synthetic-deep")
+        ]
+    }
+
+
 @app.post("/v1/chat/completions")
 async def complete(body: dict):
     task = body["response_format"]["json_schema"]["name"]

@@ -95,6 +95,7 @@ async def extract(
         result = await client.complete_structured(
             user_id=user_id,
             model=model,
+            slot="fast",
             task_type=prompt.task_type,
             messages=prompt.render_messages(job_json=job_json),
             response_schema=ExtractedJob,

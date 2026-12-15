@@ -263,6 +263,7 @@ async def extract_claims_from_confirmed_document(
     try:
         completion = await llm_client.complete_structured(
             user_id=user.id,
+            slot="fast",
             task_type=prompt.task_type,
             messages=messages,
             response_schema=ExtractedClaimsPayload,

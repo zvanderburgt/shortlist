@@ -794,3 +794,21 @@ iframe {
 .chips button:hover {
   background: #c4e4ce;
 }
+.setup .searchbox input {
+  padding-inline: 12px;
+}
+.setup .searchbox li {
+  overflow-wrap: anywhere;
+}
+.setup .searchbox small {
+  display: block;
+}
+.setup .inset {
+  min-width: 0;
+}
+.setup legend {
+  font-weight: 700;
+}
+.setup .spread small {
+  flex: 1 1 220px;
+}

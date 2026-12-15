@@ -41,29 +41,79 @@ your private backups. A populated database volume retains its original password.
 
 ### Connect a model
 
-Open **Connect your models** before entering the workspace. Choose the provider,
-enter its key and fast/deep model IDs, and check input and output prices in USD
-per million tokens. You can use one ID twice with identical prices. For OpenCode
-we recommend [Console](https://opencode.ai/docs/console/api/inference/) for
+1. Choose OpenCode Console, OpenAI, OpenRouter, Local or Custom. Paste the
+   provider key or finish typing and leave the key field. Shortlist lists
+   models automatically. **Ops → Model connection** reopens the list using
+   the saved key on the server. **Refresh models** retries discovery.
+2. Search **Fast model** for resume claims and job extraction. Choose **Deep
+   model** for tailoring. Each has its own **Thinking** selector. For example,
+   you can use the same model with low effort for extraction and high effort
+   for writing when it supports both. **Provider default** omits the thinking
+   parameter. If no levels are verified, only the default is offered.
+3. Review the price source and both base rates in **USD per million tokens**.
+   Both slots share one price for the same ID. Edit a rate if your contract
+   differs. When listing fails or a private model is missing, enter its exact
+   ID and prices manually. Enter zero only for a known free rate.
+4. Choose a positive daily request limit or click **Use 20 requests per day**.
+   Expand **Token and USD limits** to review the other caps. Zero pauses access.
+   Confirm **Test & save** to send one small JSON check per distinct combination
+   of model and thinking setting. Different modes on one model use two checks.
+   Only successful checks replace the saved connection. Each attempt counts
+   against your limits and may incur charges. No resume or profile is included.
+
+**How discovery works**
+
+The authenticated Shortlist route `POST /api/connection/models` makes a
+read-only model list request from the server. Discovery never runs inference
+or updates saved settings. The server rechecks explicit thinking options
+before testing. Keys and custom headers stay scoped to the selected provider.
+The server rejects redirects and limits provider metadata to 4 MB and 1,000
+returned models. A provider rejection during use (401, 403 or 404) returns
+you to setup.
+
+For OpenCode we recommend [Console](https://opencode.ai/docs/console/api/inference/) for
 general chat at `https://opencode.ai/inference/openai/v1`.
 [Go](https://opencode.ai/docs/console/go/) at
 `https://opencode.ai/inference/go/openai/v1` is intended for coding agents and
 requires special headers. Shortlist offers Custom for compatible endpoints.
 The server appends `/chat/completions` and requires JSON schema support.
 
-Choose a positive daily request limit or click **Use 20 requests per day**.
-Expand **Token and USD limits** to review the other caps. Zero pauses access.
-Confirm **Test & save** to send one small JSON check per distinct model.
-Each attempt counts against your selected limits and may incur charges, even
-if the next check fails. No resume or profile is included. Shortlist saves
-only after all checks pass. Use **Ops → Model connection** to reconnect.
-A provider rejection (401, 403 or 404) returns you to setup.
+[OpenCode model discovery](https://opencode.ai/docs/console/api/models)
+uses `/inference/v1/models` (Go uses `/inference/go/v1/models`). The key
+needs Models Read permission. [Console translates text models](https://opencode.ai/docs/console/models/)
+across protocols, including models whose native API is Responses.
+[OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list),
+[OpenRouter](https://openrouter.ai/docs/api_reference/models) and compatible
+servers use `/models` under the configured base URL. Shortlist converts
+OpenRouter per-token prices to per-million rates. Local and custom servers can
+supply `pricing.input_per_1m`, `pricing.output_per_1m` and an explicit
+`capabilities.reasoning.effort` list.
+
+When useful for a known provider, the server fetches the full public
+[models.dev catalog](https://models.dev/api.json) separately and caches
+reference data for an hour. No key, custom headers or private model IDs
+are included. Matching requires the exact provider and model ID. Built-in
+OpenAI reference prices are a final fallback for a few known OpenAI IDs.
+Custom and local endpoints skip public enrichment.
+
+Provider prices are base estimates. Cache discounts, context tiers, time
+multipliers and account-specific charges can change the bill. Reasoning shares
+the completion allowance with visible text and can increase output cost.
+Shortlist reserves up to 2,048 output tokens per test and 8,192 for explicit
+thinking on workspace calls. If a check fails, review the cap, try lower
+effort or choose a model supporting structured JSON. The gateway uses
+[OpenRouter reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
+[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+effort settings and [DeepSeek toggles](https://api-docs.deepseek.com/guides/thinking_mode/)
+on supported OpenCode models.
 
 For an unauthenticated local model, explicitly select **Keyless local service**
 and use a private address reachable from the API container. Its loopback
 address refers to the container itself. No key or custom headers are sent.
 Changing endpoints requires new credentials.
 
+Upgrading requires no database schema or `.env` changes. Existing connections
+use provider default thinking until you choose a mode and save.
 Existing usable environment settings open the workspace without an automatic
 test. See [the example](.env.example) for model IDs, caps, custom pricing and
 optional headers. Set `LLM_KEYLESS_LOCAL=true` for keyless local use.
@@ -142,8 +192,8 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
    If supporting evidence changes, generate a new draft. Optionally select
    a local header, create the export and download Markdown or print to PDF.
 5. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
-   runs. Costs depend on configured rates. Unknown models with zero default
-   rates show zero estimated spend. Use request and token limits as well.
+   runs. Costs depend on configured rates. Legacy environment models with zero default
+   rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
 
 ### Private deployment and live checks
 
@@ -425,8 +475,9 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 To exercise first run instead, start the API with an empty key,
 `LLM_KEYLESS_LOCAL=false` and `MAX_DAILY_REQUESTS=0` on a fresh test database.
-Choose Local, enter `http://127.0.0.1:18461/v1`, use synthetic model IDs,
-zero rates and positive limits, then approve the checks. Restart the API
+Choose Local and enter `http://127.0.0.1:18461/v1`. Select `synthetic-fast`
+and `synthetic-deep` from the fixture list. Verify zero rates, choose low and
+high effort respectively, set positive limits and approve the checks. Restart the API
 to verify saved settings persist. Run `python3 tests/test_upgrade.py` from
 the repository root for isolated Git upgrade tests with simulated Docker.
 
