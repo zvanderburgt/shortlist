@@ -1,243 +1,350 @@
-import { useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import {
+  BookmarkCheck,
+  UserRound,
+  BriefcaseBusiness,
+  FilePenLine,
+  Activity,
+  LockKeyhole,
+  ArrowUpRight,
+  RefreshCw,
+  LogOut,
+  LoaderCircle,
+} from "lucide-react";
+import {
+  api,
+  ApiError,
+  cost,
+  Data,
+  date,
+  readable,
+  Run,
+  unlock,
+  Usage,
+} from "./api";
 import { HealthIndicator } from "./components/HealthIndicator";
 import { useHealth } from "./hooks/useHealth";
-import type { HealthState, Phase1View } from "./types/api";
+import { ProfilePage } from "./Profile";
+import { Jobs } from "./Jobs";
+import { Tailor } from "./Tailor";
 
-interface NavItem {
-  id: Phase1View;
-  label: string;
-  shortLabel: string;
-  sessionHint: string;
-  description: string;
-  capabilities: string[];
-}
-
-const NAV_ITEMS: NavItem[] = [
-  {
-    id: "profile",
-    label: "Profile & Claims",
-    shortLabel: "Profile",
-    sessionHint: "Phase 1 · Session 2",
-    description:
-      "Paste resume text, preview and confirm deterministic PII redaction, and curate your verified Source-of-Truth Claims ledger plus search preferences.",
-    capabilities: [
-      "Deterministic contact-header PII scrub preview before any cloud LLM call",
-      "Editable profile_claims grouped by employer_or_context with CLM-* IDs",
-      "Target roles, Ontario/Canada-remote rules, and dealbreaker preferences",
-    ],
-  },
-  {
-    id: "jobs",
-    label: "Jobs",
-    shortLabel: "Jobs",
-    sessionHint: "Phase 1 · Session 3",
-    description:
-      "First-class Manual Paste-JD intake for LinkedIn, Indeed, Workday, and public ATS postings with HTML sanitization and explainable Stage 1–2 fit scoring.",
-    capabilities: [
-      "Plain-text HTML sanitization with untrusted JD prompt isolation",
-      "Hard-rule eligibility gate logging explicit filter_reason values",
-      "Explainable weighted fit breakdown stored in job_scores",
-    ],
-  },
-  {
-    id: "tailor",
-    label: "Tailor",
-    shortLabel: "Tailor",
-    sessionHint: "Phase 1 · Session 4",
-    description:
-      "Generate claim-traced, zero-fabrication resume bullet diffs with side-by-side original claim comparison, gap flags, and ATS print-to-PDF export.",
-    capabilities: [
-      "Same-context claim citations (source_claim_id) per proposed bullet",
-      "Side-by-side human diff gate with explicit gap flags",
-      "Auto-escaped single-column ATS HTML & Markdown print-to-PDF export",
-    ],
-  },
-  {
-    id: "ops",
-    label: "Ops",
-    shortLabel: "Ops",
-    sessionHint: "Phase 1 · Live Health",
-    description:
-      "Runtime health, database status, active auth mode, and upcoming llm_runs token/request/USD guardrail telemetry.",
-    capabilities: [
-      "Live /api/healthz API + PostgreSQL connectivity probe",
-      "Daily token, request, and USD fail-closed cap visibility (Session 2+)",
-      "Single-worker homelab footprint monitoring",
-    ],
-  },
-];
-
-function OpsDiagnosticsCard({
-  health,
-  onRefresh,
-}: {
-  health: HealthState;
-  onRefresh: () => void;
-}) {
+const pages = ["Profile & claims", "Jobs", "Tailor", "Ops"];
+const icons = [UserRound, BriefcaseBusiness, FilePenLine, Activity];
+function Brand() {
   return (
-    <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-100">Live Health Check</h2>
-          <p className="text-xs text-slate-400">Endpoint: GET /api/healthz</p>
-        </div>
-        <button
-          type="button"
-          onClick={onRefresh}
-          className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
-        >
-          Refresh now
-        </button>
-      </div>
-
-      <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-          <dt className="text-xs text-slate-400">API Status</dt>
-          <dd className="mt-1 font-mono text-sm font-semibold text-slate-100">
-            {health.kind === "loading"
-              ? "checking…"
-              : health.kind === "offline"
-                ? "offline"
-                : health.data.status}
-          </dd>
-        </div>
-
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-          <dt className="text-xs text-slate-400">PostgreSQL</dt>
-          <dd className="mt-1 font-mono text-sm font-semibold text-slate-100">
-            {health.kind === "ok" || health.kind === "degraded" ? health.data.database : "—"}
-          </dd>
-        </div>
-
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-          <dt className="text-xs text-slate-400">Auth Mode</dt>
-          <dd className="mt-1 font-mono text-sm font-semibold text-slate-100">
-            {health.kind === "ok" || health.kind === "degraded" ? health.data.auth_mode : "—"}
-          </dd>
-        </div>
-
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-          <dt className="text-xs text-slate-400">Version</dt>
-          <dd className="mt-1 font-mono text-sm font-semibold text-slate-100">
-            {health.kind === "ok" || health.kind === "degraded" ? `v${health.data.version}` : "—"}
-          </dd>
-        </div>
-      </dl>
-
-      {health.kind === "offline" && (
-        <p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-950/40 px-3 py-2 font-mono text-xs text-rose-200">
-          {health.error}
-        </p>
-      )}
-    </section>
-  );
-}
-
-export function App() {
-  const [activeView, setActiveView] = useState<Phase1View>("profile");
-  const { health, refresh } = useHealth();
-
-  const currentItem = NAV_ITEMS.find((item) => item.id === activeView) ?? NAV_ITEMS[0];
-
-  return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
-      {/* Top navigation header */}
-      <header className="sticky top-0 z-20 border-b border-slate-800 bg-slate-950/90 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/20 font-mono text-sm font-bold text-indigo-300 ring-1 ring-indigo-500/40">
-              SL
-            </div>
-            <div>
-              <div className="text-sm font-semibold tracking-tight text-slate-100">Shortlist</div>
-              <div className="hidden text-[11px] text-slate-400 sm:block">
-                Self-hosted job-search copilot
-              </div>
-            </div>
-          </div>
-
-          {/* Desktop navigation tabs */}
-          <nav aria-label="Primary" className="hidden items-center gap-1 md:flex">
-            {NAV_ITEMS.map((item) => {
-              const isActive = item.id === activeView;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveView(item.id)}
-                  className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
-                    isActive
-                      ? "bg-indigo-500/20 text-indigo-200 ring-1 ring-indigo-500/40"
-                      : "text-slate-300 hover:bg-slate-900 hover:text-slate-100"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          <HealthIndicator health={health} onRefresh={refresh} />
-        </div>
-      </header>
-
-      {/* Main workspace */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-6 pb-24 md:pb-8">
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h1 className="text-xl font-semibold tracking-tight text-slate-50">
-              {currentItem.label}
-            </h1>
-            <span className="rounded-md border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 font-mono text-xs text-slate-300">
-              {currentItem.sessionHint}
-            </span>
-          </div>
-          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-slate-300">
-            {currentItem.description}
-          </p>
-
-          <ul className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {currentItem.capabilities.map((cap) => (
-              <li
-                key={cap}
-                className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 text-xs leading-relaxed text-slate-300"
-              >
-                {cap}
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        {activeView === "ops" && <OpsDiagnosticsCard health={health} onRefresh={refresh} />}
-      </main>
-
-      {/* Mobile bottom navigation */}
-      <nav
-        aria-label="Mobile primary"
-        className="fixed inset-x-0 bottom-0 z-20 border-t border-slate-800 bg-slate-950/95 backdrop-blur md:hidden"
-      >
-        <div className="grid grid-cols-4">
-          {NAV_ITEMS.map((item) => {
-            const isActive = item.id === activeView;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveView(item.id)}
-                className={`flex flex-col items-center justify-center py-3 text-xs font-medium transition ${
-                  isActive
-                    ? "border-t-2 border-indigo-400 text-indigo-300"
-                    : "border-t-2 border-transparent text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {item.shortLabel}
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+    <div className="brand">
+      <span>
+        <BookmarkCheck size={25} />
+      </span>{" "}
+      Shortlist
     </div>
   );
 }
-
-export default App;
+export function App() {
+  const { health, refresh } = useHealth();
+  const [data, setData] = useState<Data>();
+  const [locked, setLocked] = useState(false),
+    [auth, setAuth] = useState("");
+  const [busy, setBusy] = useState("Opening workspace"),
+    [error, setError] = useState("");
+  const [view, setView] = useState(0),
+    [job, setJob] = useState("");
+  const heading = useRef<HTMLHeadingElement>(null);
+  function navigate(i: number) {
+    setView(i);
+    setError("");
+    window.scrollTo(0, 0);
+    requestAnimationFrame(() => heading.current?.focus());
+  }
+  function lock() {
+    unlock("");
+    setLocked(true);
+    setData(undefined);
+    setView(0);
+    setJob("");
+    setError("");
+  }
+  async function updateUsage() {
+    const usage = await api<Usage>("/ops/llm-usage");
+    setData((d) => d && { ...d, usage });
+  }
+  const run: Run = async (label, fn) => {
+    setBusy(label);
+    setError("");
+    try {
+      await fn();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) lock();
+      setError(
+        e instanceof ApiError
+          ? e.message
+          : "Connection interrupted. Check the API and try again.",
+      );
+    } finally {
+      setBusy("");
+      if (data) void updateUsage().catch(() => {});
+    }
+  };
+  function load() {
+    run("Opening workspace", async () => {
+      const me = await api<{ auth_mode: string }>("/me");
+      const [profile, claims, docs, jobs, usage] = await Promise.all([
+        api<Data["profile"]>("/profile"),
+        api<Data["claims"]>("/claims"),
+        api<Data["docs"]>("/intake/documents"),
+        api<Data["jobs"]>("/jobs"),
+        api<Usage>("/ops/llm-usage"),
+      ]);
+      setAuth(me.auth_mode);
+      setData({ profile, claims, docs, jobs, usage });
+      setLocked(false);
+    });
+  }
+  const initialized = useRef(false);
+  useEffect(() => {
+    if (!initialized.current) {
+      initialized.current = true;
+      load();
+    }
+  }, []);
+  if (!data)
+    return (
+      <main className="gate">
+        <Brand />
+        <div className="card">
+          <h1>{locked ? "Unlock workspace" : "Shortlist"}</h1>
+          {error && <p role="alert">{error}</p>}
+          {busy ? (
+            <p role="status">{busy}…</p>
+          ) : locked ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                unlock(String(new FormData(e.currentTarget).get("pass")));
+                load();
+              }}
+            >
+              <label>
+                Passcode
+                <input
+                  name="pass"
+                  required
+                  type="password"
+                  autoComplete="current-password"
+                />
+              </label>
+              <button>Unlock</button>
+            </form>
+          ) : (
+            <button onClick={load}>Try again</button>
+          )}
+        </div>
+      </main>
+    );
+  const { usage } = data;
+  const capped =
+    usage.daily_requests >= usage.max_daily_requests ||
+    usage.daily_tokens >= usage.max_daily_tokens ||
+    Number(usage.daily_cost_usd) >= Number(usage.daily_usd_cap) ||
+    Number(usage.monthly_cost_usd) >= Number(usage.monthly_usd_cap);
+  const patch = (part: Partial<Data>) => setData((d) => d && { ...d, ...part });
+  const nav = (
+    <nav aria-label="Workspace">
+      {pages.map((page, i) => {
+        const Icon = icons[i];
+        return (
+          <button
+            key={page}
+            aria-current={view === i ? "page" : undefined}
+            disabled={!!busy}
+            onClick={() => navigate(i)}
+          >
+            <Icon size={19} />
+            {page}
+            {i === 1 && data.jobs.length > 0 && (
+              <small>{data.jobs.length}</small>
+            )}
+          </button>
+        );
+      })}
+    </nav>
+  );
+  return (
+    <div className="shell">
+      <aside>
+        <Brand />
+        {nav}
+        <div className="sidefoot">
+          <button
+            className="meter"
+            disabled={!!busy}
+            onClick={() => navigate(3)}
+          >
+            <span className="spread">
+              Daily usage <ArrowUpRight size={16} />
+            </span>
+            <strong>
+              {cost(usage.daily_cost_usd)}{" "}
+              <small> / {cost(usage.daily_usd_cap)}</small>
+            </strong>
+            <progress
+              aria-label="Daily spend"
+              value={+usage.daily_cost_usd}
+              max={+usage.daily_usd_cap || 1}
+            />
+            <small>
+              {usage.daily_tokens.toLocaleString()} tokens ·{" "}
+              {usage.daily_requests} requests
+            </small>
+          </button>
+          <HealthIndicator health={health} onRefresh={refresh} />
+        </div>
+      </aside>
+      <main className="workspace">
+        <header className="spread">
+          <h1 ref={heading} tabIndex={-1}>
+            {pages[view]}
+          </h1>
+          <div className="row">
+            <span className="privacy">
+              <LockKeyhole size={14} />
+              Private workspace
+            </span>
+            {auth === "passcode" && (
+              <button className="ghost" onClick={lock} disabled={!!busy}>
+                <LogOut size={16} />
+                Lock
+              </button>
+            )}
+          </div>
+        </header>
+        {busy && (
+          <div className="notice" role="status">
+            <LoaderCircle className="animate-spin" size={19} />
+            {busy}…
+          </div>
+        )}
+        {error && (
+          <div className="notice warning" role="alert">
+            {error}
+            <button className="ghost" onClick={() => setError("")}>
+              Dismiss
+            </button>
+          </div>
+        )}
+        {capped && !error && (
+          <div className="warning mb-4" role="status">
+            Model calls paused. Check the limits in Ops. You can still edit
+            claims and export reviewed drafts.
+          </div>
+        )}
+        <fieldset disabled={!!busy} aria-label={pages[view]} aria-busy={!!busy}>
+          <div hidden={view !== 0}>
+            <ProfilePage
+              data={data}
+              patch={patch}
+              run={run}
+              next={() => navigate(1)}
+            />
+          </div>
+          <div hidden={view !== 1}>
+            <Jobs
+              data={data}
+              patch={patch}
+              run={run}
+              tailor={(id) => {
+                setJob(id);
+                navigate(2);
+              }}
+            />
+          </div>
+          <div hidden={view !== 2}>
+            <Tailor
+              data={data}
+              job={job}
+              choose={setJob}
+              run={run}
+              active={view === 2}
+              jobs={() => navigate(1)}
+            />
+          </div>
+          {view === 3 && (
+            <section className="stack">
+              <div className="spread">
+                <h2>Model usage</h2>
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    run("Refreshing", async () => {
+                      refresh();
+                      await updateUsage();
+                    })
+                  }
+                >
+                  <RefreshCw size={16} /> Refresh
+                </button>
+              </div>
+              <div className="columns">
+                {[
+                  [
+                    "Daily spend",
+                    cost(usage.daily_cost_usd),
+                    cost(usage.daily_usd_cap),
+                  ],
+                  [
+                    "Monthly spend",
+                    cost(usage.monthly_cost_usd),
+                    cost(usage.monthly_usd_cap),
+                  ],
+                  [
+                    "Daily tokens",
+                    usage.daily_tokens.toLocaleString(),
+                    usage.max_daily_tokens.toLocaleString(),
+                  ],
+                  [
+                    "Daily requests",
+                    usage.daily_requests,
+                    usage.max_daily_requests,
+                  ],
+                ].map(([name, v, max]) => (
+                  <div key={name} className="card">
+                    <p>{name}</p>
+                    <h2>
+                      {v} <small> / {max}</small>
+                    </h2>
+                  </div>
+                ))}
+              </div>
+              <p>
+                Access via {readable(auth)} ·{" "}
+                {health.kind === "ok"
+                  ? "Database connected · v" + health.data.version
+                  : "Check API connection"}{" "}
+                · Costs in USD
+              </p>
+              <h2>Recent runs</h2>
+              {!usage.recent_runs.length && <p>No provider requests yet.</p>}
+              {usage.recent_runs.map((r) => (
+                <article className="card spread" key={r.id}>
+                  <div>
+                    <strong>{readable(r.task_type)}</strong> · {r.model_id}
+                    <p>
+                      {date(r.created_at)} · {r.status} {r.error_code}
+                    </p>
+                  </div>
+                  <div>
+                    {cost(r.cost_usd)}
+                    <p>
+                      {r.input_tokens} in / {r.output_tokens} out ·{" "}
+                      {r.latency_ms ?? "—"} ms
+                    </p>
+                  </div>
+                </article>
+              ))}
+            </section>
+          )}
+        </fieldset>
+      </main>
+    </div>
+  );
+}

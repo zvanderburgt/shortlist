@@ -1,0 +1,185 @@
+export interface Claim {
+  id: string;
+  category: string;
+  employer_or_context: string;
+  claim_text: string;
+  date_range: string | null;
+  verified_by_user: boolean;
+}
+export interface DocumentInfo {
+  source_doc_id: string;
+  filename: string;
+  uploaded_at: string;
+  confirmed_at: string | null;
+}
+export interface Contact {
+  full_name: string | null;
+  emails: string[];
+  phones: string[];
+  postal_codes: string[];
+  urls: string[];
+}
+export interface Preview extends DocumentInfo {
+  redacted_text: string;
+  redacted_sha256: string;
+  contact_header: Contact;
+  warnings: string[];
+}
+export interface Profile {
+  version: number;
+  preferences: {
+    target_roles: string[];
+    target_locations: string[];
+    min_seniority: string | null;
+    max_seniority: string | null;
+    work_modes: string[];
+    canada_remote_ok: boolean;
+    min_salary_cad: number | null;
+    blocked_terms: string[];
+    blocked_companies: string[];
+    dealbreakers: string[];
+  };
+  expanded_roles: { adjacent?: string[] };
+  skill_aliases: Record<string, string[]>;
+}
+interface Skills {
+  matches: Record<string, string[]>;
+  gaps: string[];
+}
+export interface Job {
+  id: string;
+  title: string;
+  company: string;
+  work_mode: string | null;
+  location_raw: string | null;
+  source_url: string | null;
+  score: {
+    profile_version: number;
+    passed_hard_rules: boolean;
+    final_score: number | null;
+    breakdown_json: {
+      filter_reasons: string[];
+      unknowns: string[];
+      points?: Record<string, number>;
+      weights: Record<string, number>;
+      required: Skills;
+      preferred: Skills;
+      role: string;
+      practical: Record<string, boolean | null>;
+    };
+  };
+}
+export interface JobDetail extends Job {
+  description_plain: string;
+  extracted_json: Record<string, unknown>;
+}
+export interface Summary {
+  id: string;
+  job_id: string;
+  kind: "draft" | "export";
+  version_num: number;
+  profile_version: number;
+  created_at: string;
+  gap_flags_json: string[];
+}
+export interface Bullet {
+  id: string;
+  employer_or_context: string;
+  proposed_text: string;
+  eligible: boolean;
+  issues: string[];
+  originals: Claim[];
+}
+export interface Variant extends Summary {
+  validation_report_json: { bullets: Bullet[]; approved_bullet_ids: string[] };
+  rendered_html: string | null;
+  rendered_markdown: string | null;
+}
+export interface Usage {
+  daily_requests: number;
+  max_daily_requests: number;
+  daily_tokens: number;
+  max_daily_tokens: number;
+  daily_cost_usd: string;
+  daily_usd_cap: string;
+  monthly_cost_usd: string;
+  monthly_usd_cap: string;
+  recent_runs: {
+    id: string;
+    status: string;
+    task_type: string;
+    cost_usd: string;
+    latency_ms: number | null;
+    model_id: string;
+    input_tokens: number;
+    output_tokens: number;
+    created_at: string;
+    error_code: string | null;
+  }[];
+}
+export interface Data {
+  profile: Profile;
+  docs: DocumentInfo[];
+  claims: Claim[];
+  jobs: Job[];
+  usage: Usage;
+}
+export type Run = (label: string, fn: () => Promise<void>) => void;
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+let passcode = "";
+export function unlock(value: string) {
+  passcode = value;
+}
+export async function api<T>(
+  path: string,
+  body?: unknown,
+  method = body === undefined ? "GET" : "POST",
+): Promise<T> {
+  const res = await fetch("/api" + path, {
+    method,
+    headers: {
+      ...(passcode ? { "X-Shortlist-Passcode": passcode } : {}),
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  });
+  if (res.status === 204) return undefined as T;
+  const value = await res.json().catch(() => null);
+  if (!res.ok || !value) {
+    const detail = Array.isArray(value?.detail)
+      ? value.detail
+          .map(
+            (f: { loc: string[]; msg: string }) =>
+              f.loc.slice(1).join(" ") + ": " + f.msg,
+          )
+          .join(". ")
+      : value?.detail;
+    throw new ApiError(
+      res.status,
+      res.status === 429
+        ? "Model budget reached. Review limits in Ops before trying again."
+        : res.status === 401
+          ? "Enter your workspace passcode."
+          : detail || "Unable to load workspace. Check the API connection.",
+    );
+  }
+  return value;
+}
+export const cost = (v: string) =>
+  "$" + Number(v).toFixed(Number(v) > 0 && Number(v) < 0.01 ? 6 : 2);
+export const readable = (v: string) => v.replaceAll("_", " ");
+export const date = (v: string) =>
+  new Date(v).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+export const docName = (d: DocumentInfo) =>
+  d.filename + " · " + date(d.uploaded_at);

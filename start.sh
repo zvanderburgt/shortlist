@@ -1,0 +1,14 @@
+#!/bin/sh
+# Run from a private Shortlist checkout on the intended Docker host.
+set -eu
+cd "$(dirname "$0")"
+umask 077
+if [ ! -e .env ]; then
+    password=$(openssl rand -hex 24)
+    # Use a URL-safe password in both Postgres settings. Never replace a user's .env.
+    (set -C; sed -e "s/shortlist_dev_change_me/$password/g" \
+        -e 's/^LLM_API_KEY=.*/LLM_API_KEY=/' \
+        -e 's/^MAX_DAILY_REQUESTS=.*/MAX_DAILY_REQUESTS=0/' .env.example > .env)
+    echo 'Created .env. Set provider details and raise MAX_DAILY_REQUESTS to enable model calls.'
+fi
+docker compose up --build --detach --wait

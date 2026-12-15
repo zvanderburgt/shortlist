@@ -1,6 +1,6 @@
 # Shortlist
 
-**Self-hosted, low-footprint job-search copilot** with verified source-of-truth resume claims, explainable fit scoring, and zero-fabrication resume tailoring.
+**Self-hosted, low-footprint job-search copilot** with verified source-of-truth resume claims, explainable fit scoring, and claim-traced resume tailoring.
 
 Designed to run quietly on a modest Proxmox homelab server alongside existing services (under `~600 MB` RAM in Phase 1, `<= 1 GB` RAM with the Phase 2 overnight worker), accessed privately over Tailscale.
 
@@ -12,30 +12,102 @@ Designed to run quietly on a modest Proxmox homelab server alongside existing se
 Browser (Tailscale / LAN)
   └─► web (Caddy 2, 48 MB cap) ──► static React + TS + Tailwind SPA
         └─► /api/* ──► api (FastAPI, --workers 1, 256 MB cap)
-                         └─► postgres (pgvector/pgvector:pg16-alpine, 384 MB cap)
+                         └─► postgres (pgvector/pgvector:pg16, 384 MB cap)
 ```
 
 - **Backend (`backend/`):** Python 3.12+, FastAPI, async SQLAlchemy 2, Alembic, Pydantic v2, `structlog` (with secret/PII log scrubbing).
 - **Database:** PostgreSQL 16 + `pgvector` tuned for low RAM (`shared_buffers=96MB`, `max_connections=30`).
 - **LLM Gateway (`backend/app/llm/`):** Configurable `httpx` OpenAI-compatible client (OpenCode Console/Go, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
-- **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy (UI wiring for intake/jobs/tailor arrives in later Phase 1 sessions).
+- **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
 - **Coming in Phase 2:** Redis + ARQ overnight discovery worker, PDF/DOCX parsing, `pgvector` embeddings, and morning Discord digests.
 
-## Quickstart (Docker Compose)
+## Start Shortlist
 
-```bash
-cp .env.example .env
-# Edit .env with your LLM_BASE_URL, LLM_API_KEY, model IDs, and spend caps
-docker compose up -d --build
+On the intended private host, install Docker with Compose v2 and OpenSSL.
+From this checkout, run one command.
+
+```sh
+./start.sh
 ```
 
-By default `web` binds to `127.0.0.1:${WEB_PORT:-8080}` (ready for `tailscale serve` or a local reverse proxy). Verify health:
+Open http://127.0.0.1:8080. The script builds the three services, runs the
+migrations through the API entrypoint and waits for healthy containers. On a
+fresh checkout it creates a private `.env` with a random PostgreSQL password,
+an empty model key and `MAX_DAILY_REQUESTS=0`. This allows local onboarding
+without provider charges. It preserves an existing `.env`. Keep this file with
+your private backups. A populated database volume retains its original password.
 
-```bash
-curl http://127.0.0.1:8080/api/healthz
+Set your provider URL, key, model IDs, rates and caps in `.env` and rerun
+`./start.sh` to enable model calls. Use `docker compose down` to stop the stack
+and preserve the named data volume. The database contains private resume text,
+contact information and exports.
+
+### Use the workspace
+
+1. **Profile & claims** — Set roles, locations, work arrangements and pay.
+   Expand More preferences for seniority, aliases and exclusions. Paste a resume
+   and check the local contact header. Edit the preview and confirm the exact
+   text before extraction. Every edit clears consent.
+2. Verify individual facts. Saving edits returns a claim to draft. Use Add claim
+   to enter facts locally without a model call.
+3. **Jobs** — Paste a job posting, score it and open its matches, missing skills
+   and filtering reasons. The optional reference URL is never fetched.
+4. **Tailor** — Generate a draft or reopen one from history. Compare originals
+   and proposals and approve each desired item. Blocked items stay excluded.
+   If supporting evidence changes, generate a new draft. Optionally select
+   a local header, create the export and download Markdown or print to PDF.
+5. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
+   runs. Costs depend on configured rates. Unknown models with zero default
+   rates show zero estimated spend. Use request and token limits as well.
+
+### Private deployment and live checks
+
+Compose publishes only Caddy on `127.0.0.1:${WEB_PORT:-8080}`. The API and
+database stay internal. In `AUTH_MODE=trusted_network`, everyone with access
+shares the same account. Restrict tailnet access to the intended users.
+For an extra gate set `AUTH_MODE=passcode` and a nonempty `APP_PASSCODE` in
+`.env`, then restart with the script. The browser keeps the header in memory
+until Lock or reload. Use HTTPS outside loopback.
+
+On the authorized Shortlist host, inspect existing Serve routes before
+assigning the HTTPS endpoint. Use a dedicated host or route to avoid replacing
+an existing service. Adjust 8080 if you changed `WEB_PORT`.
+
+```sh
+docker compose config --quiet
+docker compose ps
+curl -fsS http://127.0.0.1:8080/api/healthz
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT extname, extversion FROM pg_extension"'
+tailscale serve status
+# Only on a dedicated, authorized endpoint
+tailscale serve --bg http://127.0.0.1:8080
+tailscale serve status
+docker stats --no-stream $(docker compose ps -q)
 ```
+
+Keep Funnel disabled and leave public ports closed. Test the private HTTPS
+address on a tailnet phone and desktop. Check the profile-to-PDF flow, inspect
+page breaks, restart and confirm history persists. Repeat memory and CPU
+measurements at idle and during tailoring. The Phase 1 target is under 600 MB
+combined. In particular, check for restarts under Caddy's 48 MiB cap.
+
+### Session 5 verification scope
+
+- Local PostgreSQL 16.10 with pgvector 0.8.1 passed upgrade, downgrade,
+  re-upgrade and Alembic schema comparison. The Compose file passed Compose
+  2.39.4 configuration validation. The image uses the published `pg16` tag.
+- Headless Chromium exercised synthetic intake through export with FastAPI,
+  PostgreSQL and a loopback model fixture. The production build ran behind
+  loopback Caddy with local upstream and port substitutions. Checks included
+  desktop and mobile widths, both auth modes, budget refusal, Markdown
+  download, the iframe print event and headless PDF generation.
+- A single post-flow Linux proportional set size (PSS) sample measured
+  PostgreSQL 41.90 MiB, API 91.67 MiB and Caddy 45.15 MiB, totaling 178.73 MiB.
+  This excludes the browser and mock provider. Peak load, container memory
+  accounting, Docker boot, Proxmox, Tailscale and physical devices remain
+  live checks. No provider was charged.
 
 ### OpenCode / OpenAI-Compatible Provider Setup
 
@@ -241,11 +313,37 @@ uv run alembic upgrade head
 
 ```bash
 cd frontend
-npm install
-npm run dev
+npm ci
+npm test
+npm run build
+npm run dev -- --host 127.0.0.1
 ```
 
 Vite proxies `/api/*` to `http://127.0.0.1:8000` during local development.
+
+### Synthetic connected smoke test
+
+Use an isolated development database with pgvector, migrated to head. Run the
+following in separate terminals in `backend/` alongside the Vite dev server.
+Set `DATABASE_URL` to that database. Use synthetic inputs only and leave custom
+provider headers empty.
+
+```sh
+uv run uvicorn tests.demo_provider:app --host 127.0.0.1 --port 18461
+```
+
+```sh
+LLM_BASE_URL=http://127.0.0.1:18461/v1 LLM_API_KEY=synthetic \
+LLM_CUSTOM_HEADERS_JSON='{}' MAX_DAILY_REQUESTS=10 \
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Enter Alex Maple and paste `Alex Maple alex@example.test` followed by
+`Lake Labs — Built Python APIs serving 1,500 users.` Review, extract and verify.
+Paste a Toronto hybrid backend developer job requiring Python and preferring
+Rust. Generate a draft. The 1.5k-user proposal should be selectable, while
+the invented Rust and 9,000-user proposal stays blocked. Approve only the
+supported change, select the synthetic header and check both exports.
 
 ## License
 

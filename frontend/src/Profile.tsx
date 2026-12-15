@@ -1,0 +1,705 @@
+import { useState } from "react";
+import {
+  ArrowRight,
+  Check,
+  Plus,
+  ShieldCheck,
+  SlidersHorizontal,
+  FileText,
+  BadgeCheck,
+  ChevronDown,
+  Trash2,
+  MapPin,
+  BriefcaseBusiness,
+} from "lucide-react";
+import {
+  api,
+  ApiError,
+  Claim,
+  Contact,
+  Data,
+  docName,
+  Preview,
+  Profile,
+  Run,
+} from "./api";
+import { Trail } from "./Trail";
+
+type Props = {
+  data: Data;
+  patch: (data: Partial<Data>) => void;
+  run: Run;
+  next: () => void;
+};
+const lines = (value: string) =>
+  value
+    .split("\n")
+    .map((v) => v.trim())
+    .filter(Boolean);
+const list = (value: string) =>
+  value
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+const levels = [
+  "intern",
+  "junior",
+  "intermediate",
+  "senior",
+  "lead",
+  "principal",
+  "executive",
+];
+function Preferences({
+  profile,
+  save,
+}: {
+  profile: Profile;
+  save: (p: Partial<Profile>) => void;
+}) {
+  const p = profile.preferences;
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = new FormData(e.currentTarget);
+        const get = (key: string) => String(f.get(key) || "").trim();
+        const aliases: Record<string, string[]> = {};
+        for (const line of lines(get("aliases"))) {
+          const [name, ...rest] = line.split("=");
+          if (name.trim()) aliases[name.trim()] = list(rest.join("="));
+        }
+        save({
+          preferences: {
+            ...p,
+            target_roles: list(get("roles")),
+            target_locations: lines(get("locations")),
+            work_modes: f.getAll("mode").map(String),
+            min_salary_cad: get("salary") ? Number(get("salary")) : null,
+            canada_remote_ok: f.has("remote"),
+            min_seniority: get("min") || null,
+            max_seniority: get("max") || null,
+            blocked_companies: list(get("blocked")),
+            blocked_terms: list(get("terms")),
+            dealbreakers: list(get("dealbreakers")),
+          },
+          expanded_roles: {
+            ...profile.expanded_roles,
+            adjacent: list(get("adjacent")),
+          },
+          skill_aliases: aliases,
+        });
+      }}
+    >
+      <div className="columns">
+        <label>
+          <span>
+            <BriefcaseBusiness size={16} />
+            Target roles
+          </span>
+          <input
+            name="roles"
+            placeholder="Backend developer, Designer"
+            defaultValue={p.target_roles.join(", ")}
+          />
+          <small>Separate roles with commas.</small>
+        </label>
+        <label>
+          <span>
+            <MapPin size={16} />
+            Preferred locations
+          </span>
+          <textarea
+            rows={1}
+            name="locations"
+            placeholder="Toronto, ON"
+            defaultValue={p.target_locations.join("\n")}
+          />
+          <small>One location per line.</small>
+        </label>
+      </div>
+      <div className="columns">
+        <fieldset>
+          <legend>Work arrangement</legend>
+          <div className="options">
+            {["remote", "hybrid", "onsite"].map((mode) => (
+              <label key={mode}>
+                <input
+                  name="mode"
+                  value={mode}
+                  type="checkbox"
+                  defaultChecked={p.work_modes.includes(mode)}
+                />
+                {mode}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        <label>
+          Minimum annual salary (CAD)
+          <input
+            type="number"
+            min="0"
+            name="salary"
+            placeholder="Optional"
+            defaultValue={p.min_salary_cad ?? ""}
+          />
+        </label>
+      </div>
+      <label className="check">
+        <input
+          type="checkbox"
+          name="remote"
+          defaultChecked={p.canada_remote_ok}
+        />
+        Include remote roles open to candidates across Canada
+      </label>
+      <details>
+        <summary>
+          More preferences <ChevronDown size={16} />
+        </summary>
+        <div className="columns">
+          {(["min", "max"] as const).map((k) => (
+            <label key={k}>
+              {k === "min" ? "Minimum" : "Maximum"} seniority
+              <select
+                name={k}
+                defaultValue={
+                  p[k === "min" ? "min_seniority" : "max_seniority"] ?? ""
+                }
+              >
+                <option value="">Any</option>
+                {levels.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <label>
+            Adjacent roles
+            <input
+              name="adjacent"
+              placeholder="Platform engineer, API developer"
+              defaultValue={
+                Array.isArray(profile.expanded_roles.adjacent)
+                  ? profile.expanded_roles.adjacent.join(", ")
+                  : ""
+              }
+            />
+          </label>
+          <label>
+            Blocked companies
+            <input
+              name="blocked"
+              defaultValue={p.blocked_companies.join(", ")}
+            />
+          </label>
+          <label>
+            Blocked terms
+            <input name="terms" defaultValue={p.blocked_terms.join(", ")} />
+          </label>
+          <label>
+            Dealbreakers
+            <input
+              name="dealbreakers"
+              defaultValue={p.dealbreakers.join(", ")}
+            />
+          </label>
+          <label>
+            Skill aliases
+            <textarea
+              name="aliases"
+              placeholder="Postgres = PostgreSQL, PG"
+              defaultValue={Object.entries(profile.skill_aliases)
+                .map(([n, a]) => n + " = " + a.join(", "))
+                .join("\n")}
+            />
+            <small>
+              One group per line. Separate alternatives with commas.
+            </small>
+          </label>
+        </div>
+      </details>
+      <div className="end">
+        <button>
+          Save & continue <ArrowRight size={17} />
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Intake({
+  data,
+  patch,
+  run,
+  done,
+}: Omit<Props, "next"> & { done: () => void }) {
+  const [draft, set] = useState<Preview>(),
+    [confirmed, confirm] = useState(false);
+  const [name, setName] = useState(""),
+    [text, setText] = useState(""),
+    [saved, setSaved] = useState(false);
+  function change(value?: Preview) {
+    set(value);
+    confirm(false);
+    setSaved(false);
+  }
+  async function persist(d: Preview) {
+    const latest = await api<Preview>(
+      "/intake/documents/" + d.source_doc_id + "/redaction",
+      { redacted_text: d.redacted_text, contact_header: d.contact_header },
+      "PATCH",
+    );
+    change(latest);
+    patch({
+      docs: data.docs.map((doc) =>
+        doc.source_doc_id === latest.source_doc_id ? latest : doc,
+      ),
+    });
+    setSaved(true);
+    return latest;
+  }
+  return (
+    <div className="stack">
+      {data.docs.length > 0 && (
+        <label>
+          Saved resumes
+          <select
+            value={draft?.source_doc_id || ""}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (!id) change();
+              else
+                run("Opening resume", async () =>
+                  change(await api<Preview>("/intake/documents/" + id)),
+                );
+            }}
+          >
+            <option value="">Paste a new resume</option>
+            {data.docs.map((d) => (
+              <option key={d.source_doc_id} value={d.source_doc_id}>
+                {docName(d)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!draft ? (
+        <form
+          className="stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run("Removing contact details", async () => {
+              const result = await api<Preview>("/intake/scrub-preview", {
+                raw_text: text,
+                full_name: name,
+                filename: "Resume " + (data.docs.length + 1),
+              });
+              change(result);
+              patch({ docs: [result, ...data.docs] });
+              setText("");
+              setName("");
+            });
+          }}
+        >
+          <label>
+            Full name
+            <input
+              required
+              value={name}
+              maxLength={200}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="As it appears on your resume"
+            />
+          </label>
+          <label>
+            Resume text
+            <textarea
+              rows={10}
+              required
+              maxLength={200000}
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Paste your resume here…"
+            />
+          </label>
+          <p className="row">
+            <ShieldCheck size={18} />
+            Your original stays on this server. Previewing is free and local.
+          </p>
+          <div className="end">
+            <button>
+              Preview redactions <ArrowRight size={16} />
+            </button>
+          </div>
+        </form>
+      ) : (
+        <>
+          <div className="info">
+            Remove any remaining personal details or identifiers. Only the
+            edited text below goes to the model. {draft.warnings.join(" ")}
+          </div>
+          <label>
+            Redacted text
+            <textarea
+              rows={10}
+              value={draft.redacted_text}
+              onChange={(e) =>
+                change({ ...draft, redacted_text: e.target.value })
+              }
+            />
+          </label>
+          <details>
+            <summary>
+              Local contact header <ChevronDown size={16} />
+            </summary>
+            <p>Used only when selected for export. Enter one value per line.</p>
+            <div className="columns">
+              {(Object.keys(draft.contact_header) as (keyof Contact)[]).map(
+                (key) => {
+                  const value = draft.contact_header[key];
+                  return (
+                    <label key={key}>
+                      {key.replace("_", " ")}
+                      <textarea
+                        rows={1}
+                        value={
+                          Array.isArray(value)
+                            ? value.join("\n")
+                            : (value ?? "")
+                        }
+                        onChange={(e) =>
+                          change({
+                            ...draft,
+                            contact_header: {
+                              ...draft.contact_header,
+                              [key]:
+                                key === "full_name"
+                                  ? e.target.value
+                                  : e.target.value.split("\n"),
+                            },
+                          })
+                        }
+                      />
+                    </label>
+                  );
+                },
+              )}
+            </div>
+          </details>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(e) => confirm(e.target.checked)}
+            />
+            I reviewed the redacted text and approve sending it to the model.
+          </label>
+          <div className="spread">
+            <button
+              className="secondary"
+              disabled={!draft.redacted_text.trim()}
+              onClick={() =>
+                run("Saving preview", async () => {
+                  await persist(draft);
+                })
+              }
+            >
+              {saved ? "Saved locally" : "Save locally"}
+            </button>
+            <button
+              disabled={!confirmed || !draft.redacted_text.trim()}
+              onClick={() =>
+                run("Extracting draft claims", async () => {
+                  const latest = await persist(draft);
+                  if (latest.redacted_text !== draft.redacted_text)
+                    throw new ApiError(
+                      409,
+                      "Saved text changed. Review the latest preview before sending.",
+                    );
+                  const body = {
+                    redacted_sha256: latest.redacted_sha256,
+                    confirm_redaction_reviewed: true,
+                  };
+                  await api(
+                    "/intake/documents/" + latest.source_doc_id + "/confirm",
+                    body,
+                  );
+                  const result = await api<{ claims: Claim[] }>(
+                    "/intake/extract-claims",
+                    { ...body, source_doc_id: latest.source_doc_id },
+                  );
+                  patch({ claims: [...result.claims, ...data.claims] });
+                  change();
+                  done();
+                })
+              }
+            >
+              Extract claims <ArrowRight size={16} />
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Claims({ data, patch, run, next }: Props) {
+  const [editing, edit] = useState<Claim | null>();
+  const [onlyDrafts, filter] = useState(false);
+  const verified = data.claims.filter((c) => c.verified_by_user).length;
+  return (
+    <div className="stack">
+      <div className="spread">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={onlyDrafts}
+            onChange={(e) => filter(e.target.checked)}
+          />
+          Needs review ({data.claims.length - verified})
+        </label>
+        <button className="secondary" onClick={() => edit(null)}>
+          <Plus size={15} />
+          Add claim
+        </button>
+      </div>
+      {editing !== undefined && (
+        <form
+          className="stack inset"
+          key={editing?.id ?? "new"}
+          onSubmit={(e) => {
+            e.preventDefault();
+            const f = Object.fromEntries(new FormData(e.currentTarget));
+            run("Saving claim", async () => {
+              const result = await api<Claim>(
+                "/claims" + (editing ? "/" + editing.id : ""),
+                {
+                  ...f,
+                  date_range: f.date_range || null,
+                  verified_by_user: false,
+                },
+                editing ? "PATCH" : "POST",
+              );
+              patch({
+                claims: editing
+                  ? data.claims.map((c) => (c.id === result.id ? result : c))
+                  : [result, ...data.claims],
+              });
+              edit(undefined);
+            });
+          }}
+        >
+          <label>
+            Employer or context
+            <input
+              required
+              name="employer_or_context"
+              defaultValue={editing?.employer_or_context}
+            />
+          </label>
+          <div className="columns">
+            <label>
+              Category
+              <select name="category" defaultValue={editing?.category}>
+                {["role", "project", "skill", "education", "metric"].map(
+                  (k) => (
+                    <option key={k}>{k}</option>
+                  ),
+                )}
+              </select>
+            </label>
+            <label>
+              Date range
+              <input
+                name="date_range"
+                defaultValue={editing?.date_range ?? ""}
+              />
+            </label>
+          </div>
+          <label>
+            Claim text
+            <textarea
+              name="claim_text"
+              required
+              defaultValue={editing?.claim_text}
+            />
+          </label>
+          <div className="end">
+            <button
+              type="button"
+              className="ghost"
+              onClick={() => edit(undefined)}
+            >
+              Cancel
+            </button>
+            <button>Save as draft</button>
+          </div>
+        </form>
+      )}
+      {!data.claims.length && (
+        <p>
+          Paste your resume or add an individual fact. Verify each claim before
+          using it for matching or tailoring.
+        </p>
+      )}
+      {data.claims
+        .filter((c) => !onlyDrafts || !c.verified_by_user)
+        .map((c) => (
+          <article className="inset stack" key={c.id}>
+            <div className="spread">
+              <strong>{c.employer_or_context}</strong>
+              <span className="tag">
+                {c.verified_by_user ? "Verified" : "Draft"}
+              </span>
+            </div>
+            <small>
+              {c.category} · {c.date_range || "No dates"}
+            </small>
+            <div>{c.claim_text}</div>
+            <div className="end">
+              <button
+                aria-label={"Delete " + c.claim_text}
+                className="ghost"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      "Delete this claim? Existing drafts using it will no longer export.",
+                    )
+                  )
+                    run("Deleting", async () => {
+                      await api("/claims/" + c.id, undefined, "DELETE");
+                      patch({
+                        claims: data.claims.filter((v) => v.id !== c.id),
+                      });
+                      edit(undefined);
+                    });
+                }}
+              >
+                <Trash2 size={16} />
+              </button>
+              <button
+                className="secondary"
+                onClick={() => {
+                  edit(c);
+                  document.querySelector("#profile-panel")?.scrollIntoView?.();
+                }}
+              >
+                Edit
+              </button>
+              <button
+                onClick={() =>
+                  run("Updating verification", async () => {
+                    const updated = await api<Claim>(
+                      "/claims/" + c.id + "/verify",
+                      { verified: !c.verified_by_user },
+                    );
+                    patch({
+                      claims: data.claims.map((v) =>
+                        v.id === c.id ? updated : v,
+                      ),
+                    });
+                  })
+                }
+              >
+                {c.verified_by_user ? "Unverify" : "Verify claim"}
+              </button>
+            </div>
+          </article>
+        ))}
+      {verified > 0 && (
+        <div className="end">
+          <button onClick={next}>
+            Go to jobs <ArrowRight size={16} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ProfilePage(props: Props) {
+  const { data, patch, run } = props;
+  const [step, setStep] = useState(
+    data.claims.length
+      ? 2
+      : data.docs.length || data.profile.version > 1
+        ? 1
+        : 0,
+  );
+  const count = data.claims.filter((c) => c.verified_by_user).length;
+  const steps = ["Preferences", "Resume", "Claims"];
+  const go = (i: number) => {
+    setStep(i);
+    window.scrollTo(0, 0);
+  };
+  const Icon = [SlidersHorizontal, FileText, BadgeCheck][step];
+  return (
+    <div className="stack">
+      <div className="hero">
+        <Trail />
+        <div>
+          <span className="eyebrow">YOUR PROFILE</span>
+          <h2>
+            {count
+              ? count + " verified claim" + (count === 1 ? "" : "s")
+              : "Build your profile"}
+          </h2>
+          <p>
+            {count
+              ? "Keep your experience up to date for better matches."
+              : "Set your preferences, import your resume and verify the facts behind every application."}
+          </p>
+        </div>
+      </div>
+      <div className="steps">
+        {steps.map((s, i) => (
+          <button
+            key={s}
+            aria-current={step === i ? "step" : undefined}
+            onClick={() => go(i)}
+          >
+            <span>
+              {[data.profile.version > 1, data.docs.length, count][i] ? (
+                <Check size={15} />
+              ) : (
+                i + 1
+              )}
+            </span>
+            {s}
+          </button>
+        ))}
+      </div>
+      <section className="card stack" id="profile-panel">
+        <div className="title">
+          <Icon size={21} />
+          <h2>
+            {["Search preferences", "Resume intake", "Review claims"][step]}
+          </h2>
+        </div>
+        <div hidden={step !== 0}>
+          <Preferences
+            key={data.profile.version}
+            profile={data.profile}
+            save={(payload) =>
+              run("Saving preferences", async () => {
+                patch({
+                  profile: await api<Profile>("/profile", payload, "PUT"),
+                });
+                go(1);
+              })
+            }
+          />
+        </div>
+        <div hidden={step !== 1}>
+          <Intake data={data} patch={patch} run={run} done={() => go(2)} />
+        </div>
+        <div hidden={step !== 2}>
+          <Claims {...props} />
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -338,7 +338,7 @@ def upgrade() -> None:
         op.execute(
             sa.text(
                 "INSERT INTO users (id, email, password_hash) "
-                "VALUES (:id, :email, NULL) "
+                "VALUES (CAST(:id AS uuid), :email, NULL) "
                 "ON CONFLICT (email) DO NOTHING"
             ).bindparams(id=DEFAULT_USER_ID, email=email)
         )
