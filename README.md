@@ -167,6 +167,57 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
   the requested minimum. Unknown factors and empty skill lists get half credit.
   Inspect `score.breakdown_json` for evidence IDs, gaps, unknowns and points.
 
+## Review and export a tailored resume (Session 4)
+
+Run `cd backend && uv run --offline pytest -q tests/test_variants.py` with the
+dev environment installed for a synthetic demo. The live example below uses
+the previous job's `$api` and `$id`. Tailoring can incur provider charges through
+`LLM_DEEP_MODEL`. Reviewing and rendering are local.
+
+1. Verify claims and remove personal information from their text and context.
+   The server omits claims with detected contact details, scrubs the job and
+   sends only the posting and eligible verified claims to `tailor_resume/v1`.
+   The scrubber is heuristic. Check unusual identifiers yourself.
+2. Request a draft and inspect every proposed change alongside its evidence.
+
+```bash
+draft=$(curl -fsS -X POST "$api/jobs/$id/tailor")
+variant=$(printf '%s' "$draft" | jq -r .id)
+printf '%s' "$draft" | jq '{profile_version, prompt_hash, gap_flags_json,
+  suggestions: .validation_report_json.bullets}'
+curl -fsS "$api/jobs/$id/variants" | jq .
+curl -fsS "$api/variants/$variant" | jq .
+```
+
+3. Compare `originals` with `proposed_text`. Check responsibility, scope and
+   the meaning of each metric. An eligible suggestion still needs your approval.
+   The optional summary has ID `summary` and follows the same rules. Choose
+   IDs in the desired order. The renderer groups bullets by employer or context.
+4. To include contact details, select your own document ID from
+   `GET /api/intake/documents` and add `contact_source_doc_id` to the JSON.
+   Omitting it produces a contact-free export. Replace the example selection
+   with the specific IDs you reviewed. Keep the output files private.
+
+```bash
+exported=$(curl -fsS -X POST "$api/variants/$variant/render" \
+  -H 'Content-Type: application/json' -d '{"approved_bullet_ids":["b1"]}')
+printf '%s' "$exported" | jq -er .rendered_markdown > resume.md
+printf '%s' "$exported" | jq -er .rendered_html > resume.html
+```
+
+Open the HTML locally and use Print → Save as PDF. Each successful render adds
+a new immutable version with the chosen IDs and rendered content, including any
+selected contact details. The draft and previous exports stay unchanged.
+
+Missing, unverified or cross-context citations block a proposal. The guard
+compares numbers and units, checks for new terms, and honors explicit skill
+aliases. Derived percentages or multipliers require math review. A flagged
+suggestion cannot be forced through with an approval ID. Correct and verify the
+underlying evidence, then generate a new draft. Empty, duplicate, unknown or
+blocked selections return 422. Changed or revoked evidence returns 409.
+Conservative text matching can reject valid paraphrases and miss changes in
+meaning. The full skill gazetteer remains planned for Phase 3.
+
 ## Local Development (Without Docker)
 
 ### Backend

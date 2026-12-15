@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ name or 'Resume' }}</title>
+<style>
+body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #171717;
+       font: 11pt/1.45 Arial, sans-serif; overflow-wrap: anywhere; }
+h1 { font-size: 21pt; margin: 0; }
+h2 { font-size: 13pt; border-bottom: 1px solid #777; margin-bottom: .4rem; }
+ul { padding-left: 1.2rem; margin-top: 0; }
+li { margin-bottom: .3rem; }
+@page { margin: 16mm; }
+@media print {
+  body { margin: 0; padding: 0; max-width: none; }
+  h1, h2 { break-after: avoid; }
+  li, header { break-inside: avoid; }
+}
+</style>
+</head>
+<body>
+<header>
+<h1>{{ name or 'Resume' }}</h1>
+{% if contacts %}<p>{{ contacts | join(' · ') }}</p>{% endif %}
+</header>
+<main>
+{% if summary %}<p>{{ summary }}</p>{% endif %}
+{% for context, bullets in sections.items() %}
+<section>
+<h2>{{ context }}</h2>
+<ul>
+{% for bullet in bullets %}<li>{{ bullet }}</li>{% endfor %}
+</ul>
+</section>
+{% endfor %}
+</main>
+</body>
+</html>

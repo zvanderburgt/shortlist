@@ -17,6 +17,7 @@ from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
+from app.api.variants import router as variants_router
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     application.include_router(profile_router)
     application.include_router(claims_router)
     application.include_router(ops_router)
+    application.include_router(variants_router)
 
     return application
 

@@ -278,6 +278,10 @@ class ResumeVariant(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    @property
+    def kind(self) -> str:
+        return self.tailoring_plan_json["kind"]
+
     job: Mapped[Job] = relationship(back_populates="resume_variants")
 
 
