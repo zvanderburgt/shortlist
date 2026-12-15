@@ -5,9 +5,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ClaimCategory = Literal["role", "project", "skill", "education", "metric"]
 
@@ -219,12 +219,18 @@ class ExtractClaimsResponse(BaseModel):
     usage: LlmUsageSummary
 
 
+Seniority = Literal["intern", "junior", "intermediate", "senior", "lead", "principal", "executive"]
+
+
 class ProfilePreferencesSchema(BaseModel):
     """Structured Phase 1 job-search preferences stored in candidate_profiles.preferences_json."""
 
     model_config = ConfigDict(extra="allow")
 
     target_roles: list[str] = Field(default_factory=list)
+    min_seniority: Seniority | None = None
+    max_seniority: Seniority | None = None
+    blocked_terms: list[str] = Field(default_factory=list)
     target_locations: list[str] = Field(default_factory=list)
     canada_remote_ok: bool = True
     work_modes: list[Literal["remote", "hybrid", "onsite"]] = Field(
@@ -234,6 +240,14 @@ class ProfilePreferencesSchema(BaseModel):
     dealbreakers: list[str] = Field(default_factory=list)
     blocked_companies: list[str] = Field(default_factory=list)
     notes: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def ordered_bounds(self):
+        levels = get_args(Seniority)
+        if self.min_seniority and self.max_seniority:
+            if levels.index(self.min_seniority) > levels.index(self.max_seniority):
+                raise ValueError("Minimum seniority exceeds maximum seniority")
+        return self
 
 
 class CandidateProfileUpdateRequest(BaseModel):

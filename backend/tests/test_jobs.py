@@ -1,0 +1,271 @@
+"""Offline manual intake and explainable ranking examples."""
+
+import asyncio
+import json
+from datetime import date, timedelta
+
+import httpx
+import pytest
+import respx
+from sqlalchemy import select
+
+from app.db.models import LlmRun
+from app.jobs.schemas import Facts, ManualJob
+from app.jobs.scoring import contains, hard_rules
+from app.prompts.loader import load_prompt
+from app.resume.schemas import ProfilePreferencesSchema
+from tests.conftest import _make_client_for_user
+
+POST = "/api/jobs/manual"
+BASE = {"company": "Lake Labs", "title": "Developer", "description": "Build data services."}
+
+
+def completion(**facts):
+    data = {"required_skills": [], "preferred_skills": [], "role_family": None, **facts}
+    return httpx.Response(
+        200,
+        json={
+            "choices": [{"message": {"content": json.dumps(data)}}],
+            "usage": {"prompt_tokens": 300, "completion_tokens": 85},
+        },
+    )
+
+
+async def test_ontario_rankings(test_env):
+    factory, alice, bob, settings = test_env
+    async with (
+        _make_client_for_user(factory, alice, settings) as client,
+        _make_client_for_user(factory, bob, settings) as other,
+        respx.mock() as router,
+    ):
+        endpoint = router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            side_effect=[
+                completion(
+                    location="Waterloo, ON",
+                    required_skills=["Java", "Rust"],
+                    role_family="Embedded Engineer",
+                ),
+                completion(
+                    location="Ottawa, Ontario",
+                    required_skills=["Python", "Go"],
+                    role_family="Backend Software Engineer",
+                    work_mode="hybrid",
+                ),
+                completion(
+                    location="Toronto, ON",
+                    required_skills=["Python", "PostgreSQL", "PG"],
+                    preferred_skills=["React"],
+                    role_family="Full Stack Developer",
+                    seniority="intermediate",
+                    work_mode="hybrid",
+                    canada_eligible=True,
+                    salary_max=130000,
+                ),
+            ]
+        )
+        await client.get("/api/profile")
+        result = await client.put(
+            "/api/profile",
+            json={
+                "preferences": {
+                    "target_roles": ["Full-Stack Developer"],
+                    "target_locations": ["Ontario"],
+                    "max_seniority": "senior",
+                    "min_salary_cad": 110000,
+                    "notes": "private-notes",
+                },
+                "expanded_roles": {"adjacent": ["Backend Developer"]},
+                "skill_aliases": {"Postgres": ["PostgreSQL", "PG"]},
+            },
+        )
+        assert result.json()["version"] == 2
+        for who, text, verified in [
+            (other, "Java", True),
+            (client, "Rust", False),
+            (client, "Python Postgres React JavaScript private-claim", True),
+        ]:
+            claim = await who.post(
+                "/api/claims",
+                json={
+                    "claim_text": text,
+                    "category": "skill",
+                    "employer_or_context": "local",
+                    "verified_by_user": verified,
+                },
+            )
+        evidence = claim.json()["id"]
+        jobs = []
+        for city, role, text in [
+            ("Waterloo", "Embedded", "Java and Rust"),
+            ("Ottawa", "Backend", "Hybrid Python and Go"),
+            (
+                "Toronto",
+                "Full-Stack",
+                "Intermediate hybrid Python and PostgreSQL, React preferred. "
+                "Open across Canada. Up to CAD 130000.",
+            ),
+        ]:
+            body = dict(
+                BASE,
+                title=f"<b>{role}</b>",
+                url=f"https://board.example/{city}?utm_medium=x",
+                description=f"<p>{city}, ON</p><script>hidden()</script>{text}",
+            )
+            result = await client.post(POST, json=body)
+            assert result.status_code == 201, result.text
+            jobs.append(result.json())
+        weak, adjacent, strong = jobs
+        assert weak["score"]["breakdown_json"]["required"]["gaps"] == ["Java", "Rust"]
+        assert adjacent["score"]["breakdown_json"]["role"] == "adjacent"
+        assert "canada_eligible" in adjacent["score"]["breakdown_json"]["unknowns"]
+        assert strong["score"]["profile_version"] == 2
+        assert strong["score"]["final_score"] == 100
+        parts = strong["score"]["breakdown_json"]
+        assert parts["points"] == {
+            "alignment": 20,
+            "required": 46.67,
+            "preferred": 20,
+            "practical": 13.33,
+        }
+        assert parts["required"]["matches"] == {"Python": [evidence], "PostgreSQL": [evidence]}
+        assert strong["title"] == "Full-Stack" and "<" not in strong["description_plain"]
+        assert weak["score"]["final_score"] < adjacent["score"]["final_score"] < 100
+        repeated = await client.post(
+            POST, json=dict(body, url="https://board.example/Toronto/#more")
+        )
+        assert repeated.status_code == 200 and repeated.json()["id"] == strong["id"]
+        ranked = (await client.get("/api/jobs")).json()
+        assert [j["id"] for j in ranked] == [j["id"] for j in reversed(jobs)]
+        assert "description_plain" not in ranked[0]
+        path = "/api/jobs/" + strong["id"]
+        assert (await client.get(path)).json()["score"]["final_score"] == 100
+        assert (await other.get(path)).status_code == 404
+        assert (await other.get("/api/jobs")).json() == []
+        assert endpoint.call_count == 3
+        for call in endpoint.calls:
+            payload = json.loads(call.request.content)
+            assert payload["model"] == settings.llm_fast_model
+            messages = payload["messages"]
+            assert "<job>" in messages[1]["content"]
+            for private in (
+                "private-notes",
+                "private-claim",
+                "board.example",
+                "hidden()",
+                "alice@",
+            ):
+                assert private not in str(messages)
+        async with factory() as db:
+            runs = (await db.scalars(select(LlmRun))).all()
+            assert len(runs) == 3
+            assert all(r.prompt_hash == load_prompt("extract_jd").prompt_hash for r in runs)
+
+
+async def test_filters_duplicates_and_unknowns(test_env):
+    factory, user, _, settings = test_env
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        await client.put(
+            "/api/profile",
+            json={
+                "preferences": {
+                    "blocked_companies": ["Lake Labs"],
+                    "dealbreakers": ["unpaid overtime"],
+                }
+            },
+        )
+        for change in [
+            {"description": "<script>only</script>"},
+            {"url": "javascript:foo()"},
+            {"company": "  "},
+            {"url": "https://user:pw@example.test"},
+        ]:
+            assert (await client.post(POST, json=BASE | change)).status_code == 422
+        blocked = await client.post(POST, json=dict(BASE, description="Requires unpaid overtime"))
+        score = blocked.json()["score"]
+        assert score["breakdown_json"]["filter_reasons"] == ["blocked_company", "blocked_term"]
+        assert score["final_score"] is None
+        assert not router.calls
+        endpoint = router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            side_effect=[completion(canada_eligible=False), completion()]
+        )
+        rejected = await client.post(POST, json=dict(BASE, company="US only"))
+        assert rejected.json()["score"]["filter_reason"] == "canada_ineligible"
+        results = await asyncio.gather(
+            *(client.post(POST, json=dict(BASE, company="New")) for _ in range(2))
+        )
+        assert sorted(r.status_code for r in results) == [200, 201]
+        assert results[0].json()["id"] == results[1].json()["id"]
+        assert endpoint.call_count == 2
+        ranked = (await client.get("/api/jobs")).json()
+        assert len(ranked) == 3 and ranked[0]["company"] == "New"
+        assert ranked[0]["score"]["passed_hard_rules"]
+
+
+async def test_invalid_extraction_and_budget_leave_no_partial_jobs(test_env):
+    factory, user, _, settings = test_env
+    settings.max_daily_requests = 2
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        endpoint = router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            return_value=completion(final_score=100)
+        )
+        assert (await client.post(POST, json=BASE)).status_code == 502
+        assert (await client.post(POST, json=BASE)).status_code == 429
+        assert endpoint.call_count == 2
+        assert (await client.get("/api/jobs")).json() == []
+
+
+@pytest.mark.parametrize(
+    "values,reason",
+    [
+        ({}, None),
+        ({"seniority": "junior"}, "below_min_seniority"),
+        ({"seniority": "lead"}, "above_max_seniority"),
+        ({"location": "Vancouver, BC", "work_mode": "hybrid"}, "location_conflict"),
+        ({"location": "Ontario", "work_mode": "hybrid"}, None),
+        ({"location": "Vancouver, BC", "work_mode": "remote", "canada_eligible": True}, None),
+        ({"work_mode": "onsite"}, "work_mode_conflict"),
+        ({"posted_at": date.today() - timedelta(days=31)}, "stale"),
+        ({"posted_at": date.today() - timedelta(days=30)}, None),
+    ],
+)
+def test_gate(values, reason):
+    prefs = ProfilePreferencesSchema(
+        target_locations=["Toronto, ON"], min_seniority="intermediate", max_seniority="senior"
+    )
+    assert hard_rules(ManualJob(**BASE), Facts(**values), prefs, date.today()) == (
+        [reason] if reason else []
+    )
+
+
+def test_skill_boundaries():
+    assert not contains("JavaScript", "Java")
+    assert not contains("C++", "C")
+    assert contains("C#, .NET, C++", "C++")
+
+
+async def test_reference_scope_and_manual_preflight(test_env):
+    factory, alice, bob, settings = test_env
+    body = dict(
+        BASE,
+        url="https://example.test/jobs?id=17",
+        canada_eligible=False,
+        description="&lt;script&gt;ignored&lt;/script&gt;<p>Build APIs</p>",
+    )
+    async with (
+        _make_client_for_user(factory, alice, settings) as client,
+        _make_client_for_user(factory, bob, settings) as other,
+        respx.mock() as router,
+    ):
+        invalid = await client.put(
+            "/api/profile",
+            json={"preferences": {"min_seniority": "lead", "max_seniority": "junior"}},
+        )
+        assert invalid.status_code == 422
+        first = (await client.post(POST, json=body)).json()
+        second = (await other.post(POST, json=body)).json()
+        assert first["description_plain"] == "Build APIs"
+        assert first["id"] != second["id"]
+        assert first["score"]["filter_reason"] == "canada_ineligible"
+        distinct = await client.post(POST, json=dict(body, url="https://example.test/jobs?id=18"))
+        assert distinct.status_code == 201
+        assert not router.calls

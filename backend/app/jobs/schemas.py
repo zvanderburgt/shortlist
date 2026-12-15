@@ -1,0 +1,145 @@
+"""Manual postings and the independent structured extraction contract."""
+
+import hashlib
+import html
+import json
+import unicodedata
+import uuid
+from datetime import date, datetime
+from typing import Annotated, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from bs4 import BeautifulSoup
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+from app.resume.schemas import Seniority
+
+
+def plain(value: str) -> str:
+    value = unicodedata.normalize("NFKC", html.unescape(value))
+    text = value
+    if "<" in value:
+        soup = BeautifulSoup(value, "html.parser")
+        for tag in soup(["script", "style", "template", "noscript", "iframe", "svg", "head"]):
+            tag.decompose()
+        text = soup.get_text(" ")
+    return " ".join(
+        "".join(" " if unicodedata.category(c).startswith("C") else c for c in text).split()
+    )
+
+
+class Facts(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    location: str | None = Field(None, min_length=1, max_length=255)
+    seniority: Seniority | None = None
+    work_mode: Literal["remote", "onsite", "hybrid"] | None = None
+    canada_eligible: bool | None = Field(None, strict=True)
+    posted_at: date | None = None
+
+    @field_validator("location")
+    @classmethod
+    def clean_location(cls, value):
+        if not value:
+            return None
+        cleaned = plain(value)
+        if len(cleaned) > 255:
+            raise ValueError("Location too long")
+        return cleaned or None
+
+
+class ManualJob(Facts):
+    title: str = Field(min_length=1, max_length=300)
+    company: str = Field(min_length=1, max_length=255)
+    description: str = Field(min_length=1, max_length=50000)
+    url: HttpUrl | None = None
+
+    @field_validator("title", "company", "description")
+    @classmethod
+    def sanitize(cls, value: str, info: ValidationInfo) -> str:
+        cleaned = plain(value)
+        limits = {"title": 300, "company": 255, "description": 50000}
+        if info.field_name == "company" and len(cleaned.casefold()) > 255:
+            raise ValueError("Company too long")
+        if not cleaned or len(cleaned) > limits[info.field_name]:
+            raise ValueError("Expected visible job text")
+        return cleaned
+
+    @field_validator("url")
+    @classmethod
+    def reference_only(cls, value):
+        if value and (value.username or value.password):
+            raise ValueError("Exclude credentials from job links")
+        return value
+
+    def identity(self) -> str:
+        if self.url:
+            parts = urlsplit(str(self.url))
+            query = sorted(
+                (k, v)
+                for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid"}
+            )
+            key = urlunsplit(
+                parts._replace(fragment="", query=urlencode(query), path=parts.path.rstrip("/"))
+            )
+        else:
+            key = json.dumps(
+                [self.title, self.company, self.description, self.location], ensure_ascii=False
+            ).casefold()
+        return hashlib.sha256(key.encode()).hexdigest()
+
+
+Skill = Annotated[str, Field(min_length=1, max_length=100)]
+Salary = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
+
+
+class ExtractedJob(Facts):
+    required_skills: list[Skill] = Field(max_length=100)
+    preferred_skills: list[Skill] = Field(max_length=100)
+    role_family: str | None = Field(max_length=150)
+    salary_min: Salary | None = None
+    salary_max: Salary | None = None
+
+    @model_validator(mode="after")
+    def validate_facts(self):
+        if self.salary_min is not None and self.salary_max is not None:
+            if self.salary_min > self.salary_max:
+                raise ValueError("Invalid salary range")
+        for term in [*self.required_skills, *self.preferred_skills, self.role_family or "unknown"]:
+            if plain(term) != term:
+                raise ValueError("Expected plain text")
+        return self
+
+
+class ScoreView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    profile_version: int
+    passed_hard_rules: bool
+    filter_reason: str | None
+    baseline_score: float | None
+    final_score: float | None
+    breakdown_json: dict
+    scored_at: datetime
+
+
+class JobView(BaseModel):
+    id: uuid.UUID
+    title: str
+    company: str
+    source_url: str | None
+    location_raw: str | None
+    work_mode: str | None
+    score: ScoreView
+
+
+class JobDetail(JobView):
+    description_plain: str
+    extracted_json: dict

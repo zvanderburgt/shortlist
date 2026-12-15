@@ -114,6 +114,59 @@ curl -sS -X PUT http://127.0.0.1:8000/api/profile \
 curl -sS http://127.0.0.1:8000/api/ops/llm-usage | jq .
 ```
 
+## Manual job ranking demo (Session 3)
+
+For an offline demo, run `cd backend && uv run pytest -q tests/test_jobs.py`.
+The synthetic profile has verified Python, Postgres and React evidence. The tests
+rank a Toronto full-stack opening first, an adjacent Ottawa backend role second,
+and a Waterloo embedded role third. A draft Rust claim and another user's Java
+claim provide no evidence. All provider responses are mocked.
+
+For a live API demo, verify claims and save preferences as above. A new posting
+that passes local checks uses the configured fast model and may incur charges.
+Use `http://127.0.0.1:8080/api` through Caddy or port 8000 for local Uvicorn.
+
+```bash
+api=http://127.0.0.1:8080/api
+job=$(curl -fsS "$api/jobs/manual" -H 'Content-Type: application/json' -d '{
+  "title": "Full-Stack Developer",
+  "company": "Example Lake Labs",
+  "url": "https://example.test/jobs/42",
+  "description": "<p>Toronto, ON. Intermediate hybrid role open to Canadian residents. Python and PostgreSQL required. React preferred. CAD 115000 to 130000 annually.</p>"
+}')
+id=$(echo "$job" | jq -r .id)
+curl -fsS "$api/jobs" | jq '.[] | [.title,.score.final_score,.score.filter_reason]'
+curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
+```
+
+- The optional HTTP(S) URL stays local and is never fetched. Only plain title,
+  company and description go into the delimited `extract_jd/v1` prompt. Remove
+  personal information from the pasted text before submitting it.
+- Each user gets one snapshot per normalized URL (ignoring fragments, common
+  tracking parameters and trailing slashes). Without a URL, identity uses title,
+  company, description and supplied location. A repeat returns HTTP 200 and the
+  original snapshot. A new job returns 201. Preference and claim edits do not
+  rescore past jobs.
+- Optional `location`, `work_mode`, `seniority`, `canada_eligible` and ISO
+  `posted_at` fields take precedence over extraction. The gate checks supplied
+  facts, blocked companies, blocked terms and dealbreakers before spending
+  tokens, then checks extracted facts. Explicit conflicts with allowed work
+  modes, geography, Canadian eligibility, seniority bounds or the 30-day age
+  limit appear last with null scores and saved reasons. Missing facts pass.
+  Use comma-separated locations such as `Toronto, ON`. Matching recognizes
+  ON/Ontario and does not calculate commuting distances.
+- In `PUT /api/profile`, set `preferences.min_seniority` and
+  `preferences.max_seniority` using intern, junior, intermediate, senior, lead,
+  principal or executive. Add top-level `"expanded_roles":{"adjacent":["Backend Developer"]}`
+  and `"skill_aliases":{"Postgres":["PostgreSQL","PG"]}` alongside preferences.
+- With embeddings off, proportional weights are 46.67 required, 20 preferred,
+  20 alignment and 13.33 practical. Skill coverage counts distinct matches in
+  verified claim text, with required skills taking precedence. Alignment gives
+  two-thirds to role (75% credit for adjacent) and one-third to level. Practical
+  fit averages location, eligibility, mode and whether annual CAD pay can reach
+  the requested minimum. Unknown factors and empty skill lists get half credit.
+  Inspect `score.breakdown_json` for evidence IDs, gaps, unknowns and points.
+
 ## Local Development (Without Docker)
 
 ### Backend
