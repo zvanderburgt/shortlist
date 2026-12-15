@@ -34,7 +34,10 @@ export interface Profile {
     max_seniority: string | null;
     work_modes: string[];
     canada_remote_ok: boolean;
-    min_salary_cad: number | null;
+    min_salary_cad: number | string | null;
+    hometown?: string | null;
+    commute_radius?: number | null;
+    commute_unit?: "km" | "minutes";
     blocked_terms: string[];
     blocked_companies: string[];
     dealbreakers: string[];
@@ -65,6 +68,15 @@ export interface Job {
       required: Skills;
       preferred: Skills;
       role: string;
+      commute?: {
+        from: string;
+        estimate: number | null;
+        source: string;
+        unit: string;
+        target: number;
+        straight_line_km: number | null;
+        credit: number | null;
+      } | null;
       practical: Record<string, boolean | null>;
     };
   };
@@ -118,6 +130,7 @@ export interface Usage {
   }[];
 }
 export interface Data {
+  locations: string[];
   profile: Profile;
   docs: DocumentInfo[];
   claims: Claim[];
@@ -165,7 +178,9 @@ export async function api<T>(
     throw new ApiError(
       res.status,
       res.status === 429
-        ? "Model budget reached. Review limits in Ops before trying again."
+        ? path === "/connection"
+          ? detail || "Test budget reached. Review the limits."
+          : "Model budget reached. Review limits in Ops before trying again."
         : res.status === 401
           ? "Enter your workspace passcode."
           : detail || "Unable to load workspace. Check the API connection.",

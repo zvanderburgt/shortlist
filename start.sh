@@ -9,6 +9,6 @@ if [ ! -e .env ]; then
     (set -C; sed -e "s/shortlist_dev_change_me/$password/g" \
         -e 's/^LLM_API_KEY=.*/LLM_API_KEY=/' \
         -e 's/^MAX_DAILY_REQUESTS=.*/MAX_DAILY_REQUESTS=0/' .env.example > .env)
-    echo 'Created .env. Set provider details and raise MAX_DAILY_REQUESTS to enable model calls.'
+    echo 'Created .env. Open Shortlist to connect a model and choose limits. No automatic provider calls.'
 fi
 docker compose up --build --detach --wait

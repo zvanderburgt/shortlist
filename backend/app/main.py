@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.claims import router as claims_router
+from app.api.connection import router as connection_router
 from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
 from app.api.ops import router as ops_router
@@ -23,6 +24,7 @@ from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.seed import ensure_default_user
 from app.db.session import check_db_connection, dispose_engine, get_db, get_session_factory
+from app.llm.connection import configured
 from app.logging import configure_logging
 
 logger = structlog.get_logger(__name__)
@@ -127,12 +129,16 @@ def create_app() -> FastAPI:
             auth_mode=cfg.auth_mode,
         )
 
-    application.include_router(intake_router)
-    application.include_router(jobs_router)
-    application.include_router(profile_router)
-    application.include_router(claims_router)
-    application.include_router(ops_router)
-    application.include_router(variants_router)
+    application.include_router(connection_router)
+    for router in (
+        intake_router,
+        jobs_router,
+        profile_router,
+        claims_router,
+        ops_router,
+        variants_router,
+    ):
+        application.include_router(router, dependencies=[Depends(configured)])
 
     return application
 

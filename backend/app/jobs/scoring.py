@@ -5,6 +5,7 @@ from datetime import date
 from typing import get_args
 
 from app.db.models import ProfileClaim
+from app.jobs.commute import commute_fit
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema, Seniority
 
@@ -45,6 +46,8 @@ def geography(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
             return True
         if actual <= target and actual - {"ontario", "canada"}:
             return True
+    if prefs.hometown and prefs.commute_radius:
+        return None
     # A province alone can't disprove a city match. Remote may still be possible.
     if job.work_mode not in ("onsite", "hybrid"):
         return None
@@ -91,7 +94,11 @@ def role_key(role: str) -> str:
 
 
 def baseline(
-    job: ExtractedJob, profile: CandidateProfileUpdateRequest, claims: list[ProfileClaim]
+    job: ExtractedJob,
+    profile: CandidateProfileUpdateRequest,
+    claims: list[ProfileClaim],
+    *,
+    posting: ManualJob | None = None,
 ) -> dict:
     prefs = profile.preferences
     aliases = {}
@@ -148,11 +155,21 @@ def baseline(
         "work_mode": True if job.work_mode and prefs.work_modes else None,
         "salary": salary,
     }
+    commute = commute_fit(job, prefs, posting)
+    # A soft commute replaces a missing city match. Keep positive matches.
+    factors = [
+        0.5 if value is None else int(value)
+        for key, value in practical.items()
+        if not (commute is not None and key == "location" and value is None)
+    ]
+    if commute is not None:
+        credit = commute["credit"]
+        factors.append(0.5 if credit is None else credit)
     ratios = {
         "required": required["ratio"],
         "preferred": preferred["ratio"],
         "alignment": (role_fit * 2 + level_fit) / 3,
-        "practical": sum(0.5 if v is None else int(v) for v in practical.values()) / 4,
+        "practical": sum(factors) / len(factors),
     }
     points = {
         k: round(w * (0.5 if ratios[k] is None else ratios[k])) / 100 for k, w in WEIGHTS.items()
@@ -163,6 +180,7 @@ def baseline(
         "role": role,
         "seniority_fit": level_fit,
         "practical": practical,
+        "commute": commute,
         "weights": {k: w / 100 for k, w in WEIGHTS.items()},
         "points": points,
     }

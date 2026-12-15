@@ -6,8 +6,9 @@ from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import get_llm_ledger
 from app.auth.deps import get_current_user
-from app.config import Settings, get_settings
+from app.config import Settings
 from app.db.models import User
+from app.llm.connection import configured
 from app.llm.ledger import LlmBudgetLedger
 from app.resume.schemas import LlmRunItem, LlmUsageOpsResponse
 
@@ -18,7 +19,7 @@ router = APIRouter(prefix="/api/ops", tags=["ops"])
 async def get_llm_usage(
     limit: int = Query(default=20, ge=1, le=100),
     user: User = Depends(get_current_user),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(configured),
     ledger: LlmBudgetLedger = Depends(get_llm_ledger),
 ) -> LlmUsageOpsResponse:
     """Return daily/monthly LLM usage totals against configured fail-closed caps."""

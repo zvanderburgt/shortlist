@@ -13,11 +13,12 @@ from sqlalchemy.orm import defer
 from app.api.deps import get_llm_client
 from app.api.profile import _get_or_create_profile
 from app.auth.deps import get_current_user
-from app.config import Settings, get_settings
+from app.config import Settings
 from app.db.models import Job, JobScore, ProfileClaim, User
 from app.db.session import get_db
 from app.jobs.schemas import ExtractedJob, Facts, JobDetail, JobView, ManualJob
 from app.jobs.scoring import baseline, hard_rules
+from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.openai_compat import OpenAICompatClient
 from app.prompts.loader import load_prompt
@@ -113,7 +114,7 @@ async def manual_job(
     response: Response,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-    settings: Settings = Depends(get_settings),
+    settings: Settings = Depends(configured),
     client: OpenAICompatClient = Depends(get_llm_client),
 ) -> JobDetail:
     key = body.identity()
@@ -150,7 +151,7 @@ async def manual_job(
                         ProfileClaim.user_id == uid, ProfileClaim.verified_by_user.is_(True)
                     )
                 )
-                breakdown = baseline(facts, profile, list(claims))
+                breakdown = baseline(facts, profile, list(claims), posting=body)
                 total = round(sum(breakdown["points"].values()), 2)
         breakdown["filter_reasons"] = reasons
         breakdown["unknowns"] = [k for k, v in facts.model_dump().items() if v is None]

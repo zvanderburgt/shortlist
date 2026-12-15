@@ -21,6 +21,7 @@ export function Jobs({
 }) {
   const [adding, add] = useState(!data.jobs.length),
     [job, show] = useState<JobDetail>();
+  const prefs = data.profile.preferences;
   const b = job?.score.breakdown_json;
   function open(detail?: JobDetail) {
     show(detail);
@@ -101,6 +102,33 @@ export function Jobs({
                   </div>
                 ))}
               </div>
+              {b.commute && (
+                <div className="info">
+                  <strong>Commute from {b.commute.from}</strong>
+                  <p>
+                    {b.commute.estimate === null
+                      ? "Unknown · neutral"
+                      : b.commute.estimate +
+                        " " +
+                        b.commute.unit +
+                        " · " +
+                        readable(b.commute.source)}{" "}
+                    · Target {b.commute.target} {b.commute.unit}
+                  </p>
+                  {b.commute.source === "rough_drive" && (
+                    <p>
+                      {b.commute.straight_line_km} km between city centres.
+                      Rough estimate only, without traffic or live routes.
+                    </p>
+                  )}
+                  {b.commute.credit !== null && (
+                    <small>
+                      {Math.round(100 * b.commute.credit)}% commute credit ·
+                      soft preference
+                    </small>
+                  )}
+                </div>
+              )}
               <p>Role fit · {b.role}</p>
               <div className="row">
                 {Object.entries(b.practical).map(([k, v]) => (
@@ -163,6 +191,10 @@ export function Jobs({
           run("Scoring job", async () => {
             const result = await api<JobDetail>("/jobs/manual", {
               ...fields,
+              ...(fields.commute_minutes === ""
+                ? { commute_minutes: undefined }
+                : {}),
+              ...(fields.commute_km === "" ? { commute_km: undefined } : {}),
               url: fields.url || null,
             });
             form.reset();
@@ -191,6 +223,23 @@ export function Jobs({
           />
           <small>Stored as a reference. Shortlist never fetches it.</small>
         </label>
+        {prefs.hometown && prefs.commute_radius && (
+          <label>
+            One-way commute override ({prefs.commute_unit})
+            <input
+              type="number"
+              min="0"
+              max="10000"
+              step="any"
+              name={"commute_" + prefs.commute_unit}
+              placeholder="Use offline estimate"
+            />
+            <small>
+              From {prefs.hometown}. Used locally for this new posting only.
+              Remote roles skip commute scoring.
+            </small>
+          </label>
+        )}
         <label>
           Job description
           <textarea

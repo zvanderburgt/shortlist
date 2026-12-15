@@ -719,3 +719,78 @@ iframe {
     font-size: 11px;
   }
 }
+.setup {
+  max-width: 820px;
+  margin: 4vh auto;
+  padding: 18px;
+}
+.setup .inset {
+  gap: 12px;
+}
+.setup .inset .columns {
+  gap: 10px;
+}
+.picker {
+  display: grid;
+  gap: 6px;
+}
+.searchbox {
+  position: relative;
+}
+.searchbox input {
+  padding-inline: 35px 43px;
+}
+.searchbox > svg {
+  position: absolute;
+  left: 12px;
+  top: 14px;
+  color: var(--muted);
+}
+.searchbox button {
+  position: absolute;
+  right: 3px;
+  top: 0;
+  width: 40px;
+}
+.searchbox ul {
+  position: absolute;
+  z-index: 4;
+  top: 100%;
+  width: 100%;
+  background: white;
+  box-shadow: 0 6px 18px #18382122;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  max-height: 216px;
+  overflow: auto;
+}
+.searchbox li {
+  cursor: pointer;
+  padding: 11px 13px;
+  font-size: 14px;
+}
+.searchbox li:hover,
+.searchbox li[aria-selected="true"] {
+  background: #e3f2e6;
+  color: #114d37;
+}
+.chips {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.chips button {
+  font-size: 13px;
+  padding: 6px 10px;
+  min-height: 34px;
+  gap: 7px;
+  max-width: 100%;
+  text-align: left;
+}
+.chips button:not(.secondary) {
+  background: #dcf0e1;
+  color: #194c38;
+}
+.chips button:hover {
+  background: #c4e4ce;
+}

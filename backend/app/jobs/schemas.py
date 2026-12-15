@@ -56,6 +56,9 @@ class Facts(BaseModel):
 
 
 class ManualJob(Facts):
+    # Private, one-way estimates. Never included in the extraction schema.
+    commute_minutes: float | None = Field(default=None, ge=0, le=10000)
+    commute_km: float | None = Field(default=None, ge=0, le=10000)
     title: str = Field(min_length=1, max_length=300)
     company: str = Field(min_length=1, max_length=255)
     description: str = Field(min_length=1, max_length=50000)

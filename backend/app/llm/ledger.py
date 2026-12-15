@@ -150,6 +150,7 @@ class LlmBudgetLedger:
         prompt_version: str | None,
         prompt_hash: str | None,
         estimated_input_tokens: int,
+        estimated_output_tokens: int = 0,
     ) -> uuid.UUID:
         """Atomically verify all daily/monthly caps and reserve a pending llm_runs row.
 
@@ -159,7 +160,7 @@ class LlmBudgetLedger:
         estimated_cost = compute_cost_usd(
             model_id=model_id,
             input_tokens=estimated_input_tokens,
-            output_tokens=0,
+            output_tokens=estimated_output_tokens,
             settings=self._settings,
         )
 
@@ -182,7 +183,7 @@ class LlmBudgetLedger:
                     daily_tokens=daily_tokens,
                     daily_cost=daily_cost,
                     monthly_cost=monthly_cost,
-                    estimated_input_tokens=estimated_input_tokens,
+                    estimated_input_tokens=estimated_input_tokens + estimated_output_tokens,
                     estimated_cost=estimated_cost,
                 )
                 if violation is not None:
@@ -219,7 +220,7 @@ class LlmBudgetLedger:
                     prompt_version=prompt_version,
                     prompt_hash=prompt_hash,
                     input_tokens=estimated_input_tokens,
-                    output_tokens=0,
+                    output_tokens=estimated_output_tokens,
                     cost_usd=estimated_cost,
                     latency_ms=None,
                     status="pending",

@@ -25,6 +25,7 @@ import {
 import { HealthIndicator } from "./components/HealthIndicator";
 import { useHealth } from "./hooks/useHealth";
 import { ProfilePage } from "./Profile";
+import { Connection, ConnectionInfo } from "./Connection";
 import { Jobs } from "./Jobs";
 import { Tailor } from "./Tailor";
 
@@ -42,6 +43,7 @@ function Brand() {
 }
 export function App() {
   const { health, refresh } = useHealth();
+  const [setup, setSetup] = useState<ConnectionInfo>();
   const [data, setData] = useState<Data>();
   const [locked, setLocked] = useState(false),
     [auth, setAuth] = useState("");
@@ -58,6 +60,7 @@ export function App() {
   }
   function lock() {
     unlock("");
+    setSetup(undefined);
     setLocked(true);
     setData(undefined);
     setView(0);
@@ -75,6 +78,14 @@ export function App() {
       await fn();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) lock();
+      if (e instanceof ApiError && e.status === 428) {
+        setData(undefined);
+        try {
+          setSetup(await api<ConnectionInfo>("/connection"));
+        } catch {
+          setSetup(undefined);
+        }
+      }
       setError(
         e instanceof ApiError
           ? e.message
@@ -88,15 +99,24 @@ export function App() {
   function load() {
     run("Opening workspace", async () => {
       const me = await api<{ auth_mode: string }>("/me");
-      const [profile, claims, docs, jobs, usage] = await Promise.all([
-        api<Data["profile"]>("/profile"),
-        api<Data["claims"]>("/claims"),
-        api<Data["docs"]>("/intake/documents"),
-        api<Data["jobs"]>("/jobs"),
-        api<Usage>("/ops/llm-usage"),
-      ]);
       setAuth(me.auth_mode);
-      setData({ profile, claims, docs, jobs, usage });
+      setLocked(false);
+      const status = await api<ConnectionInfo>("/connection");
+      if (!status.ready) {
+        setSetup(status);
+        return;
+      }
+      const [profile, claims, docs, jobs, usage, locations] = await Promise.all(
+        [
+          api<Data["profile"]>("/profile"),
+          api<Data["claims"]>("/claims"),
+          api<Data["docs"]>("/intake/documents"),
+          api<Data["jobs"]>("/jobs"),
+          api<Usage>("/ops/llm-usage"),
+          api<string[]>("/profile/locations"),
+        ],
+      );
+      setData({ profile, claims, docs, jobs, usage, locations });
       setLocked(false);
     });
   }
@@ -107,6 +127,18 @@ export function App() {
       load();
     }
   }, []);
+  if (setup)
+    return (
+      <Connection
+        initial={setup}
+        lock={lock}
+        cancel={data ? () => setSetup(undefined) : undefined}
+        done={() => {
+          setSetup(undefined);
+          load();
+        }}
+      />
+    );
   if (!data)
     return (
       <main className="gate">
@@ -272,6 +304,15 @@ export function App() {
             <section className="stack">
               <div className="spread">
                 <h2>Model usage</h2>
+                <button
+                  onClick={() =>
+                    run("Opening settings", async () =>
+                      setSetup(await api<ConnectionInfo>("/connection")),
+                    )
+                  }
+                >
+                  Model connection
+                </button>
                 <button
                   className="secondary"
                   onClick={() =>

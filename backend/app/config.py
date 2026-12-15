@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
@@ -20,6 +21,7 @@ class Settings(BaseSettings):
         env_file=(".env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     # Runtime
@@ -40,11 +42,14 @@ class Settings(BaseSettings):
     default_user_email: str = "default@local"
 
     # LLM Gateway (OpenAI-compatible)
+    app_master_key: str = Field(default="", repr=False)
+    provider_key_dir: Path = Path.home() / ".shortlist"
+    llm_keyless_local: bool = False
     llm_base_url: str = "https://api.openai.com/v1"
     llm_api_key: str = Field(default="", repr=False)
     llm_fast_model: str = "gpt-4o-mini"
     llm_deep_model: str = "gpt-4o"
-    llm_custom_headers_json: str = "{}"
+    llm_custom_headers_json: str = Field(default="{}", repr=False)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
     llm_model_pricing_json: str = "{}"
@@ -93,7 +98,7 @@ class Settings(BaseSettings):
                     raise ValueError(
                         f"Pricing '{field}' for '{model_id}' must be a valid decimal"
                     ) from exc
-                if rate < 0:
+                if not rate.is_finite() or rate < 0:
                     raise ValueError(f"Pricing '{field}' for '{model_id}' cannot be negative")
         return raw
 
@@ -119,4 +124,24 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """Return cached application settings."""
-    return Settings()
+    try:
+        return Settings()
+    except ValidationError as exc:
+        # Keep health and setup available for malformed provider environment entries.
+        # Never relax an invalid budget or substitute a different endpoint for a key.
+        overrides = {}
+        for error in exc.errors(include_input=False):
+            name = error["loc"][0]
+            if name.startswith("llm_"):
+                overrides[name] = Settings.model_fields[name].default
+            elif name in {
+                "max_daily_requests",
+                "max_daily_tokens",
+                "daily_usd_cap",
+                "monthly_usd_cap",
+            }:
+                overrides[name] = 0
+            else:
+                raise
+        overrides.update(llm_api_key="", llm_custom_headers_json="{}", llm_keyless_local=False)
+        return Settings(**overrides)

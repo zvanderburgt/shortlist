@@ -75,7 +75,8 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0002_add_source_documents"]
+    assert heads == ["0003_provider_settings"]
+    assert script.get_revision(heads[0]).down_revision == "0002_add_source_documents"
 
     rev2 = script.get_revision("0002_add_source_documents")
     assert rev2 is not None

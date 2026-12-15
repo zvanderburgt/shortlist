@@ -131,11 +131,13 @@ class OpenAICompatClient:
         ledger: LlmBudgetLedger,
         *,
         http_client: httpx.AsyncClient | None = None,
+        on_rejection: Callable[[], Awaitable[None]] | None = None,
         sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._settings = settings
         self._ledger = ledger
         self._http_client = http_client
+        self._on_rejection = on_rejection
         self._sleep = sleep_fn
 
     def _build_headers(self) -> dict[str, str]:
@@ -174,7 +176,11 @@ class OpenAICompatClient:
                 },
             },
         }
+        if task_type == "connection_test":
+            payload["max_tokens"] = 32
         estimated_tokens = estimate_input_tokens(messages)
+        if task_type == "connection_test":
+            estimated_tokens += len(json.dumps(payload["response_format"]))
         max_attempts = 1 + self._settings.llm_max_retries
         attempts_made = 0
 
@@ -187,6 +193,7 @@ class OpenAICompatClient:
                 prompt_version=prompt_version,
                 prompt_hash=prompt_hash,
                 estimated_input_tokens=estimated_tokens,
+                estimated_output_tokens=payload.get("max_tokens", 0),
             )
             started = time.monotonic()
             finalized = False
@@ -198,6 +205,8 @@ class OpenAICompatClient:
                 if response.status_code == 200:
                     try:
                         body = response.json()
+                        if not isinstance(body, dict):
+                            raise ValueError("Expected object")
                     except ValueError as exc:
                         await self._ledger.finalize_attempt(
                             run_id,
@@ -270,6 +279,8 @@ class OpenAICompatClient:
                     await self._sleep(delay)
                     continue
 
+                if response.status_code in {401, 403, 404} and self._on_rejection:
+                    await self._on_rejection()
                 raise LLMRequestError(
                     f"Upstream LLM returned HTTP {response.status_code}.",
                     status_code=response.status_code,
@@ -473,7 +484,7 @@ class OpenAICompatClient:
                     pass_idx=pass_idx,
                 )
 
-                if pass_idx == 0:
+                if pass_idx == 0 and task_type != "connection_test":
                     repair_used = True
                     current_messages = [
                         *messages,

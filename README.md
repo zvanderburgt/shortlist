@@ -17,7 +17,7 @@ Browser (Tailscale / LAN)
 
 - **Backend (`backend/`):** Python 3.12+, FastAPI, async SQLAlchemy 2, Alembic, Pydantic v2, `structlog` (with secret/PII log scrubbing).
 - **Database:** PostgreSQL 16 + `pgvector` tuned for low RAM (`shared_buffers=96MB`, `max_connections=30`).
-- **LLM Gateway (`backend/app/llm/`):** Configurable `httpx` OpenAI-compatible client (OpenCode Console/Go, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
+- **LLM Gateway (`backend/app/llm/`):** Configurable `httpx` OpenAI-compatible client (OpenCode Console, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
@@ -39,10 +39,93 @@ an empty model key and `MAX_DAILY_REQUESTS=0`. This allows local onboarding
 without provider charges. It preserves an existing `.env`. Keep this file with
 your private backups. A populated database volume retains its original password.
 
-Set your provider URL, key, model IDs, rates and caps in `.env` and rerun
-`./start.sh` to enable model calls. Use `docker compose down` to stop the stack
-and preserve the named data volume. The database contains private resume text,
-contact information and exports.
+### Connect a model
+
+Open **Connect your models** before entering the workspace. Choose the provider,
+enter its key and fast/deep model IDs, and check input and output prices in USD
+per million tokens. You can use one ID twice with identical prices. For OpenCode
+we recommend [Console](https://opencode.ai/docs/console/api/inference/) for
+general chat at `https://opencode.ai/inference/openai/v1`.
+[Go](https://opencode.ai/docs/console/go/) at
+`https://opencode.ai/inference/go/openai/v1` is intended for coding agents and
+requires special headers. Shortlist offers Custom for compatible endpoints.
+The server appends `/chat/completions` and requires JSON schema support.
+
+Choose a positive daily request limit or click **Use 20 requests per day**.
+Expand **Token and USD limits** to review the other caps. Zero pauses access.
+Confirm **Test & save** to send one small JSON check per distinct model.
+Each attempt counts against your selected limits and may incur charges, even
+if the next check fails. No resume or profile is included. Shortlist saves
+only after all checks pass. Use **Ops → Model connection** to reconnect.
+A provider rejection (401, 403 or 404) returns you to setup.
+
+For an unauthenticated local model, explicitly select **Keyless local service**
+and use a private address reachable from the API container. Its loopback
+address refers to the container itself. No key or custom headers are sent.
+Changing endpoints requires new credentials.
+
+Existing usable environment settings open the workspace without an automatic
+test. See [the example](.env.example) for model IDs, caps, custom pricing and
+optional headers. Set `LLM_KEYLESS_LOCAL=true` for keyless local use.
+Saved settings take precedence over environment provider settings and caps.
+The server encrypts them in PostgreSQL with a private key in the
+`shortlist_keys` volume (native default `~/.shortlist/provider.key`), or a
+Fernet key supplied via `APP_MASTER_KEY`. Keep the original key with protected
+backups. Losing it requires reconnecting. The browser never receives saved keys.
+Everyone who can enter a shared workspace can change its provider and limits.
+
+### Upgrade an existing GitHub checkout
+
+Run from the **original running checkout** on clean `main`, with the same
+Compose project name and environment as the original launch. If you used
+`-p`, export that value as `COMPOSE_PROJECT_NAME` first. Check `git remote -v`
+and confirm origin points to your trusted Shortlist repository. Install Python 3
+alongside Git and Docker Compose v2. Pause edits and imports during the upgrade.
+
+Once this release is on GitHub, older checkouts without the helper can run
+the following once. Fetching the helper leaves the working tree untouched
+until the backup succeeds.
+
+```sh
+helper=$(mktemp) &&
+  git fetch origin main &&
+  git show FETCH_HEAD:upgrade.sh > "$helper" &&
+  sh "$helper"
+```
+
+For subsequent upgrades run `./upgrade.sh`. The helper checks the running
+PostgreSQL container, checkout and named data volume. It saves a private
+directory under `~/.local/share/shortlist-backups` (override with
+`SHORTLIST_BACKUPS`) containing the revision, project, original `.env`,
+database dump, dump inventory and generated provider key when present.
+Protect these files like the live database. It checks the dump inventory,
+fast-forwards, verifies the resolved PostgreSQL mount and runs `./start.sh`
+to rebuild, apply additive migrations and wait for health. Check
+`docker compose ps` and open your existing profile. Never delete volumes.
+
+**Recovery.** If a preflight check stops the upgrade, resolve the reported
+issue while preserving local edits. If the build fails after fast-forward,
+inspect `docker compose logs --tail 80 api` privately, correct the failure and
+retry `./start.sh`. To roll back this release after migration, the previous
+API needs its own Alembic revision. Keep the new checkout and volumes intact.
+Restore the pre-upgrade dump into a **new empty database** first. Set
+`backup` to the printed backup directory, then run the following once.
+
+```sh
+export COMPOSE_PROJECT_NAME="$(cat "$backup/project")"
+docker compose exec -T postgres sh -ec 'createdb -U "$POSTGRES_USER" shortlist_recovery' &&
+  docker compose exec -T postgres sh -ec 'pg_restore --exit-on-error --no-owner -U "$POSTGRES_USER" -d shortlist_recovery' < "$backup/db.dump"
+docker compose exec -T postgres sh -ec 'psql -U "$POSTGRES_USER" -d shortlist_recovery -c "SELECT version_num FROM alembic_version"'
+```
+
+Verify profile counts and the revision before switching. With a clean tree,
+use `git switch --detach "$(cat "$backup/revision")"` and point the API's
+`DATABASE_URL` at `shortlist_recovery` in your shell, keeping the original
+credentials and host. Run `./start.sh` with the same project and verify health.
+The recovery copy lacks changes after the dump. Retain both databases and
+the original key volume. For a lost key, restore the matching private key
+from backup with mode 0600 and API user ownership, or reconnect. Return to
+`main` and review the database selection before any further upgrade.
 
 ### Use the workspace
 
@@ -109,24 +192,26 @@ combined. In particular, check for restarts under Caddy's 48 MiB cap.
   accounting, Docker boot, Proxmox, Tailscale and physical devices remain
   live checks. No provider was charged.
 
-### OpenCode / OpenAI-Compatible Provider Setup
+### Location and salary scoring
 
-Set these variables in `.env` before calling `/api/intake/extract-claims`:
+Search or enter custom roles and locations, then press Enter or choose an
+option. Adjacent suggestions count only when added. Annual CAD salary accepts
+`85,000`, `85000`, `85K` and `85.5K`. Set hometown and radius together to
+keep other cities eligible while retaining credit for preferred cities.
+Job intake accepts an optional one-way override in the selected unit.
+A 35-minute trip against a 30-minute target gets 30/35 commute credit.
+Unknown travel is neutral and remote jobs skip commute scoring. Saved job
+scores reflect preferences at intake.
 
-```env
-LLM_BASE_URL=https://opencode.ai/inference
-LLM_API_KEY=your-provider-key
-LLM_FAST_MODEL=gpt-4o-mini
-LLM_DEEP_MODEL=gpt-4o
-LLM_CUSTOM_HEADERS_JSON={"User-Agent":"shortlist/0.1","x-opencode-session":"shortlist"}
-LLM_MODEL_PRICING_JSON={"gpt-4o-mini":{"input_per_1m":"0.15","output_per_1m":"0.60"}}
-MAX_DAILY_TOKENS=500000
-MAX_DAILY_REQUESTS=300
-DAILY_USD_CAP=2.00
-MONTHLY_USD_CAP=25.00
-```
-
-> Note: `LLM_BASE_URL` preserves custom path prefixes (such as `/inference` or `/inference/go/openai/v1`) when joining `/chat/completions`. Per `PLAN.md`, OpenCode Go text endpoints are monitored for coding-agent traffic—prefer pay-as-you-go endpoints (OpenCode Console, OpenAI API, OpenRouter) or Phase 3 Sign in with ChatGPT for batch workflows.
+The shared offline catalog uses great-circle city-centre distances. Rough
+driving time is five minutes plus 1.25 minutes per kilometre, rounded to
+whole minutes. This estimate ignores road layout and traffic. Ambiguous
+city names may need a province. No routing or geocoding service receives
+your hometown. The catalog adapts [GeoNames](https://www.geonames.org/export/)
+[Canadian place data](https://download.geonames.org/export/dump/CA.zip)
+under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+It filters populated places by size with broader Ontario coverage, deduplicates
+labels and rounds coordinates. This data retains its separate license.
 
 ## Demo: Privacy-Safe Resume Claim Intake API (Session 2)
 
@@ -337,6 +422,13 @@ LLM_BASE_URL=http://127.0.0.1:18461/v1 LLM_API_KEY=synthetic \
 LLM_CUSTOM_HEADERS_JSON='{}' MAX_DAILY_REQUESTS=10 \
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+To exercise first run instead, start the API with an empty key,
+`LLM_KEYLESS_LOCAL=false` and `MAX_DAILY_REQUESTS=0` on a fresh test database.
+Choose Local, enter `http://127.0.0.1:18461/v1`, use synthetic model IDs,
+zero rates and positive limits, then approve the checks. Restart the API
+to verify saved settings persist. Run `python3 tests/test_upgrade.py` from
+the repository root for isolated Git upgrade tests with simulated Docker.
 
 Enter Alex Maple and paste `Alex Maple alex@example.test` followed by
 `Lake Labs — Built Python APIs serving 1,500 users.` Review, extract and verify.

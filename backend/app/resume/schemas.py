@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
 from decimal import Decimal
@@ -236,7 +237,32 @@ class ProfilePreferencesSchema(BaseModel):
     work_modes: list[Literal["remote", "hybrid", "onsite"]] = Field(
         default_factory=lambda: ["remote", "hybrid"]
     )
-    min_salary_cad: int | None = Field(default=None, ge=0)
+    hometown: str | None = Field(default=None, max_length=150)
+    commute_radius: float | None = Field(default=None, gt=0, le=10000)
+    commute_unit: Literal["km", "minutes"] = "minutes"
+    min_salary_cad: int | None = Field(default=None, ge=0, le=2147483647)
+
+    @field_validator("min_salary_cad", mode="before")
+    @classmethod
+    def salary(cls, value):
+        if value is None or isinstance(value, int) and not isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            if not value.strip():
+                return None
+            match = re.fullmatch(
+                r"\s*(?:CAD\s*)?\$?\s*(\d{1,10}|\d{1,3}(?:,\d{3}){1,3})(\.\d{1,3})?\s*([kK]?)\s*",
+                value,
+                re.I,
+            )
+            if match:
+                amount = Decimal(match[1].replace(",", "") + (match[2] or "")) * (
+                    1000 if match[3] else 1
+                )
+                if amount == amount.to_integral_value():
+                    return int(amount)
+        raise ValueError("Enter whole CAD dollars, e.g. 85,000 or 85.5K")
+
     dealbreakers: list[str] = Field(default_factory=list)
     blocked_companies: list[str] = Field(default_factory=list)
     notes: str | None = Field(default=None, max_length=2000)

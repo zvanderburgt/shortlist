@@ -90,6 +90,9 @@ def configure_logging(log_level: str = "INFO") -> None:
         level=level,
         force=True,
     )
+    # Provider URLs and transport details belong outside application logs.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,

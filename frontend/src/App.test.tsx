@@ -68,6 +68,8 @@ const profile = {
 const data: Record<string, unknown> = {
   "/healthz": { status: "ok", database: "ok" },
   "/me": { auth_mode: "trusted_network" },
+  "/connection": { ready: true },
+  "/profile/locations": ["Toronto, ON", "Waterloo, ON"],
   "/profile": profile,
   "/ops/llm-usage": usage,
   "/intake/documents": [],
@@ -323,4 +325,132 @@ it("returns an edited verified claim to draft status", async () => {
   expect(
     calls.find((c) => c.path === "/claims/C1")?.body?.verified_by_user,
   ).toBe(false);
+});
+
+const firstRun = {
+  ready: false,
+  problem: "Provider required",
+  has_key: false,
+  llm_base_url: "https://api.openai.com/v1",
+  llm_fast_model: "fast",
+  llm_deep_model: "deep",
+  llm_keyless_local: false,
+  fast_rate: { input_per_1m: "1", output_per_1m: "2" },
+  deep_rate: { input_per_1m: "3", output_per_1m: "4" },
+  max_daily_requests: 0,
+  max_daily_tokens: 50000,
+  daily_usd_cap: "1.25",
+  monthly_usd_cap: "10",
+};
+
+it("loads only auth, health and connection until explicit test and save", async () => {
+  responses["/connection"] = firstRun;
+  const user = userEvent.setup();
+  render(<App />);
+  const submit = await button("Test & save");
+  expect(submit.disabled).toBe(true);
+  expect(screen.queryByRole("navigation")).toBeNull();
+  expect(
+    calls.every((c) => ["/healthz", "/me", "/connection"].includes(c.path)),
+  ).toBe(true);
+  await user.type(screen.getByLabelText(/API key/), "synthetic");
+  await user.click(await button("Use 20 requests per day"));
+  expect(submit.disabled).toBe(true);
+  await user.click(screen.getByRole("checkbox", { name: /I agree/ }));
+  expect(submit.disabled).toBe(false);
+  responses["/connection"] = { ...firstRun, ready: true };
+  await user.click(submit);
+  expect(await screen.findByRole("navigation")).toBeTruthy();
+  const post = calls.findIndex((c) => c.path === "/connection" && c.body);
+  expect(post).toBeGreaterThan(0);
+  expect(calls[post].body).toMatchObject({
+    consent: true,
+    max_daily_requests: "20",
+    daily_usd_cap: "1.25",
+  });
+  expect(calls.findIndex((c) => c.path === "/profile")).toBeGreaterThan(post);
+});
+
+it("drops old endpoint secrets and clears rates when switching providers", async () => {
+  responses["/connection"] = {
+    ...firstRun,
+    ready: true,
+    has_key: true,
+    max_daily_requests: 7,
+    problem: null,
+  };
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await button("Ops"));
+  await user.click(await button("Model connection"));
+  const key = await screen.findByLabelText<HTMLInputElement>(/API key/);
+  expect(key.value).toBe("");
+  await user.type(key, "temporary");
+  await user.selectOptions(
+    screen.getByLabelText("Provider"),
+    "OpenCode Console",
+  );
+  expect(key.value).toBe("");
+  expect(key.required).toBe(true);
+  expect(
+    screen.getByDisplayValue("https://opencode.ai/inference/openai/v1"),
+  ).toBeTruthy();
+  expect(
+    screen.getByLabelText<HTMLInputElement>("fast In USD per million tokens")
+      .value,
+  ).toBe("");
+  expect(
+    screen.getByLabelText<HTMLInputElement>("Requests per day").value,
+  ).toBe("7");
+  await user.click(await button("Cancel"));
+  expect(calls.filter((c) => c.body)).toHaveLength(0);
+});
+
+it("retains existing custom entries and saves multi-select choices with opt-in suggestions", async () => {
+  responses["/profile"] = {
+    ...profile,
+    preferences: {
+      ...profile.preferences,
+      target_roles: ["My role"],
+      target_locations: ["Toronto, ON"],
+      notes: "keep",
+    },
+    expanded_roles: { adjacent: ["Custom position"], other: "kept" },
+  };
+  const user = userEvent.setup();
+  render(<App />);
+  const roles = await screen.findByRole("combobox", { name: "Target roles" });
+  await user.type(roles, "Full-stack{ArrowDown}{Enter}");
+  expect(
+    screen.getByRole("button", { name: "Remove Full-Stack Developer" }),
+  ).toBeTruthy();
+  await user.click(await button("Backend Developer"));
+  await user.type(roles, "Creative Lead{Enter}");
+  await user.click(await button("Remove My role"));
+  await user.type(
+    screen.getByRole("combobox", { name: "Preferred locations" }),
+    "water",
+  );
+  await user.click(screen.getByRole("option", { name: "Waterloo, ON" }));
+  await user.type(screen.getByLabelText("Hometown"), "Toronto, ON");
+  await user.type(screen.getByLabelText("Soft radius"), "30");
+  await user.type(screen.getByLabelText(/Minimum annual/), "85.5K");
+  await user.click(await button("Save & continue"));
+  expect(
+    calls.find((c) => c.path === "/profile" && c.body)?.body,
+  ).toMatchObject({
+    preferences: {
+      notes: "keep",
+      target_roles: ["Full-Stack Developer", "Creative Lead"],
+      target_locations: ["Toronto, ON", "Waterloo, ON"],
+      hometown: "Toronto, ON",
+      commute_radius: 30,
+      commute_unit: "minutes",
+      min_salary_cad: "85.5K",
+    },
+    expanded_roles: {
+      adjacent: ["Custom position", "Backend Developer"],
+      other: "kept",
+    },
+  });
 });

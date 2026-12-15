@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import CandidateProfile, User
 from app.db.session import get_db
+from app.jobs.commute import CITIES
 from app.resume.schemas import (
     CandidateProfileResponse,
     CandidateProfileUpdateRequest,
@@ -99,3 +100,9 @@ async def update_profile(
     await db.commit()
     await db.refresh(profile)
     return _to_profile_response(profile)
+
+
+@router.get("/locations")
+async def locations() -> list[str]:
+    """No search queries or hometowns are transmitted to a geocoding service."""
+    return list(CITIES)

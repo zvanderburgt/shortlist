@@ -289,7 +289,7 @@ async def test_extract_claims_budget_exceeded_returns_429(
         llm_base_url="https://opencode.example/inference/go/openai/v1",
         llm_api_key="sk-synthetic-test-key",
         llm_fast_model="gpt-4o-mini",
-        max_daily_requests=0,
+        max_daily_tokens=1,
     )
 
     async with _make_client_for_user(factory, user_a, tight_settings) as client:

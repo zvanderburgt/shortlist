@@ -9,8 +9,6 @@ import {
   BadgeCheck,
   ChevronDown,
   Trash2,
-  MapPin,
-  BriefcaseBusiness,
 } from "lucide-react";
 import {
   api,
@@ -23,6 +21,7 @@ import {
   Profile,
   Run,
 } from "./api";
+import { Choices, roles, suggestions } from "./Choices";
 import { Trail } from "./Trail";
 
 type Props = {
@@ -51,13 +50,23 @@ const levels = [
   "executive",
 ];
 function Preferences({
+  cities,
   profile,
   save,
 }: {
+  cities: string[];
   profile: Profile;
   save: (p: Partial<Profile>) => void;
 }) {
   const p = profile.preferences;
+  const [targets, setTargets] = useState(p.target_roles);
+  const [locations, setLocations] = useState(p.target_locations);
+  const [adjacent, setAdjacent] = useState(
+    Array.isArray(profile.expanded_roles.adjacent)
+      ? profile.expanded_roles.adjacent
+      : [],
+  );
+  const recommended = suggestions(targets, adjacent);
   return (
     <form
       className="stack"
@@ -73,10 +82,13 @@ function Preferences({
         save({
           preferences: {
             ...p,
-            target_roles: list(get("roles")),
-            target_locations: lines(get("locations")),
+            target_roles: targets,
+            target_locations: locations,
+            hometown: get("hometown") || null,
+            commute_radius: get("radius") ? Number(get("radius")) : null,
+            commute_unit: get("unit") === "km" ? "km" : "minutes",
             work_modes: f.getAll("mode").map(String),
-            min_salary_cad: get("salary") ? Number(get("salary")) : null,
+            min_salary_cad: get("salary") || null,
             canada_remote_ok: f.has("remote"),
             min_seniority: get("min") || null,
             max_seniority: get("max") || null,
@@ -86,39 +98,100 @@ function Preferences({
           },
           expanded_roles: {
             ...profile.expanded_roles,
-            adjacent: list(get("adjacent")),
+            adjacent,
           },
           skill_aliases: aliases,
         });
       }}
     >
       <div className="columns">
-        <label>
-          <span>
-            <BriefcaseBusiness size={16} />
-            Target roles
-          </span>
-          <input
-            name="roles"
-            placeholder="Backend developer, Designer"
-            defaultValue={p.target_roles.join(", ")}
-          />
-          <small>Separate roles with commas.</small>
-        </label>
-        <label>
-          <span>
-            <MapPin size={16} />
-            Preferred locations
-          </span>
-          <textarea
-            rows={1}
-            name="locations"
-            placeholder="Toronto, ON"
-            defaultValue={p.target_locations.join("\n")}
-          />
-          <small>One location per line.</small>
-        </label>
+        <Choices
+          label="Target roles"
+          values={targets}
+          options={roles}
+          change={setTargets}
+          placeholder="Search or type a custom role"
+        />
+        <Choices
+          label="Preferred locations"
+          values={locations}
+          options={["Remote Canada", ...cities]}
+          change={setLocations}
+          placeholder="Search cities or add your own"
+        />
       </div>
+      <small>
+        Choose a match or press Enter to add a custom entry. Remove selections
+        with ×.
+      </small>
+      <Choices
+        label="Adjacent roles"
+        values={adjacent}
+        options={roles}
+        change={setAdjacent}
+        placeholder="Optional related roles"
+      />
+      {recommended.length > 0 && (
+        <div>
+          <small>Suggested from your targets · select to include</small>
+          <div className="chips">
+            {recommended.map((r) => (
+              <button
+                type="button"
+                className="secondary"
+                key={r}
+                onClick={() => setAdjacent([...adjacent, r])}
+              >
+                <Plus size={14} />
+                {r}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="columns">
+        <label>
+          Hometown
+          <input
+            name="hometown"
+            maxLength={150}
+            list="canadian-cities"
+            placeholder="Kitchener, ON"
+            defaultValue={p.hometown ?? ""}
+          />
+        </label>
+        <datalist id="canadian-cities">
+          {cities.map((c) => (
+            <option key={c} value={c} />
+          ))}
+        </datalist>
+        <div className="columns">
+          <label>
+            Soft radius
+            <input
+              type="number"
+              name="radius"
+              min="0.1"
+              max="10000"
+              step="any"
+              placeholder="30"
+              defaultValue={p.commute_radius ?? ""}
+            />
+          </label>
+          <label>
+            Measure
+            <select name="unit" defaultValue={p.commute_unit || "minutes"}>
+              <option value="minutes">Driving minutes</option>
+              <option value="km">Kilometres</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <small>
+        Set both hometown and radius for a soft preference. Offline city centres
+        give straight-line km or rough drive times. Longer trips stay eligible.
+        Unknown distances are neutral.
+      </small>
       <div className="columns">
         <fieldset>
           <legend>Work arrangement</legend>
@@ -139,10 +212,9 @@ function Preferences({
         <label>
           Minimum annual salary (CAD)
           <input
-            type="number"
-            min="0"
+            type="text"
             name="salary"
-            placeholder="Optional"
+            placeholder="85,000 or 85.5K"
             defaultValue={p.min_salary_cad ?? ""}
           />
         </label>
@@ -176,18 +248,6 @@ function Preferences({
               </select>
             </label>
           ))}
-          <label>
-            Adjacent roles
-            <input
-              name="adjacent"
-              placeholder="Platform engineer, API developer"
-              defaultValue={
-                Array.isArray(profile.expanded_roles.adjacent)
-                  ? profile.expanded_roles.adjacent.join(", ")
-                  : ""
-              }
-            />
-          </label>
           <label>
             Blocked companies
             <input
@@ -681,6 +741,7 @@ export function ProfilePage(props: Props) {
         </div>
         <div hidden={step !== 0}>
           <Preferences
+            cities={data.locations}
             key={data.profile.version}
             profile={data.profile}
             save={(payload) =>
