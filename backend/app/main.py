@@ -1,0 +1,127 @@
+"""FastAPI application entrypoint for Shortlist."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+
+import structlog
+from fastapi import Depends, FastAPI, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.auth.deps import get_current_user
+from app.config import Settings, get_settings
+from app.db.models import User
+from app.db.seed import ensure_default_user
+from app.db.session import check_db_connection, dispose_engine, get_db, get_session_factory
+from app.logging import configure_logging
+
+logger = structlog.get_logger(__name__)
+
+
+class HealthResponse(BaseModel):
+    """Health check payload returned by GET /api/healthz."""
+
+    status: str
+    version: str
+    auth_mode: str
+    database: str
+    timestamp: datetime
+
+
+class CurrentUserResponse(BaseModel):
+    """Authenticated principal summary returned by GET /api/me."""
+
+    id: str
+    email: str
+    auth_mode: str
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize logging, idempotently seed default local user, and clean up on shutdown."""
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    logger.info(
+        "shortlist_starting",
+        version=settings.app_version,
+        env=settings.app_env,
+        auth_mode=settings.auth_mode,
+    )
+
+    if settings.auth_mode == "trusted_network":
+        try:
+            factory = get_session_factory()
+            async with factory() as session:
+                user = await ensure_default_user(session, email=settings.default_user_email)
+                logger.info("default_user_ready", user_id=str(user.id), email=user.email)
+        except Exception as exc:
+            logger.warning("default_user_seed_skipped", error=str(exc))
+
+    try:
+        yield
+    finally:
+        await dispose_engine()
+        logger.info("shortlist_stopped")
+
+
+def create_app() -> FastAPI:
+    """Create and configure the FastAPI application instance."""
+    settings = get_settings()
+    application = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        lifespan=lifespan,
+    )
+
+    @application.get("/api/healthz", response_model=HealthResponse, tags=["ops"])
+    async def healthz(
+        db: AsyncSession = Depends(get_db),
+        cfg: Settings = Depends(get_settings),
+    ) -> JSONResponse:
+        now = datetime.now(UTC)
+        try:
+            await check_db_connection(db)
+            payload = HealthResponse(
+                status="ok",
+                version=cfg.app_version,
+                auth_mode=cfg.auth_mode,
+                database="ok",
+                timestamp=now,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content=payload.model_dump(mode="json"),
+            )
+        except Exception as exc:
+            logger.warning("healthz_db_check_failed", error=str(exc))
+            payload = HealthResponse(
+                status="degraded",
+                version=cfg.app_version,
+                auth_mode=cfg.auth_mode,
+                database="error",
+                timestamp=now,
+            )
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=payload.model_dump(mode="json"),
+            )
+
+    @application.get("/api/me", response_model=CurrentUserResponse, tags=["auth"])
+    async def me(
+        user: User = Depends(get_current_user),
+        cfg: Settings = Depends(get_settings),
+    ) -> CurrentUserResponse:
+        return CurrentUserResponse(
+            id=str(user.id),
+            email=user.email,
+            auth_mode=cfg.auth_mode,
+        )
+
+    return application
+
+
+app = create_app()

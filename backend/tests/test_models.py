@@ -1,0 +1,74 @@
+"""Unit tests for Phase 1 ORM metadata and Alembic migration integrity."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+from sqlalchemy import UniqueConstraint
+
+from app.db.models import Base, new_claim_id
+
+EXPECTED_PHASE1_TABLES = {
+    "users",
+    "candidate_profiles",
+    "profile_claims",
+    "jobs",
+    "job_scores",
+    "resume_variants",
+    "llm_runs",
+}
+
+USER_OWNED_TABLES = EXPECTED_PHASE1_TABLES - {"users"}
+
+
+def test_phase1_tables_present() -> None:
+    assert set(Base.metadata.tables.keys()) == EXPECTED_PHASE1_TABLES
+
+
+def test_every_user_owned_table_has_user_id_fk() -> None:
+    for table_name in USER_OWNED_TABLES:
+        table = Base.metadata.tables[table_name]
+        assert "user_id" in table.c, f"{table_name} missing user_id column"
+        assert table.c.user_id.nullable is False, f"{table_name}.user_id must be NOT NULL"
+
+        fk_targets = {fk.target_fullname for fk in table.c.user_id.foreign_keys}
+        assert "users.id" in fk_targets, f"{table_name}.user_id must reference users.id"
+
+
+def test_jobs_and_resume_variants_unique_constraints() -> None:
+    jobs_table = Base.metadata.tables["jobs"]
+    jobs_uniques = {
+        tuple(c.name for c in constraint.columns)
+        for constraint in jobs_table.constraints
+        if isinstance(constraint, UniqueConstraint)
+    }
+    assert ("user_id", "canonical_url_hash") in jobs_uniques
+
+    variants_table = Base.metadata.tables["resume_variants"]
+    variants_uniques = {
+        tuple(c.name for c in constraint.columns)
+        for constraint in variants_table.constraints
+        if isinstance(constraint, UniqueConstraint)
+    }
+    assert ("user_id", "job_id", "version_num") in variants_uniques
+
+
+def test_claim_id_format() -> None:
+    claim_id = new_claim_id()
+    assert claim_id.startswith("CLM-")
+    assert len(claim_id) == 16
+
+
+def test_alembic_initial_revision_graph() -> None:
+    backend_root = Path(__file__).resolve().parent.parent
+    alembic_cfg = Config(str(backend_root / "alembic.ini"))
+    alembic_cfg.set_main_option("script_location", str(backend_root / "alembic"))
+    script = ScriptDirectory.from_config(alembic_cfg)
+
+    heads = script.get_heads()
+    assert heads == ["0001_initial_phase1_schema"]
+    rev = script.get_revision("0001_initial_phase1_schema")
+    assert rev is not None
+    assert rev.down_revision is None

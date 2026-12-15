@@ -1,0 +1,272 @@
+"""Phase 1 SQLAlchemy 2 ORM models for Shortlist."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Integer,
+    MetaData,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+NAMING_CONVENTION: dict[str, str] = {
+    "ix": "ix_%(column_0_label)s",
+    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    "pk": "pk_%(table_name)s",
+}
+
+JSONBType = JSON().with_variant(JSONB(), "postgresql")
+
+
+def new_claim_id() -> str:
+    """Generate a prefixed claim identifier (CLM-...)."""
+    return f"CLM-{uuid.uuid4().hex[:12].upper()}"
+
+
+class Base(DeclarativeBase):
+    """Declarative base with deterministic constraint naming."""
+
+    metadata = MetaData(naming_convention=NAMING_CONVENTION)
+
+
+class User(Base):
+    """Auth principal (single local user in v1, multi-user ready)."""
+
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    candidate_profiles: Mapped[list[CandidateProfile]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    profile_claims: Mapped[list[ProfileClaim]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+    jobs: Mapped[list[Job]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+
+class CandidateProfile(Base):
+    """Onboarding preferences, role expansion profile, and skill aliases."""
+
+    __tablename__ = "candidate_profiles"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    preferences_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONBType, default=dict, nullable=False
+    )
+    expanded_roles_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONBType, default=dict, nullable=False
+    )
+    skill_aliases_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONBType, default=dict, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="candidate_profiles")
+
+
+class ProfileClaim(Base):
+    """Verified source-of-truth resume claim used by scoring and Grounding Guard."""
+
+    __tablename__ = "profile_claims"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_claim_id)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    source_doc_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)
+    employer_or_context: Mapped[str] = mapped_column(String(255), nullable=False)
+    date_range: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    claim_text: Mapped[str] = mapped_column(Text, nullable=False)
+    verified_by_user: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="profile_claims")
+
+
+class Job(Base):
+    """Sanitized, deduplicated job posting isolated per user."""
+
+    __tablename__ = "jobs"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "canonical_url_hash",
+            name="uq_jobs_user_canonical_url_hash",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    canonical_url_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    company: Mapped[str] = mapped_column(String(255), nullable=False)
+    normalized_company: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    location_raw: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    location_bucket: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    work_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    salary_min: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    salary_max: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    description_plain: Mapped[str] = mapped_column(Text, nullable=False)
+    is_snippet_only: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    extracted_json: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    missed_crawl_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+
+    user: Mapped[User] = relationship(back_populates="jobs")
+    scores: Mapped[list[JobScore]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+    resume_variants: Mapped[list[ResumeVariant]] = relationship(
+        back_populates="job", cascade="all, delete-orphan"
+    )
+
+
+class JobScore(Base):
+    """Auditable multi-stage fit breakdown for a job against a profile version."""
+
+    __tablename__ = "job_scores"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("jobs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    passed_hard_rules: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    filter_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    baseline_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    rubric_adjustment: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), default=Decimal("0.00"), server_default="0", nullable=False
+    )
+    final_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    breakdown_json: Mapped[dict[str, Any]] = mapped_column(JSONBType, default=dict, nullable=False)
+    rationale: Mapped[str | None] = mapped_column(Text, nullable=True)
+    scored_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    job: Mapped[Job] = relationship(back_populates="scores")
+
+
+class ResumeVariant(Base):
+    """Versioned, claim-traced resume tailoring plan and rendered ATS export."""
+
+    __tablename__ = "resume_variants"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "job_id",
+            "version_num",
+            name="uq_resume_variants_user_job_version",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("jobs.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    version_num: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    prompt_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    tailoring_plan_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONBType, default=dict, nullable=False
+    )
+    validation_report_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONBType, default=dict, nullable=False
+    )
+    gap_flags_json: Mapped[list[Any]] = mapped_column(JSONBType, default=list, nullable=False)
+    rendered_markdown: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rendered_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    job: Mapped[Job] = relationship(back_populates="resume_variants")
+
+
+class LlmRun(Base):
+    """Cost, token, latency, and prompt-version ledger for every LLM call."""
+
+    __tablename__ = "llm_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    task_type: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    provider_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    model_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    prompt_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    input_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    output_tokens: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(10, 6), default=Decimal("0"), server_default="0", nullable=False
+    )
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True, nullable=False
+    )
