@@ -38,3 +38,9 @@ pgdata/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Local provider vault
+.shortlist/
+provider.key
+chatgpt-*.enc
+chatgpt-*.lock

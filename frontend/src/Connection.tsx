@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyRound, ShieldCheck } from "lucide-react";
+import { ChatGPT, ManageUsage } from "./ChatGPT";
 import { api, ApiError } from "./api";
 
 import {
@@ -8,12 +9,16 @@ import {
   type Rate,
   type Selection,
 } from "./ModelField";
-export interface ConnectionInfo {
-  ready: boolean;
-  problem: string | null;
+interface ProviderInfo {
+  chatgpt?: boolean;
   has_key: boolean;
   llm_base_url: string;
   llm_keyless_local: boolean;
+}
+export interface ConnectionInfo extends ProviderInfo {
+  deep_provider?: ProviderInfo | null;
+  ready: boolean;
+  problem: string | null;
   llm_fast_model: string;
   llm_deep_model: string;
   llm_fast_thinking?: string;
@@ -28,6 +33,7 @@ export interface ConnectionInfo {
   monthly_usd_cap: string;
 }
 const presets = {
+  ChatGPT: "chatgpt",
   OpenAI: "https://api.openai.com/v1",
   "OpenCode Console": "https://opencode.ai/inference/openai/v1",
   OpenRouter: "https://openrouter.ai/api/v1",
@@ -40,37 +46,48 @@ const limits = {
   daily_usd_cap: "Daily USD",
   monthly_usd_cap: "Monthly USD",
 };
-export function Connection({
+function ProviderPanel({
   initial,
-  done,
-  cancel,
+  deep,
+  shared,
+  allow,
   lock,
+  block,
 }: {
   initial: ConnectionInfo;
-  done: () => void;
-  cancel?: () => void;
+  deep: boolean;
+  shared: boolean;
+  allow: (value: boolean) => void;
   lock: () => void;
+  block: (value: boolean) => void;
 }) {
-  const [url, setUrl] = useState(initial.llm_base_url);
-  const [local, setLocal] = useState(initial.llm_keyless_local);
+  const account = deep ? "deep" : "fast";
+  const slots: ("fast" | "deep")[] = shared ? ["fast", "deep"] : [account];
+  const priorProvider = deep ? initial.deep_provider : initial;
+  const originalUrl = priorProvider?.chatgpt
+    ? "chatgpt"
+    : (priorProvider?.llm_base_url ?? "");
+  const [connected, setConnected] = useState(false);
+  const [url, setUrl] = useState(originalUrl);
+  const [local, setLocal] = useState(priorProvider?.llm_keyless_local ?? false);
   const [provider, setProvider] = useState(
     Object.keys(presets).find(
       (k) => presets[k as keyof typeof presets] === url,
     ) || "Custom",
   );
-  const [key, setKey] = useState(""),
-    [consent, allow] = useState(false),
-    [error, setError] = useState(""),
-    [testing, busy] = useState(false);
-  const [requests, setRequests] = useState(String(initial.max_daily_requests));
+  const [key, setKey] = useState("");
+  const plan = provider === "ChatGPT";
   const saved = {
     fast: {
       id: initial.llm_fast_model,
       mode: initial.llm_fast_thinking ?? "default",
     },
     deep: {
-      id: initial.llm_deep_model,
-      mode: initial.llm_deep_thinking ?? "default",
+      id: deep === Boolean(initial.deep_provider) ? initial.llm_deep_model : "",
+      mode:
+        deep === Boolean(initial.deep_provider)
+          ? (initial.llm_deep_thinking ?? "default")
+          : "default",
     },
   };
   const [models, setModels] =
@@ -83,20 +100,17 @@ export function Connection({
   const [refresh, reload] = useState(0);
   const pasted = useRef(false);
   const active = useRef<AbortController | null>(null);
-  const [advanced, expand] = useState(
-    !initial.daily_usd_cap ||
-      !initial.monthly_usd_cap ||
-      !initial.max_daily_tokens ||
-      Number(initial.daily_usd_cap) <= 0 ||
-      Number(initial.monthly_usd_cap) <= 0,
-  );
-  const reusable = initial.has_key && url === initial.llm_base_url && !local;
-  const canList = Boolean(url && (local || reusable || key.trim()));
-  const staleMode = Object.values(models).some(
-    ({ id, mode }) =>
-      mode !== "default" &&
-      !catalog.find((m) => m.id === id)?.modes.includes(mode),
-  );
+  const reusable = priorProvider?.has_key && url === originalUrl && !local;
+  const canList = plan
+    ? connected
+    : Boolean(url && (local || reusable || key.trim()));
+  const staleMode = slots
+    .map((s) => models[s])
+    .some(
+      ({ id, mode }) =>
+        mode !== "default" &&
+        !catalog.find((m) => m.id === id)?.modes.includes(mode),
+    );
   function clearList() {
     active.current?.abort();
     setCatalog([]);
@@ -106,12 +120,13 @@ export function Connection({
   }
   function changeUrl(value: string, complete = false) {
     clearList();
+    setConnected(false);
     setUrl(value);
     setReady(complete);
     setKey("");
     setManual(new Map());
     setModels(
-      value === initial.llm_base_url
+      value === originalUrl
         ? saved
         : {
             fast: { id: "", mode: "default" },
@@ -131,11 +146,15 @@ export function Connection({
     const timer = setTimeout(async () => {
       try {
         const result = await api<{ models: Model[] }>(
-          "/connection/models",
+          "/connection/models" + (deep ? "?slot=deep" : ""),
           {
-            llm_base_url: url,
-            llm_keyless_local: local,
-            api_key: local ? "" : key.trim(),
+            ...(plan
+              ? { chatgpt: true }
+              : {
+                  llm_base_url: url,
+                  llm_keyless_local: local,
+                  api_key: local ? "" : key.trim(),
+                }),
           },
           "POST",
           request.signal,
@@ -145,7 +164,7 @@ export function Connection({
         notify(
           result.models.length +
             (result.models.length === 1 ? " model" : " models") +
-            " available. Search by ID below.",
+            (plan ? " available." : " available. Search by ID below."),
         );
         allow(false);
       } catch (e) {
@@ -158,7 +177,9 @@ export function Connection({
         notify(
           e instanceof ApiError
             ? e.message
-            : "Cannot load models. Enter model IDs and rates manually.",
+            : plan
+              ? "Cannot load ChatGPT models. Try refreshing."
+              : "Cannot load models. Enter model IDs and rates manually.",
         );
       } finally {
         if (!request.signal.aborted) setLooking(false);
@@ -170,19 +191,264 @@ export function Connection({
     };
   }, [ready, canList, url, local, key, refresh]);
 
+  useEffect(
+    () => block(looking || staleMode || (plan && !connected)),
+    [looking, staleMode, plan, connected, block],
+  );
+  return (
+    <>
+      <h2>
+        {shared
+          ? "Provider for both models"
+          : deep
+            ? "Deep provider"
+            : "Fast provider"}
+      </h2>
+      <input
+        type="hidden"
+        name={account + "Provider"}
+        value={plan ? "plan" : local ? "local" : "api"}
+      />
+      <div className="columns">
+        <label>
+          {shared ? "Provider" : deep ? "Deep provider" : "Fast provider"}
+          <select
+            value={provider}
+            onChange={(e) => {
+              const k = e.target.value as keyof typeof presets;
+              setProvider(k);
+              changeUrl(presets[k], true);
+              setLocal(k === "Local");
+            }}
+          >
+            {Object.keys(presets).map((k) => (
+              <option key={k}>{k}</option>
+            ))}
+          </select>
+        </label>
+        {!plan && (
+          <label>
+            {shared
+              ? "API base URL"
+              : deep
+                ? "Deep API base URL"
+                : "Fast API base URL"}
+            <input
+              name={account + "Url"}
+              type="url"
+              onBlur={() => setReady(true)}
+              placeholder="https://provider.example/v1"
+              value={url}
+              required
+              onChange={(e) => {
+                setProvider("Custom");
+                changeUrl(e.target.value);
+              }}
+            />
+          </label>
+        )}
+      </div>
+      {plan ? (
+        <ChatGPT
+          slot={account}
+          lock={lock}
+          change={(value) => {
+            clearList();
+            setConnected(value);
+            if (value) reload((v) => v + 1);
+          }}
+        />
+      ) : (
+        <>
+          {provider === "OpenCode Console" && (
+            <p>
+              Use a Console key and chat-compatible model IDs. For general job
+              search, choose Console instead of a coding-agent subscription.
+            </p>
+          )}
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={local}
+              onChange={(e) => {
+                clearList();
+                setReady(true);
+                setLocal(e.target.checked);
+                setKey("");
+              }}
+            />
+            Keyless local service
+          </label>
+          {local ? (
+            <small>
+              Use a private address reachable from the API container. No API key
+              or custom headers will be sent.
+            </small>
+          ) : (
+            <label>
+              <span>
+                <KeyRound size={16} />
+                {shared ? "API key" : deep ? "Deep API key" : "Fast API key"}
+              </span>
+              <input
+                name={account + "Key"}
+                type="password"
+                autoComplete="new-password"
+                value={key}
+                onPaste={() => {
+                  pasted.current = true;
+                }}
+                onChange={(e) => {
+                  clearList();
+                  setKey(e.target.value);
+                  setReady(
+                    pasted.current ||
+                      (e.nativeEvent as InputEvent).inputType ===
+                        "insertFromPaste",
+                  );
+                  pasted.current = false;
+                }}
+                onBlur={() => setReady(true)}
+                required={!reusable}
+                placeholder={
+                  reusable
+                    ? "Leave blank to keep the current key"
+                    : "Enter a new provider key"
+                }
+              />
+              <small>
+                Changing the endpoint clears the key and drops saved headers.
+              </small>
+            </label>
+          )}
+        </>
+      )}
+      <div className="spread">
+        <small role="status">
+          {looking
+            ? "Loading models…"
+            : notice ||
+              (plan
+                ? "Sign in to list available models."
+                : "Paste a key or leave the key field to list models. Listing does not run inference.")}
+        </small>
+        <button
+          className="secondary"
+          type="button"
+          disabled={!canList || looking}
+          onClick={() => {
+            setReady(true);
+            reload((v) => v + 1);
+          }}
+        >
+          Refresh models
+        </button>
+      </div>
+      <div className="columns">
+        {slots.map((slot) => {
+          const selected = models[slot];
+          const found = catalog.find((m) => m.id === selected.id);
+          const override = manual.get(selected.id);
+          const priorSlot =
+            url === originalUrl
+              ? slots.find((s) => saved[s].id === selected.id)
+              : undefined;
+          const prior = priorSlot && initial[`${priorSlot}_rate`];
+          const configured =
+            priorSlot && initial[`${priorSlot}_source`] === "Configured" && !key
+              ? prior
+              : undefined;
+          const rate = override ??
+            configured ??
+            found?.rate ??
+            prior ?? { input_per_1m: "", output_per_1m: "" };
+          const source = override
+            ? "Manual"
+            : configured
+              ? "Configured"
+              : (found?.source ??
+                (priorSlot && prior?.input_per_1m
+                  ? (initial[`${priorSlot}_source`] ?? "Configured")
+                  : null));
+          return (
+            <ModelField
+              plan={plan}
+              key={slot + url}
+              slot={slot}
+              selection={selected}
+              options={catalog}
+              rate={rate}
+              source={source}
+              change={(value) => {
+                allow(false);
+                setModels((prev) => ({ ...prev, [slot]: value }));
+              }}
+              edit={(value) => {
+                allow(false);
+                setManual((prev) => new Map(prev).set(selected.id, value));
+              }}
+            />
+          );
+        })}
+      </div>
+      {!plan && (
+        <small>
+          Base estimates exclude cache discounts, context tiers and time
+          multipliers. Reasoning can add output tokens. Enter zero only for free
+          models.
+        </small>
+      )}
+    </>
+  );
+}
+export function Connection({
+  initial,
+  done,
+  cancel,
+  lock,
+}: {
+  initial: ConnectionInfo;
+  done: () => void;
+  cancel?: () => void;
+  lock: () => void;
+}) {
+  const [shared, setShared] = useState(!initial.deep_provider);
+  const [fastBlocked, blockFast] = useState(false);
+  const [deepBlocked, blockDeep] = useState(false);
+  const blocked = fastBlocked || (!shared && deepBlocked);
+  const [consent, allow] = useState(false),
+    [error, setError] = useState(""),
+    [testing, busy] = useState(false);
+  const [requests, setRequests] = useState(String(initial.max_daily_requests));
+  const [advanced, expand] = useState(
+    !initial.daily_usd_cap ||
+      !initial.monthly_usd_cap ||
+      !initial.max_daily_tokens ||
+      Number(initial.daily_usd_cap) <= 0 ||
+      Number(initial.monthly_usd_cap) <= 0,
+  );
   async function connect(form: HTMLFormElement) {
     const f = Object.fromEntries(new FormData(form));
+    function providerFields(slot: string) {
+      const kind = f[slot + "Provider"];
+      return kind === "plan"
+        ? { chatgpt: true }
+        : {
+            llm_base_url: f[slot + "Url"],
+            llm_keyless_local: kind === "local",
+            api_key: f[slot + "Key"] ?? "",
+          };
+    }
     const rate = (s: string) => ({
-      input_per_1m: f[s + "In"],
-      output_per_1m: f[s + "Out"],
+      input_per_1m: f[s + "In"] ?? "0",
+      output_per_1m: f[s + "Out"] ?? "0",
     });
     busy(true);
     setError("");
     try {
       await api("/connection", {
-        llm_base_url: url,
-        llm_keyless_local: local,
-        api_key: local ? "" : key,
+        ...providerFields("fast"),
+        deep_provider: shared ? null : providerFields("deep"),
         llm_fast_model: f.fast,
         llm_deep_model: f.deep,
         llm_fast_thinking: f.fastMode,
@@ -195,7 +461,6 @@ export function Connection({
         daily_usd_cap: f.daily_usd_cap,
         monthly_usd_cap: f.monthly_usd_cap,
       });
-      setKey("");
       done();
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -221,181 +486,48 @@ export function Connection({
       <section className="card stack">
         <h1>{cancel ? "Model connection" : "Connect your models"}</h1>
         <p>
-          Use an OpenAI-compatible chat endpoint. The server stores saved
-          credentials encrypted. Testing sends a short JSON check without your
-          profile or resume.
+          Use your ChatGPT plan or an OpenAI-compatible chat endpoint. The
+          server stores saved credentials encrypted. Testing sends a short JSON
+          check without your profile or resume.
         </p>
         {initial.problem && <div className="info">{initial.problem}</div>}
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (consent && !testing && !looking && !staleMode)
-              void connect(e.currentTarget);
+            if (consent && !testing && !blocked) void connect(e.currentTarget);
           }}
           onChange={(e) => {
             if (e.target.getAttribute("name") !== "consent") allow(false);
           }}
         >
           <fieldset className="stack" disabled={testing}>
-            <div className="columns">
-              <label>
-                Provider
-                <select
-                  value={provider}
-                  onChange={(e) => {
-                    const k = e.target.value as keyof typeof presets;
-                    setProvider(k);
-                    changeUrl(presets[k], true);
-                    setLocal(k === "Local");
-                  }}
-                >
-                  {Object.keys(presets).map((k) => (
-                    <option key={k}>{k}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                API base URL
-                <input
-                  type="url"
-                  onBlur={() => setReady(true)}
-                  placeholder="https://provider.example/v1"
-                  value={url}
-                  required
-                  onChange={(e) => {
-                    setProvider("Custom");
-                    changeUrl(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
-            {provider === "OpenCode Console" && (
-              <p>
-                Use a Console key and chat-compatible model IDs. For general job
-                search, choose Console instead of a coding-agent subscription.
-              </p>
-            )}
             <label className="check">
               <input
                 type="checkbox"
-                checked={local}
-                onChange={(e) => {
-                  clearList();
-                  setReady(true);
-                  setLocal(e.target.checked);
-                  setKey("");
-                }}
+                checked={shared}
+                onChange={(e) => setShared(e.target.checked)}
               />
-              Keyless local service
+              Use the same provider and credentials for Fast and Deep
             </label>
-            {local ? (
-              <small>
-                Use a private address reachable from the API container. No API
-                key or custom headers will be sent.
-              </small>
-            ) : (
-              <label>
-                <span>
-                  <KeyRound size={16} />
-                  API key
-                </span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  value={key}
-                  onPaste={() => {
-                    pasted.current = true;
-                  }}
-                  onChange={(e) => {
-                    clearList();
-                    setKey(e.target.value);
-                    setReady(
-                      pasted.current ||
-                        (e.nativeEvent as InputEvent).inputType ===
-                          "insertFromPaste",
-                    );
-                    pasted.current = false;
-                  }}
-                  onBlur={() => setReady(true)}
-                  required={!reusable}
-                  placeholder={
-                    reusable
-                      ? "Leave blank to keep the current key"
-                      : "Enter a new provider key"
-                  }
-                />
-                <small>
-                  Changing the endpoint clears the key and drops saved headers.
-                </small>
-              </label>
+            <ProviderPanel
+              initial={initial}
+              deep={false}
+              shared={shared}
+              allow={allow}
+              lock={lock}
+              block={blockFast}
+            />
+            {!shared && (
+              <ProviderPanel
+                initial={initial}
+                deep
+                shared={false}
+                allow={allow}
+                lock={lock}
+                block={blockDeep}
+              />
             )}
-            <div className="spread">
-              <small role="status">
-                {looking
-                  ? "Loading models…"
-                  : notice ||
-                    "Paste a key or leave the key field to list models. Listing does not run inference."}
-              </small>
-              <button
-                className="secondary"
-                type="button"
-                disabled={!canList || looking}
-                onClick={() => {
-                  setReady(true);
-                  reload((v) => v + 1);
-                }}
-              >
-                Refresh models
-              </button>
-            </div>
-            <div className="columns">
-              {(["fast", "deep"] as const).map((slot) => {
-                const selected = models[slot];
-                const found = catalog.find((m) => m.id === selected.id);
-                const override = manual.get(selected.id);
-                const priorSlot =
-                  url === initial.llm_base_url
-                    ? (["fast", "deep"] as const).find(
-                        (s) => saved[s].id === selected.id,
-                      )
-                    : undefined;
-                const prior = priorSlot && initial[`${priorSlot}_rate`];
-                const rate = override ??
-                  found?.rate ??
-                  prior ?? { input_per_1m: "", output_per_1m: "" };
-                const source = override
-                  ? "Manual"
-                  : (found?.source ??
-                    (priorSlot && prior?.input_per_1m
-                      ? (initial[`${priorSlot}_source`] ?? "Configured")
-                      : null));
-                return (
-                  <ModelField
-                    key={slot + url}
-                    slot={slot}
-                    selection={selected}
-                    options={catalog}
-                    rate={rate}
-                    source={source}
-                    change={(value) => {
-                      allow(false);
-                      setModels((prev) => ({ ...prev, [slot]: value }));
-                    }}
-                    edit={(value) => {
-                      allow(false);
-                      setManual((prev) =>
-                        new Map(prev).set(selected.id, value),
-                      );
-                    }}
-                  />
-                );
-              })}
-            </div>
-            <small>
-              Base estimates exclude cache discounts, context tiers and time
-              multipliers. Reasoning can add output tokens. Enter zero only for
-              free models.
-            </small>
+            <h2>Shared limits</h2>
             <div className="columns">
               <label>
                 Requests per day
@@ -453,7 +585,7 @@ export function Connection({
                 ? "Your daily request cap is zero. Enter a positive cap to enable testing. "
                 : ""}
               All limits must be positive. Tests count against the limits shown
-              and may incur provider charges.
+              and may use ChatGPT credits or incur API charges.
             </p>
             <label className="check">
               <input
@@ -462,12 +594,12 @@ export function Connection({
                 checked={consent}
                 onChange={(e) => allow(e.target.checked)}
               />
-              I agree to test each distinct model and thinking combination once
-              and save only if both pass.
+              I agree to test each provider’s distinct model and thinking
+              combination once and save only if both pass.
             </label>
             {error && (
               <div className="warning" role="alert">
-                {error}
+                {error} {error.includes("ChatGPT") && <ManageUsage />}
               </div>
             )}
             <div className="end">
@@ -476,11 +608,7 @@ export function Connection({
                   Cancel
                 </button>
               )}
-              <button
-                disabled={
-                  looking || staleMode || !consent || Number(requests) <= 0
-                }
-              >
+              <button disabled={blocked || !consent || Number(requests) <= 0}>
                 {testing ? "Testing connection…" : "Test & save"}
               </button>
             </div>

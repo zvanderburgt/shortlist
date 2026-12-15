@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
@@ -16,6 +16,15 @@ from app import __version__
 Thinking = Literal[
     "default", "disabled", "enabled", "none", "minimal", "low", "medium", "high", "xhigh", "max"
 ]
+
+
+class DeepProvider(BaseModel):
+    llm_base_url: str
+    llm_keyless_local: bool
+    llm_api_key: str = Field(repr=False)
+    llm_custom_headers_json: str = Field(repr=False)
+    llm_model_pricing_json: str
+    plan_slot: Literal["deep"] | None
 
 
 class Settings(BaseSettings):
@@ -47,6 +56,9 @@ class Settings(BaseSettings):
 
     # LLM Gateway (OpenAI-compatible)
     app_master_key: str = Field(default="", repr=False)
+    siwc_container: bool = False
+    plan_slot: Literal["fast", "deep"] | None = None
+    deep_override: DeepProvider | None = Field(default=None, repr=False)
     provider_key_dir: Path = Path.home() / ".shortlist"
     llm_keyless_local: bool = False
     llm_base_url: str = "https://api.openai.com/v1"
@@ -67,6 +79,13 @@ class Settings(BaseSettings):
     max_daily_requests: int = Field(default=300, ge=0)
     daily_usd_cap: Decimal = Field(default=Decimal("2.00"), ge=Decimal("0"))
     monthly_usd_cap: Decimal = Field(default=Decimal("25.00"), ge=Decimal("0"))
+
+    def for_slot(self, slot: str) -> Settings:
+        if slot == "deep" and self.deep_override:
+            return self.model_copy(
+                update={**self.deep_override.model_dump(), "deep_override": None}
+            )
+        return self
 
     @field_validator("llm_custom_headers_json")
     @classmethod

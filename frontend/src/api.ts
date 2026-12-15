@@ -120,6 +120,8 @@ export interface Usage {
     id: string;
     status: string;
     task_type: string;
+    slot: "fast" | "deep" | null;
+    chatgpt: boolean;
     cost_usd: string;
     latency_ms: number | null;
     model_id: string;
@@ -179,7 +181,7 @@ export async function api<T>(
       : value?.detail;
     throw new ApiError(
       res.status,
-      res.status === 429
+      res.status === 429 && !String(detail).includes("ChatGPT")
         ? path === "/connection"
           ? detail || "Test budget reached. Review the limits."
           : "Model budget reached. Review limits in Ops before trying again."

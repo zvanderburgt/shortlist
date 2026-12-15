@@ -21,6 +21,8 @@ BUILTIN_MODEL_PRICING_USD_PER_1M: dict[str, tuple[Decimal, Decimal]] = {
 
 def resolve_model_rates(model_id: str, settings: Settings) -> tuple[Decimal, Decimal]:
     """Resolve (input_usd_per_1m, output_usd_per_1m) from settings override or built-in table."""
+    if settings.plan_slot:
+        return Decimal(0), Decimal(0)
     user_pricing = settings.llm_model_pricing
     if model_id in user_pricing:
         return user_pricing[model_id]

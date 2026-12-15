@@ -812,3 +812,17 @@ iframe {
 .setup .spread small {
   flex: 1 1 220px;
 }
+
+dialog.card {
+  margin: auto;
+  width: min(92vw, 420px);
+}
+dialog.card::backdrop {
+  background: #132f2666;
+}
+dialog.card p {
+  margin: 1rem 0;
+}
+.setup code {
+  overflow-wrap: anywhere;
+}

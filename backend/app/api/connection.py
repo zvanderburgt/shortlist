@@ -14,20 +14,23 @@ from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
+from app.llm import plan
 from app.llm.catalog import discover
 from app.llm.connection import (
     FIELDS,
     Connection,
     Credentials,
     candidate,
-    cipher,
     credentials,
+    independent_deep,
     public,
     resolve,
 )
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.openai_compat import OpenAICompatClient
+from app.llm.siwc import Grant
+from app.llm.vault import cipher
 
 router = APIRouter(prefix="/api/connection", tags=["connection"])
 
@@ -51,8 +54,10 @@ async def parse(request: Request, schema):
         ) from None
 
 
-async def lookup(cfg: Settings) -> list[dict]:
+async def lookup(cfg: Settings, user_id) -> list[dict]:
     try:
+        if cfg.plan_slot:
+            return await plan.models(Grant(cfg, user_id, cfg.plan_slot))
         return await discover(cfg)
     except httpx.HTTPStatusError as exc:
         hint = {
@@ -62,6 +67,8 @@ async def lookup(cfg: Settings) -> list[dict]:
         }.get(exc.response.status_code, "Check the API base URL or enter model IDs manually.")
         raise HTTPException(502, "Could not list models. " + hint) from None
     except (ValueError, httpx.HTTPError, httpx.InvalidURL, TimeoutError, RecursionError):
+        if cfg.plan_slot:
+            raise HTTPException(502, "Cannot load ChatGPT models. Try refreshing.") from None
         raise HTTPException(
             502, "No usable list. Check the endpoint or enter models manually."
         ) from None
@@ -77,9 +84,16 @@ async def models(
 ):
     response.headers["Cache-Control"] = "no-store"
     body = await parse(request, Credentials)
-    cfg = credentials(resolve(user, base)[0], body)
+    current = resolve(user, base)[0]
+    slot = request.query_params.get("slot", "fast")
+    if slot not in ("fast", "deep"):
+        raise HTTPException(422, "Unknown model slot.")
+    deep = slot == "deep"
+    cfg = credentials(
+        independent_deep(current) if deep else current, body, "deep" if deep else "fast"
+    )
     await db.commit()
-    return {"models": await lookup(cfg)}
+    return {"models": await lookup(cfg, user.id)}
 
 
 @router.get("")
@@ -108,16 +122,26 @@ async def connect(
         ("fast", cfg.llm_fast_model, cfg.llm_fast_thinking),
         ("deep", cfg.llm_deep_model, cfg.llm_deep_thinking),
     ]
-    if any(mode != "default" for _, _, mode in selections):
-        available = {m["id"]: m["modes"] for m in await lookup(cfg)}
-        for slot, mid, mode in selections:
-            if mode != "default" and mode not in available.get(mid, []):
-                raise HTTPException(
-                    422, f"Refresh the {slot} model or use provider default thinking."
-                )
+    catalogs = {}
+    for slot, mid, mode in selections:
+        route = cfg.for_slot(slot)
+        if route.plan_slot or mode != "default":
+            key = slot if cfg.deep_override else "shared"
+            if key not in catalogs:
+                catalogs[key] = {m["id"]: m["modes"] for m in await lookup(route, user.id)}
+            available = catalogs[key]
+            if mid not in available or (mode != "default" and mode not in available[mid]):
+                raise HTTPException(422, f"Refresh the {slot} model and thinking selection.")
     data = cfg.model_dump(
         mode="json",
-        include={*FIELDS, "llm_api_key", "llm_custom_headers_json", "llm_model_pricing_json"},
+        include={
+            *FIELDS,
+            "plan_slot",
+            "deep_override",
+            "llm_api_key",
+            "llm_custom_headers_json",
+            "llm_model_pricing_json",
+        },
     )
     data["owner"] = str(user.id)
     try:
@@ -129,7 +153,7 @@ async def connect(
     test = cfg.model_copy(update={"llm_max_retries": 0})
     client = OpenAICompatClient(test, LlmBudgetLedger(factory, test))
     for slot, model, mode in selections:
-        if slot == "deep" and (model, mode) == selections[0][1:]:
+        if not cfg.deep_override and slot == "deep" and (model, mode) == selections[0][1:]:
             break
         try:
             await client.complete_structured(

@@ -45,6 +45,12 @@ class UsageSnapshot:
     recent_runs: list[LlmRun]
 
 
+def provider_id(user_id: uuid.UUID, slot: str, chatgpt: bool) -> uuid.UUID:
+    """Stable per-user route identity, independent of key rotation and model names."""
+    kind = "chatgpt" if chatgpt else "api"
+    return uuid.uuid5(user_id, f"shortlist:{slot}:{kind}")
+
+
 class LlmBudgetLedger:
     """Atomic pre-flight budget guard and per-attempt llm_runs recorder."""
 
@@ -151,17 +157,20 @@ class LlmBudgetLedger:
         prompt_hash: str | None,
         estimated_input_tokens: int,
         estimated_output_tokens: int = 0,
+        slot: str = "fast",
     ) -> uuid.UUID:
         """Atomically verify all daily/monthly caps and reserve a pending llm_runs row.
 
         Fails closed under concurrency by serializing per-user checks with an in-process
         asyncio.Lock plus PostgreSQL row-level `SELECT ... FOR UPDATE` on `users`.
         """
+        route = self._settings.for_slot(slot)
+        route_id = provider_id(user_id, slot, bool(route.plan_slot))
         estimated_cost = compute_cost_usd(
             model_id=model_id,
             input_tokens=estimated_input_tokens,
             output_tokens=estimated_output_tokens,
-            settings=self._settings,
+            settings=route,
         )
 
         lock = _get_user_lock(user_id)
@@ -174,9 +183,12 @@ class LlmBudgetLedger:
                     )
 
                 now = datetime.now(UTC)
-                daily_requests, daily_tokens, daily_cost, monthly_cost = (
-                    await self._query_usage_totals(session, user_id, now)
-                )
+                (
+                    daily_requests,
+                    daily_tokens,
+                    daily_cost,
+                    monthly_cost,
+                ) = await self._query_usage_totals(session, user_id, now)
 
                 violation = self._check_caps(
                     daily_requests=daily_requests,
@@ -189,6 +201,7 @@ class LlmBudgetLedger:
                 if violation is not None:
                     cap_type, detail = violation
                     blocked_run = LlmRun(
+                        provider_id=route_id,
                         user_id=user_id,
                         task_type=task_type,
                         model_id=model_id,
@@ -214,6 +227,7 @@ class LlmBudgetLedger:
                     raise BudgetExceededError(cap_type, detail)
 
                 pending_run = LlmRun(
+                    provider_id=route_id,
                     user_id=user_id,
                     task_type=task_type,
                     model_id=model_id,
@@ -265,8 +279,8 @@ class LlmBudgetLedger:
         """Return current daily/monthly usage totals and recent llm_runs rows."""
         async with self._session_factory() as session:
             now = datetime.now(UTC)
-            daily_requests, daily_tokens, daily_cost, monthly_cost = (
-                await self._query_usage_totals(session, user_id, now)
+            daily_requests, daily_tokens, daily_cost, monthly_cost = await self._query_usage_totals(
+                session, user_id, now
             )
             recent_stmt = (
                 select(LlmRun)

@@ -17,7 +17,7 @@ Browser (Tailscale / LAN)
 
 - **Backend (`backend/`):** Python 3.12+, FastAPI, async SQLAlchemy 2, Alembic, Pydantic v2, `structlog` (with secret/PII log scrubbing).
 - **Database:** PostgreSQL 16 + `pgvector` tuned for low RAM (`shared_buffers=96MB`, `max_connections=30`).
-- **LLM Gateway (`backend/app/llm/`):** Configurable `httpx` OpenAI-compatible client (OpenCode Console, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
+- **LLM Gateway (`backend/app/llm/`):** Independent Fast and Deep routes using ChatGPT plan access or an OpenAI-compatible client (OpenCode Console, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
@@ -39,7 +39,61 @@ an empty model key and `MAX_DAILY_REQUESTS=0`. This allows local onboarding
 without provider charges. It preserves an existing `.env`. Keep this file with
 your private backups. A populated database volume retains its original password.
 
-### Connect a model
+### Connect Fast and Deep
+
+Fast extracts resume claims and jobs. Deep tailors resumes. Keep **Use the same
+provider and credentials** checked for one connection with two model choices.
+Uncheck it for independent connections, including two API keys on the same
+endpoint. For example, choose DeepSeek V4.1 Flash on an API provider for Fast
+and ChatGPT for Deep, then select Astra if your account lists it. You can also
+reverse those choices or use ChatGPT for both. Retries and JSON repairs stay
+on the original route. Changing the billing route requires an explicit save.
+
+#### ChatGPT plan setup
+
+Shortlist uses [OpenAI's official open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source)
+for private self-hosting. Eligibility and available models depend on the
+account and workspace. Select **ChatGPT** for plan usage, including eligible
+Plus accounts. **OpenAI** uses separately billed API keys.
+
+1. For Docker on the browser computer, leave port 1455 free before starting
+   Compose. For a remote Docker host, run this on the **browser computer**
+   and leave it open through sign-in. Substitute your SSH destination.
+
+   ```sh
+   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 user@server
+   ```
+
+   Compose publishes the callback only on host loopback. Keep port 1455
+   private. The browser returns to `http://127.0.0.1:1455/auth/callback`.
+   The tunnel forwards that request to Shortlist. Use the usual private web
+   address for the app. Native installs bind directly to loopback.
+2. Choose **Continue with ChatGPT**, approve plan access in the browser,
+   then return to Shortlist. Each attempt lasts five minutes. Finish one
+   sign-in before starting another. The shared connection uses Fast's
+   registration. Independent Deep has its own registration. Reconnecting
+   uses that registration's original account and workspace.
+3. Pick from the account's [visible models](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
+   Shortlist shows display names and sends the corresponding slugs. It sends
+   a fresh input array to `/v1/responses` with `store: false` and `stream: true`,
+   waits for completion and validates JSON locally. No model ID or API price
+   needs to be entered for ChatGPT.
+4. Review the shared limits and **Test & save**. Ops labels plan runs separately.
+   Tests, retries and repairs consume requests and tokens. Plan runs add no
+   API dollars to the ledger and may consume plan allowance or credits.
+   [Manage usage in ChatGPT](https://chatgpt.com/settings/usage) for plan or
+   app limits. Local reservations estimate output because this
+   [preview](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
+   disallows an output token ceiling. A single response can exceed the estimate.
+
+OAuth sign-in and **Disconnect ChatGPT** take effect immediately, even if
+you cancel model edits. Switching providers leaves the registration available.
+Disconnect attempts remote revocation and clears local tokens. If revocation
+cannot be confirmed, disconnect Shortlist in ChatGPT settings. A terminal
+refresh failure requires signing in again. No cookie, pasted token, client
+secret or third-party client ID is needed.
+
+#### API and local setup
 
 1. Choose OpenCode Console, OpenAI, OpenRouter, Local or Custom. Paste the
    provider key or finish typing and leave the key field. Shortlist lists
@@ -51,17 +105,17 @@ your private backups. A populated database volume retains its original password.
    for writing when it supports both. **Provider default** omits the thinking
    parameter. If no levels are verified, only the default is offered.
 3. Review the price source and both base rates in **USD per million tokens**.
-   Both slots share one price for the same ID. Edit a rate if your contract
+   Only shared connections share one price for the same ID. Edit a rate if your contract
    differs. When listing fails or a private model is missing, enter its exact
    ID and prices manually. Enter zero only for a known free rate.
 4. Choose a positive daily request limit or click **Use 20 requests per day**.
    Expand **Token and USD limits** to review the other caps. Zero pauses access.
    Confirm **Test & save** to send one small JSON check per distinct combination
-   of model and thinking setting. Different modes on one model use two checks.
+   of provider, model and thinking setting. Different modes on one model use two checks.
    Only successful checks replace the saved connection. Each attempt counts
    against your limits and may incur charges. No resume or profile is included.
 
-**How discovery works**
+**How API discovery works**
 
 The authenticated Shortlist route `POST /api/connection/models` makes a
 read-only model list request from the server. Discovery never runs inference
@@ -113,7 +167,8 @@ address refers to the container itself. No key or custom headers are sent.
 Changing endpoints requires new credentials.
 
 Upgrading requires no database schema or `.env` changes. Existing connections
-use provider default thinking until you choose a mode and save.
+continue in shared mode with their saved thinking settings. Compose reserves
+host loopback port 1455 even while the callback listener is idle.
 Existing usable environment settings open the workspace without an automatic
 test. See [the example](.env.example) for model IDs, caps, custom pricing and
 optional headers. Set `LLM_KEYLESS_LOCAL=true` for keyless local use.
@@ -122,7 +177,14 @@ The server encrypts them in PostgreSQL with a private key in the
 `shortlist_keys` volume (native default `~/.shortlist/provider.key`), or a
 Fernet key supplied via `APP_MASTER_KEY`. Keep the original key with protected
 backups. Losing it requires reconnecting. The browser never receives saved keys.
-Everyone who can enter a shared workspace can change its provider and limits.
+Everyone who can enter a shared workspace can change providers and limits
+and use connected plans. Restrict access accordingly.
+
+The existing `shortlist_keys` volume also holds the stable host ID and
+owner-only encrypted OAuth records. Preserve the volume across upgrades.
+The upgrade script backs up the generated key, not renewable sessions.
+Keep a protected backup of the volume for recovery. Never run two copies
+of a rotating session. After restoring stale credentials, reconnect.
 
 ### Upgrade an existing GitHub checkout
 

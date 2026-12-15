@@ -3,21 +3,22 @@
 import hashlib
 import ipaddress
 import json
-import os
 from decimal import Decimal
 from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from app.auth.deps import get_current_user
-from app.config import Settings, Thinking, get_settings
+from app.config import DeepProvider, Settings, Thinking, get_settings
 from app.db.models import User
 from app.llm.catalog import provider
 from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, resolve_model_rates
+from app.llm.siwc import RECONNECT, RESOURCE, Grant
+from app.llm.vault import cipher
 
 CAPS = ("max_daily_requests", "max_daily_tokens", "daily_usd_cap", "monthly_usd_cap")
 FIELDS = (
@@ -38,12 +39,14 @@ class Rate(BaseModel):
 
 class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
-    llm_base_url: str = Field(max_length=1000)
+    chatgpt: bool = False
+    llm_base_url: str = Field(default="", max_length=1000)
     llm_keyless_local: bool = False
     api_key: SecretStr = Field(default=SecretStr(""), max_length=8192)
 
 
 class Connection(Credentials):
+    deep_provider: Credentials | None = None
     llm_fast_model: str = Field(min_length=1, max_length=128)
     llm_deep_model: str = Field(min_length=1, max_length=128)
     llm_fast_thinking: Thinking = "default"
@@ -55,23 +58,6 @@ class Connection(Credentials):
     daily_usd_cap: Decimal = Field(ge=0)
     monthly_usd_cap: Decimal = Field(ge=0)
     consent: Literal[True]
-
-
-def cipher(settings: Settings, *, create: bool = False) -> Fernet:
-    if settings.app_master_key:
-        return Fernet(settings.app_master_key)
-    folder = settings.provider_key_dir
-    path = folder / "provider.key"
-    if create and not path.exists():
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as f:
-                f.write(Fernet.generate_key())
-                f.flush()
-                os.fsync(f.fileno())
-        except FileExistsError:
-            pass
-    return Fernet(path.read_bytes())
 
 
 def key_valid(key: str) -> bool:
@@ -131,11 +117,13 @@ def endpoint_issue(url: str, keyless: bool) -> str | None:
 
 
 def issue(cfg: Settings) -> str | None:
-    problem = endpoint_issue(cfg.llm_base_url, cfg.llm_keyless_local)
-    if problem:
-        return problem
-    if not cfg.llm_keyless_local and not key_valid(cfg.llm_api_key):
-        return "Enter a provider key or choose a keyless local service."
+    for route in (cfg, cfg.for_slot("deep")):
+        if route.plan_slot:
+            continue
+        if problem := endpoint_issue(route.llm_base_url, route.llm_keyless_local):
+            return problem
+        if not route.llm_keyless_local and not key_valid(route.llm_api_key):
+            return "Enter a provider key or choose a keyless local service."
     if any(not m.strip() or len(m) > 128 for m in (cfg.llm_fast_model, cfg.llm_deep_model)):
         return "Choose both model IDs."
     if any(getattr(cfg, k) <= 0 for k in CAPS):
@@ -152,6 +140,8 @@ def fingerprint(cfg: Settings) -> str:
         cfg.llm_api_key,
         cfg.llm_custom_headers_json,
     ]
+    if cfg.deep_override or cfg.plan_slot:
+        fields.extend([cfg.plan_slot, cfg.deep_override and cfg.deep_override.model_dump()])
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -159,6 +149,13 @@ REJECTED = "Provider rejected the connection. Check your key, endpoint and model
 
 
 def problem_for(user: User, cfg: Settings) -> str | None:
+    for route in (cfg, cfg.for_slot("deep")):
+        if route.plan_slot:
+            try:
+                if not Grant(cfg, user.id, route.plan_slot).status()["connected"]:
+                    return RECONNECT
+            except HTTPException as exc:
+                return exc.detail
     return REJECTED if user.rejected_provider == fingerprint(cfg) else issue(cfg)
 
 
@@ -192,10 +189,24 @@ def public(cfg: Settings, problem: str | None) -> dict:
     result = {k: getattr(cfg, k) for k in FIELDS}
     if endpoint_issue(cfg.llm_base_url, cfg.llm_keyless_local):
         result["llm_base_url"] = ""
+    result["chatgpt"] = bool(cfg.plan_slot)
+    result["has_key"] = key_valid(cfg.llm_api_key)
+    result["deep_provider"] = None
+    if cfg.deep_override:
+        deep = cfg.for_slot("deep")
+        result["deep_provider"] = dict(
+            chatgpt=bool(deep.plan_slot),
+            llm_base_url=deep.llm_base_url,
+            llm_keyless_local=deep.llm_keyless_local,
+            has_key=key_valid(deep.llm_api_key),
+        )
     for slot in ("fast", "deep"):
+        cfg = cfg.for_slot(slot)
         mid = getattr(cfg, f"llm_{slot}_model")
         a, b = resolve_model_rates(mid, cfg)
-        if mid in cfg.llm_model_pricing:
+        if cfg.plan_slot:
+            source = "ChatGPT plan"
+        elif mid in cfg.llm_model_pricing:
             source = "Configured"
         elif provider(cfg.llm_base_url) == "openai" and mid in BUILTIN_MODEL_PRICING_USD_PER_1M:
             source = "OpenAI reference"
@@ -211,11 +222,35 @@ def public(cfg: Settings, problem: str | None) -> dict:
         **result,
         "ready": not problem,
         "problem": problem,
-        "has_key": key_valid(cfg.llm_api_key),
     }
 
 
-def credentials(current: Settings, body: Credentials) -> Settings:
+def independent_deep(cfg: Settings) -> Settings:
+    # Selecting a second provider never implicitly copies Fast's credentials.
+    if cfg.deep_override:
+        return cfg.for_slot("deep")
+    return cfg.model_copy(
+        update={"llm_api_key": "", "llm_custom_headers_json": "{}", "plan_slot": None}
+    )
+
+
+def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
+    if body.chatgpt:
+        if (
+            body.api_key.get_secret_value()
+            or body.llm_keyless_local
+            or body.llm_base_url not in ("", RESOURCE)
+        ):
+            raise HTTPException(422, "ChatGPT uses sign-in only.")
+        return current.model_copy(
+            update={
+                "llm_base_url": RESOURCE,
+                "plan_slot": slot,
+                "llm_keyless_local": False,
+                "llm_api_key": "",
+                "llm_custom_headers_json": "{}",
+            }
+        )
     same = body.llm_base_url == current.llm_base_url and not body.llm_keyless_local
     key = body.api_key.get_secret_value().strip()
     if not key and same:
@@ -226,6 +261,7 @@ def credentials(current: Settings, body: Credentials) -> Settings:
         raise HTTPException(422, "Enter a provider key or choose a keyless local service.")
     return current.model_copy(
         update={
+            "plan_slot": None,
             "llm_base_url": body.llm_base_url,
             "llm_keyless_local": body.llm_keyless_local,
             "llm_api_key": "" if body.llm_keyless_local else key,
@@ -235,16 +271,30 @@ def credentials(current: Settings, body: Credentials) -> Settings:
 
 
 def candidate(current: Settings, body: Connection) -> Settings:
-    current = credentials(current, body)
-    if body.llm_fast_model == body.llm_deep_model and body.fast_rate != body.deep_rate:
+    fast = credentials(current, body)
+    deep = (
+        credentials(independent_deep(current), body.deep_provider, "deep")
+        if body.deep_provider
+        else None
+    )
+    if not deep and body.llm_fast_model == body.llm_deep_model and body.fast_rate != body.deep_rate:
         raise HTTPException(422, "Use the same prices for identical model IDs.")
-    rates = {
-        body.llm_fast_model: body.fast_rate.model_dump(mode="json"),
-        body.llm_deep_model: body.deep_rate.model_dump(mode="json"),
-    }
-    cfg = current.model_copy(
+    rates = {body.llm_fast_model: body.fast_rate.model_dump(mode="json")}
+    deep_rate = {body.llm_deep_model: body.deep_rate.model_dump(mode="json")}
+    override = None
+    if deep:
+        override = DeepProvider.model_validate(
+            {
+                **deep.model_dump(include=set(DeepProvider.model_fields)),
+                "llm_model_pricing_json": json.dumps(deep_rate),
+            }
+        )
+    else:
+        rates.update(deep_rate)
+    cfg = fast.model_copy(
         update={
-            **body.model_dump(include=set(FIELDS)),
+            **body.model_dump(include=set(FIELDS) - {"llm_base_url", "llm_keyless_local"}),
+            "deep_override": override,
             "llm_model_pricing_json": json.dumps(rates),
         }
     )

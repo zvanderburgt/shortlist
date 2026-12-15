@@ -18,10 +18,12 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
+from app.llm import plan
 from app.llm.catalog import provider
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
+from app.llm.siwc import Grant
 
 logger = structlog.get_logger(__name__)
 
@@ -141,31 +143,19 @@ class OpenAICompatClient:
         self._on_rejection = on_rejection
         self._sleep = sleep_fn
 
-    def _build_headers(self) -> dict[str, str]:
+    def _build_headers(self, cfg) -> dict[str, str]:
         headers: dict[str, str] = {}
-        for key, value in self._settings.llm_custom_headers.items():
+        for key, value in cfg.llm_custom_headers.items():
             headers[key] = value
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json"
-        if self._settings.llm_api_key:
-            headers["Authorization"] = f"Bearer {self._settings.llm_api_key}"
+        if cfg.llm_api_key:
+            headers["Authorization"] = f"Bearer {cfg.llm_api_key}"
         return headers
 
-    async def _post_with_retries(
-        self,
-        *,
-        client: httpx.AsyncClient,
-        user_id: uuid.UUID,
-        task_type: str,
-        model_id: str,
-        slot: Literal["fast", "deep"],
-        messages: list[dict[str, str]],
-        response_schema: type[BaseModel],
-        prompt_version: str | None,
-        prompt_hash: str | None,
-    ) -> tuple[AttemptOutcome, int]:
-        url = build_chat_completions_url(self._settings.llm_base_url)
-        headers = self._build_headers()
+    def _chat_request(self, cfg, model_id, messages, response_schema, mode, task_type):
+        url = build_chat_completions_url(cfg.llm_base_url)
+        headers = self._build_headers(cfg)
         payload = {
             "model": model_id,
             "messages": messages,
@@ -177,10 +167,7 @@ class OpenAICompatClient:
                 },
             },
         }
-        vendor = provider(self._settings.llm_base_url)
-        mode = (
-            self._settings.llm_deep_thinking if slot == "deep" else self._settings.llm_fast_thinking
-        )
+        vendor = provider(cfg.llm_base_url)
         if mode != "default":
             if vendor == "openrouter":
                 payload["reasoning"] = {"effort": mode}
@@ -205,11 +192,39 @@ class OpenAICompatClient:
         if estimate_out:
             limit = "max_completion_tokens" if vendor == "openai" or modern else "max_tokens"
             payload[limit] = estimate_out
+        return url, headers, payload, estimated_tokens, estimate_out
+
+    async def _post_with_retries(
+        self,
+        *,
+        client: httpx.AsyncClient,
+        user_id: uuid.UUID,
+        task_type: str,
+        model_id: str,
+        slot: Literal["fast", "deep"],
+        messages: list[dict[str, str]],
+        response_schema: type[BaseModel],
+        prompt_version: str | None,
+        prompt_hash: str | None,
+    ) -> tuple[AttemptOutcome, int]:
+        cfg = self._settings.for_slot(slot)
+        mode = cfg.llm_deep_thinking if slot == "deep" else cfg.llm_fast_thinking
+        grant = None
+        if cfg.plan_slot:
+            grant = Grant(cfg, user_id, cfg.plan_slot)
+            payload = plan.request_body(model_id, messages, response_schema, mode)
+            estimated_tokens = estimate_input_tokens(messages) + len(payload["instructions"])
+            estimate_out = 2048 if task_type == "connection_test" else 8192
+        else:
+            url, headers, payload, estimated_tokens, estimate_out = self._chat_request(
+                cfg, model_id, messages, response_schema, mode, task_type
+            )
         max_attempts = 1 + self._settings.llm_max_retries
         attempts_made = 0
 
         for attempt in range(max_attempts):
             attempts_made += 1
+            token = await grant.token() if grant else None
             run_id = await self._ledger.reserve_attempt(
                 user_id=user_id,
                 task_type=task_type,
@@ -218,17 +233,40 @@ class OpenAICompatClient:
                 prompt_hash=prompt_hash,
                 estimated_input_tokens=estimated_tokens,
                 estimated_output_tokens=estimate_out,
+                slot=slot,
             )
             started = time.monotonic()
             finalized = False
 
             try:
-                response = await client.post(url, headers=headers, json=payload)
-                latency_ms = int((time.monotonic() - started) * 1000)
-
-                if response.status_code == 200:
+                if grant:
                     try:
-                        body = response.json()
+                        body = await plan.stream(client, token, payload)
+                    except plan.PlanError as exc:
+                        in_tok, out_tok = _extract_usage_tokens({"usage": exc.usage})
+                        await self._ledger.finalize_attempt(
+                            run_id,
+                            status="error",
+                            input_tokens=in_tok,
+                            output_tokens=out_tok,
+                            cost_usd=Decimal(0),
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                            error_code=f"chatgpt_{exc.status_code}",
+                        )
+                        finalized = True
+                        if exc.status_code == 503 and attempt + 1 < max_attempts:
+                            await self._sleep(_compute_backoff_seconds(attempt, None))
+                            continue
+                        raise
+                    latency_ms = int((time.monotonic() - started) * 1000)
+                else:
+                    response = await client.post(url, headers=headers, json=payload)
+                    latency_ms = int((time.monotonic() - started) * 1000)
+
+                if grant or response.status_code == 200:
+                    try:
+                        if not grant:
+                            body = response.json()
                         if not isinstance(body, dict):
                             raise ValueError("Expected object")
                     except ValueError as exc:
@@ -249,7 +287,7 @@ class OpenAICompatClient:
                         ) from exc
 
                     in_tok, out_tok = _extract_usage_tokens(body)
-                    cost = compute_cost_usd(model_id, in_tok, out_tok, self._settings)
+                    cost = compute_cost_usd(model_id, in_tok, out_tok, cfg)
                     try:
                         raw_content = _extract_message_content(body)
                     except StructuredOutputError as exc:
@@ -427,7 +465,8 @@ class OpenAICompatClient:
 
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(
-            timeout=httpx.Timeout(self._settings.llm_timeout_seconds)
+            trust_env=not bool(self._settings.for_slot(slot).plan_slot),
+            timeout=httpx.Timeout(self._settings.llm_timeout_seconds),
         )
 
         total_attempts = 0

@@ -7,11 +7,7 @@ import pytest
 import respx
 from sqlalchemy import select
 
-from app.api.deps import get_db_session_factory
-from app.config import get_settings
 from app.db.models import User
-from app.db.session import get_db
-from app.main import create_app
 
 URL = "https://opencode.example/inference/go/openai/v1"
 RATE = {"input_per_1m": "1.5", "output_per_1m": "2"}
@@ -39,29 +35,6 @@ def response(data):
             "usage": {"prompt_tokens": 100, "completion_tokens": 10},
         },
     )
-
-
-@pytest.fixture
-def workspace(test_env, tmp_path):
-    factory, user, _, cfg = test_env
-    cfg.default_user_email = user.email
-    cfg.llm_api_key = ""
-    cfg.max_daily_requests = 0
-    cfg.provider_key_dir = tmp_path
-    cfg.app_master_key = ""
-
-    async def db():
-        async with factory() as session:
-            yield session
-
-    def new():
-        app = create_app()
-        app.dependency_overrides[get_settings] = lambda: cfg
-        app.dependency_overrides[get_db_session_factory] = lambda: factory
-        app.dependency_overrides[get_db] = db
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
-
-    return new, cfg
 
 
 async def test_setup(workspace, test_env, caplog):
@@ -382,3 +355,60 @@ async def test_probe_reserves_reasoning_before_inference(workspace):
         result = await client.post("/api/connection", json=body)
         assert result.status_code == 429
         assert len(router.calls) == 1 and router.calls[0].request.method == "GET"
+
+
+async def test_split_credentials_equal_ids(workspace):
+    new, cfg = workspace
+    cfg.llm_custom_headers_json = '{"X-Fast":"private-header"}'
+    second = "separate-secret"
+    split = BODY | {
+        "llm_deep_model": "fast",
+        "deep_provider": {"llm_base_url": URL, "api_key": second},
+        "deep_rate": {"input_per_1m": "7", "output_per_1m": "10"},
+    }
+    async with new() as client, respx.mock() as router:
+        check = router.post(URL + "/chat/completions").mock(
+            side_effect=[response({"ok": True}), response({"ok": True})]
+        )
+        saved = await client.post("/api/connection", json=split)
+        assert saved.status_code == 200, saved.text
+        assert check.call_count == 2
+        assert check.calls[0].request.headers["X-Fast"] == "private-header"
+        assert "X-Fast" not in check.calls[1].request.headers
+        assert check.calls[1].request.headers["Authorization"] == "Bearer " + second
+        status = await client.get("/api/connection")
+        assert status.json()["deep_provider"]["has_key"]
+        assert status.json()["deep_rate"] == split["deep_rate"]
+        assert all(s not in status.text for s in [KEY, second, "private-header"])
+        usage = (await client.get("/api/ops/llm-usage")).json()
+        assert float(usage["daily_cost_usd"]) == pytest.approx(0.00097)
+        listing = router.get(URL + "/models").respond(200, json={"data": [{"id": "fast"}]})
+        for suffix, secret in [("", KEY), ("?slot=deep", second)]:
+            result = await client.post(
+                "/api/connection/models" + suffix, json={"llm_base_url": URL}
+            )
+            assert result.status_code == 200
+            assert listing.calls.last.request.headers["Authorization"] == "Bearer " + secret
+        changed = {"llm_base_url": "https://changed.example/v1"}
+        assert (
+            await client.post("/api/connection/models?slot=deep", json=changed)
+        ).status_code == 422
+
+
+async def test_independent_deep_reservation_uses_its_own_price(workspace):
+    new, _ = workspace
+    split = BODY | {
+        "llm_deep_model": "fast",
+        "deep_provider": {"llm_base_url": URL, "api_key": "other"},
+        "deep_rate": {"input_per_1m": "10", "output_per_1m": "100"},
+        "daily_usd_cap": "0.01",
+    }
+    async with new() as client, respx.mock() as router:
+        route = router.post(URL + "/chat/completions").mock(return_value=response({"ok": True}))
+        result = await client.post("/api/connection", json=split)
+        assert result.status_code == 429
+        assert (
+            route.call_count == 1
+            and route.calls.last.request.headers["Authorization"] == "Bearer " + KEY
+        )
+        assert not (await client.get("/api/connection")).json()["ready"]

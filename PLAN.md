@@ -1,6 +1,6 @@
 # PLAN.md — **Shortlist** (Self-Hosted Job-Search Assistant)
 
-> **Status:** Locked planning brief (pre-implementation; MIT license, Tailscale-first homelab access, official Sign in with ChatGPT support)  
+> **Status:** Roadmap (Phase 1 implementation underway; MIT license, Tailscale-first homelab access, official Sign in with ChatGPT support)
 > **Target build window:** 8–10 weeks at ~6 hrs/week (~55–65 hours total, ruthlessly scoped)  
 > **Primary goal:** Ship a genuinely useful, low-footprint, self-hosted job-search copilot for daily use on a homelab server, with a clean public GitHub repo anyone can deploy via `docker compose up`.  
 > **Secondary goal:** Naturally and defensibly close 4–5 high-signal resume gaps outside C#/.NET/Azure/SQL Server without building resume theatre.
@@ -53,15 +53,15 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 2. **Five core tables:** `profile_claims`, `jobs`, `job_scores`, `resume_variants`, `llm_runs`.
 3. **Fast resume intake (paste-text first):** Paste resume text -> preview/confirm deterministic PII contact-header scrub -> extract editable `profile_claims` + quick preference form (target roles, Ontario/Canada-remote rules, dealbreakers). *(Binary PDF/DOCX upload moves to Phase 2 so parser quirks don't stall Week 1.)*
 4. **Tier-1 Manual Paste-JD intake:** Paste any LinkedIn, Indeed, Workday, or ATS job description -> plain-text sanitization -> synchronous Stage 1–2 explainable fit score.
-5. **Single `openai_compat` LLM client (via `.env`):** Supports custom base URL, custom headers (OpenCode Console/Go, OpenAI API, OpenRouter, external Ollama), separate `fast_triage` and `deep_writing` model IDs, token/request/USD ledger, and **plain synchronous JSON HTTP** (no SSE complexity for JSON diffs).
+5. **Independent Fast and Deep connections.** Choose a shared provider or separate API, local or official ChatGPT plan connections. Fast handles claims and jobs. Deep handles tailoring. The browser receives validated JSON after the backend completes any upstream stream.
 6. **Grounded tailoring & ATS export:** Claim-traced bullet diff (side-by-side original claim vs. proposed bullet + gap flags) and clean **ATS-optimized single-column HTML/Markdown -> browser print-to-PDF** export rendered from auto-escaped templates.
 
 ### Full v1 Shape (Weeks 3–8, ~40–45 hrs additional)
 - **Full Onboarding & Document Parsing:** PDF (`pymupdf` block/column-aware extraction) + DOCX (`python-docx` including tables, headers, and XML text boxes) + 6-question onboarding wizard with editable **Role & Skill Expansion Profile** + Argon2id user login + `MultiFernet`-encrypted provider settings UI.
 - **Overnight Automation & Multi-Source Discovery:** Redis + ARQ `worker` running overnight cron across **Greenhouse/Lever/Ashby public ATS boards** (with curated Ontario/Canadian & remote tech starter list), **Remotive / WeWorkRemotely** public feeds, **Adzuna Canada** *(audited for snippet vs. full-JD length; discovery-alert mode if snippet-only)*, and **Manual Paste-JD** (+ optional 10-line browser bookmarklet). Cross-source dedupe, 3-crawl expiration sweep, `pgvector` semantic similarity, Stage 3 bounded LLM rubric, in-app **Morning Digest**, and optional **Discord webhook** (+ optional SMTP email).
 - **Deterministic Grounding Guard & Apply Workspace:** Same-context claim binding, normalized numeric/skill-gazetteer validator, versioned `resume_variants`, application Kanban tracker, human-in-the-loop checklist, tailored cover-letter prompt pack + grounded draft, and screening-question Q&A.
-- **Official Sign in with ChatGPT (ChatGPT Plan Usage):** Dynamic OAuth + PKCE client registration with persisted `ext_agent_host_id` (supporting OpenAI's documented self-hosted VM credential transfer flow), encrypted refresh-token lifecycle, and a dedicated **Responses API (`openai_siwc_responses`)** driver—paired with decoupled embeddings (e.g., OpenCode Go `/openai/v1/embeddings` or BM25 fallback).
-- **Reliability, Evals & Portfolio Polish:** Exponential backoff + fallback model, fail-closed token/request/USD caps, offline `respx` contract tests, 12–15 JD golden eval harness, built-in Ops UI, encrypted `pg_dump` backup + restore drill, ADRs, and *(Phase 4 stretch, Cut #1)* declarative JSON/RSS feed mapper.
+- **Embeddings** use an independent API provider or keyword scoring. Phase 1 ChatGPT access covers text generation.
+- **Reliability, Evals & Portfolio Polish:** Exponential backoff, fail-closed token/request/USD caps, offline `respx` contract tests, 12–15 JD golden eval harness, built-in Ops UI, encrypted `pg_dump` backup + restore drill, ADRs, and *(Phase 4 stretch, Cut #1)* declarative JSON/RSS feed mapper.
 
 ### Explicit Out-of-Scope for v1
 - **Auto-submitting applications or browser autofill extensions.**
@@ -133,14 +133,14 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
      - `complete_structured(messages, response_schema, model, timeout, session_id)` -> Pydantic model + `UsageMetrics`.
      - `embed(texts, model, dimensions=None)` -> `list[list[float]]` + `UsageMetrics`.
      - Per-provider presets (OpenCode Console `/inference`, OpenCode Go `/inference/go/openai/v1`, OpenAI API, Anthropic OpenAI-compat, Gemini OpenAI-compat, OpenRouter, external Ollama `/v1`) with arbitrary user-entered model IDs (e.g., `deepseek-v4.1-flash`, `gpt-6.3-astra`, `gpt-6.2-sol`) and custom headers (`User-Agent: shortlist/0.1`, `x-opencode-session`).
-   - **`openai_siwc_responses` (`app/llm/openai_siwc.py` — Official Sign in with ChatGPT / ChatGPT Plan Usage):**
+   - **`openai_siwc_responses` (`app/llm/siwc.py + app/llm/plan.py` — Official Sign in with ChatGPT / ChatGPT Plan Usage):**
      - Implements OpenAI's documented **Sign in with ChatGPT (ChatGPT plan usage for open-source & locally/self-hosted apps)** (`developers.openai.com/siwc/token-sharing-open-source`):
        - Generates and persists an opaque **`ext_agent_host_id`** (`urn:ietf:params:oauth:jwk-thumbprint:...` via RFC 9278, or `urn:uuid:...`) once per server instance.
-       - Dynamic OAuth 2.0 client registration + **PKCE** browser sign-in flow (plus OpenAI's documented **Self-Hosted VM** credential-transfer flow for headless Proxmox hosts without a local browser).
-       - Encrypts access + refresh tokens via `MultiFernet` in Postgres and handles automatic token refresh + revoked-session recovery cleanly.
+       - Dynamic OAuth registration and PKCE use a loopback callback. Remote Docker installs forward it through SSH.
+       - Stores renewable credentials in owner-bound Fernet files on the persistent key volume, with serialized refresh and revocation on disconnect.
      - Calls `https://api.openai.com/v1/responses` respecting all documented SIWC preview requirements:
        - Sends **`store: false`** and **`stream: true`** (backend accumulates the upstream SSE events into the final JSON response before Pydantic + Grounding Guard validation).
-       - Maps system prompts to **`instructions`** (never `{role: "system"}` in `input`, which the SIWC route rejects).
+       - Maps system prompts to developer messages and supplies the JSON schema through `instructions`.
        - Strips unsupported parameters (`temperature`, `max_output_tokens`, `top_p`, `metadata`, `user`, `previous_response_id`, etc.).
        - Explicitly reports `supports_embeddings = False` so the `embedding` slot routes to another provider (e.g., OpenCode Go `/openai/v1/embeddings`) or degrades gracefully to keyword/BM25 scoring.
    - **Verified provider policy notes (surfaced in UI & README):**
@@ -149,7 +149,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 2. **Task-Based Model Routing:** Configurable slots for `fast_triage` (e.g., `deepseek-v4.1-flash`), `deep_writing` (e.g., `gpt-6.3-astra` or `gpt-6.2-sol` via SIWC or API key), `rubric_judge`, and `embedding` (e.g., `text-embedding-3-small` / `qwen3-embedding-8b` via OpenCode Go `/openai/v1/embeddings`, degrading gracefully to keyword/BM25-only if unset).
 3. **Reliability & Fail-Closed Cost Guardrails:**
    - **Structured output repair:** JSON Schema mode + Pydantic validation; on validation error, 1 targeted repair retry including the exact Pydantic error, then clean failure.
-   - **Retries & fallback:** Exponential backoff with jitter on `429`/`5xx`, optional fallback model per slot.
+   - **Retries** use bounded backoff for transient failures on the selected route. Plan limits stop the request. No automatic provider or billing fallback.
    - **Prompt versioning:** Versioned YAML prompt files (`app/prompts/<task>/v1.yaml`) with SHA-256 content hash stored on every `llm_runs` row.
    - **Triple hard budget caps (fail closed):** Enforce **`max_daily_tokens`**, **`max_daily_requests`**, AND **`daily_usd_cap` / `monthly_usd_cap`** (backed by a user-editable per-model price table). Unknown/custom model IDs can never silently bypass spend protection by logging `$0.00`.
 
@@ -238,7 +238,9 @@ Re-baselined realistically for **~6 hours/week over 8–10 weeks (~55–65 hours
   - Repo skeleton, `docker-compose.yml` (`api --workers 1`, `postgres`, `web`), Alembic migration for the 5 core tables (`profile_claims`, `jobs`, `job_scores`, `resume_variants`, `llm_runs`), simple `.env` passcode cookie auth.
   - Paste-resume-text intake -> deterministic PII scrub preview -> LLM claim extraction -> editable `profile_claims` table + basic preference form.
   - Tier-1 **Manual Paste-JD** intake (HTML stripped to plain text) -> synchronous Stage 1–2 explainable fit score.
-  - Single `openai_compat` LLM client (configured via `.env` with `fast_triage` & `deep_writing` slots + `llm_runs` token/cost logging).
+  - Configure Fast and Deep independently in setup and Ops. Keep existing environment and encrypted single-provider settings in shared mode. Isolate keys, catalogs, thinking and rates even for identical model IDs. Validate both routes before saving.
+  - Official ChatGPT plan OAuth with PKCE, signed identity and scope checks, encrypted rotating credentials, loopback port 1455 and SSH forwarding for remote Docker. List visible models by display name and use the slug for streaming Responses.
+  - Reserve shared request, token and USD budgets for each attempt. Attribute ChatGPT runs separately from API spend. Keep retries and repairs on the selected route.
   - Claim-traced bullet diff UI (side-by-side original claim vs. proposed bullet + gap flags) + auto-escaped ATS HTML/Markdown print-to-PDF export.
 - **Acceptance criteria:**
   - `docker compose up` runs on the Proxmox host under `< 600 MB` RAM.
@@ -254,15 +256,15 @@ Re-baselined realistically for **~6 hours/week over 8–10 weeks (~55–65 hours
 - **Acceptance criteria:**
   - Overnight run completes cleanly on the i5-4690K without impacting Immich/Home Assistant (peak stack RAM `<= 1.0 GB`), dedupes overlapping postings, and delivers a morning Discord + in-app digest with new match counts, source errors, and exact token/USD spend.
 
-### Phase 3 (Weeks 5–6, ~16–18 hrs) — Grounding Guard, Sign in with ChatGPT (SIWC) & Apply Workspace
+### Phase 3 (Weeks 5–6, ~16–18 hrs) — Grounding Guard & Apply Workspace
 - **Deliverables:**
-  - **Official Sign in with ChatGPT (`openai_siwc_responses`) driver:** persisted `ext_agent_host_id`, dynamic OAuth + PKCE + self-hosted VM credential flow, `MultiFernet`-encrypted token refresh, `/v1/responses` SSE accumulator (`store: false`, `stream: true`, `instructions` mapping, unsupported-param stripping) so your ChatGPT Plus / Codex subscription powers `deep_writing` (`gpt-6.3-astra` / `gpt-6.2-sol`) legally alongside OpenCode Go embeddings/triage.
+  - Extend the Phase 1 provider settings to new writing tasks.
   - **Deterministic Grounding Guard:** same-context claim binding, normalized numeric audit, skill-gazetteer + acronym diff, mandatory human-approval gate excluding `"unverified"` bullets from default export.
   - Immutable `resume_variants` versioning + comparison view.
   - **Apply Workspace:** responsive desktop/mobile Kanban tracker, human-in-the-loop checklist, tailored cover-letter prompt pack + grounded in-app draft, optional screening-question Q&A, optional SMTP email digest.
-  - Retry + backoff + fallback model routing, fail-closed **`max_daily_tokens` + `max_daily_requests` + `daily_usd_cap`** guardrails, and optional OpenCode Go `/v1/usage` widget.
+  - Retry + backoff on the selected model, fail-closed **`max_daily_tokens` + `max_daily_requests` + `daily_usd_cap`** guardrails, and optional OpenCode Go `/v1/usage` widget.
 - **Acceptance criteria:**
-  - Authenticate a ChatGPT Plus account via official SIWC flow on the Proxmox host, refresh an expired token cleanly, and generate a validated resume tailoring diff using `gpt-6.3-astra` / `gpt-6.2-sol` over `/v1/responses`.
+  - Include the Phase 1 ChatGPT route in offline regression tests for new writing tasks.
   - Adversarial test JD requesting absent skills (e.g., Rust + Kubernetes) and cross-role metric mixing produces **0 unflagged fabrications** in the default ATS export.
   - Triggering a low test token or USD cap halts overnight LLM scoring cleanly and surfaces `"budget_cap_reached"` in the morning digest.
 
@@ -330,7 +332,7 @@ On one 4-core, 16 GB host shared with Immich, k3s wastes 500–800 MB of idle RA
 2. **Ontario enterprise/.NET board coverage:** LinkedIn, Indeed, and Workday hold most Ontario intermediate roles and block automated fetching. *Mitigation:* Make Manual Paste-JD (+ optional browser bookmarklet) first-class, curate Canadian tech ATS slugs, and treat truncated Adzuna results as discovery alerts rather than full JDs.
 3. **LLM hallucination & scope inflation:** Prompts alone cannot stop models from inventing metrics or turning `"contributed"` into `"architected"`. *Mitigation:* Grounding Guard (same-context claim binding + normalized numeric/gazetteer checks) + mandatory side-by-side original-claim human diff gate.
 4. **Prompt injection / XSS from untrusted JDs:** Malicious postings can attempt to hijack rubric scores or inject markup. *Mitigation:* Plain-text HTML stripping on ingest, delimited user-role prompts, Python-clamped `[-10, +10]` rubric adjustments, and auto-escaped Jinja2 resume templates.
-5. **Provider policy drift, SIWC preview changes & unknown-model spend leaks:** OpenAI's SIWC ChatGPT plan usage is currently in preview (Responses API parameter restrictions may evolve), OpenCode Go's text policy targets coding agents, and custom model IDs lack hardcoded pricing. *Mitigation:* Clean driver interface (`openai_compat` + `openai_siwc_responses`) with per-slot fallback to any API-key provider + triple fail-closed caps (tokens, requests, and USD).
+5. **Provider policy drift, SIWC preview changes & unknown-model spend leaks:** OpenAI's SIWC ChatGPT plan usage is currently in preview (Responses API parameter restrictions may evolve), OpenCode Go's text policy targets coding agents, and custom model IDs lack hardcoded pricing. *Mitigation:* Clean driver interface (`openai_compat` + `openai_siwc_responses`) with explicit per-slot provider selection + triple fail-closed caps (tokens, requests, and USD).
 6. **Homelab OOM alongside Immich:** Unbounded workers or large ATS JSON files can trigger OOMKill on 16 GB. *Mitigation:* Strict `mem_limit` caps, `api --workers 1`, `worker` crawl `concurrency=1`, Postgres memory tuning, queue-only Redis without AOF, and cron offset from Immich.
 
 ### Ranked Cut List (If Time Runs Short)
@@ -347,8 +349,8 @@ Cut strictly top to bottom—**never** cut the Protected Core:
 ## Red-Team Audit Summary (Changes Folded In)
 
 An independent adversarial review caught several hidden traps that were folded into this final plan:
-- **Re-scoped Phase 1 to a true ~12–15 hr vertical slice** (deferred PDF/DOCX binary parsing, Argon2id/Fernet UI, ATS crawlers, and SSE streaming out of Phase 1 so the MVP ships in 2 weeks instead of 5).
-- **Eliminated unjustified complexity:** cut bespoke Anthropic/Gemini drivers (use their OpenAI-compat endpoints via one `openai_compat` adapter), cut SSE for structured JSON `TailoringPlan`, cut Prometheus/Grafana profile (avoiding multi-worker `/metrics` bugs), cut retired Job Bank Canada RSS, and restricted optional declarative sources to JSON/RSS feeds only (no broken SPA HTML scraping).
+- **Re-scoped Phase 1 to a true ~12–15 hr vertical slice** (deferred PDF/DOCX binary parsing, Argon2id/Fernet UI, ATS crawlers, and browser-side SSE streaming out of Phase 1 so the MVP ships in 2 weeks instead of 5).
+- **Eliminated unjustified complexity:** cut bespoke Anthropic/Gemini drivers (use their OpenAI-compat endpoints via one `openai_compat` adapter), cut browser-side SSE for structured JSON `TailoringPlan`, cut Prometheus/Grafana profile (avoiding multi-worker `/metrics` bugs), cut retired Job Bank Canada RSS, and restricted optional declarative sources to JSON/RSS feeds only (no broken SPA HTML scraping).
 - **Fixed concrete technical bugs:** replaced fixed `vector(1536)` + HNSW with an untyped `embeddings` table filtered by `model_id` (exact scan); fixed Redis OOM risk (96 MB cap, no AOF, queue-only, no caches); pinned `api --workers 1` and `worker` crawl `concurrency=1`; added `user_id` to `jobs` for multi-user isolation; added triple fail-closed budget caps (tokens + requests + USD); added redirect-hop SSRF validation, prompt-injection/XSS defenses, encrypted NAS backups, and same-context claim binding to stop citation laundering.
 
 ---

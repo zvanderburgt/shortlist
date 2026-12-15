@@ -590,3 +590,54 @@ it("ignores a late saved-key lookup after switching to keyless local", async () 
   expect(screen.queryByRole("option", { name: /gpt-6.3-astra/ })).toBeNull();
   expect(screen.getByRole("option", { name: /private-model/ })).toBeTruthy();
 });
+
+it("keeps the Fast API key out of Deep ChatGPT sign-in and uses the listed slug", async () => {
+  const user = userEvent.setup();
+  const replace = vi.fn();
+  vi.stubGlobal("open", () => ({ location: { replace } }));
+  responses["/connection"] = { ...firstRun, max_daily_requests: 30 };
+  responses["/connection/models"] = { models: [] };
+  responses["/connection/chatgpt/deep"] = { connected: false };
+  responses["/connection/chatgpt/deep/start"] = {
+    authorization_url: "https://auth.openai.com/mock",
+  };
+  responses["/connection/models?slot=deep"] = {
+    models: [
+      { id: "fast", display_name: "Astra", modes: ["high"], rate: null },
+    ],
+  };
+  render(<App />);
+  await user.click(await screen.findByLabelText(/Use the same provider/));
+  await user.type(screen.getByLabelText(/Fast API key/), "synthetic");
+  await user.selectOptions(screen.getByLabelText("Deep provider"), "ChatGPT");
+  await screen.findByText(/Use your eligible ChatGPT/);
+  expect(screen.getByText(/ssh -N/)).toBeTruthy();
+  responses["/connection/chatgpt/deep"] = {
+    connected: true,
+    account: "Account 123",
+  };
+  await user.click(await button("Continue with ChatGPT"));
+  await screen.findByRole("option", { name: "Astra" });
+  expect(replace).toHaveBeenCalledWith("https://auth.openai.com/mock");
+  expect(screen.queryByLabelText(/Deep API key/)).toBeNull();
+  expect(screen.queryByLabelText("deep In USD per million tokens")).toBeNull();
+  expect(calls.find((c) => c.path.includes("?slot=deep"))?.body).toEqual({
+    chatgpt: true,
+  });
+  await user.selectOptions(screen.getByLabelText("Deep model"), "fast");
+  await user.selectOptions(screen.getByLabelText("Deep thinking"), "high");
+  await user.click(screen.getByLabelText(/I agree/));
+  responses["/connection"] = { ...firstRun, ready: true };
+  await user.click(await button("Test & save"));
+  await screen.findByRole("navigation");
+  expect(
+    calls.find((c) => c.path === "/connection" && c.body)?.body,
+  ).toMatchObject({
+    api_key: "synthetic",
+    deep_provider: { chatgpt: true },
+    llm_fast_model: "fast",
+    llm_deep_model: "fast",
+    llm_deep_thinking: "high",
+    deep_rate: { input_per_1m: "0", output_per_1m: "0" },
+  });
+});

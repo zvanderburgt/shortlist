@@ -12,6 +12,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.chatgpt import SignIn
+from app.api.chatgpt import router as chatgpt_router
 from app.api.claims import router as claims_router
 from app.api.connection import router as connection_router
 from app.api.intake import router as intake_router
@@ -72,6 +74,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        _app.state.signin.close()
         await dispose_engine()
         logger.info("shortlist_stopped")
 
@@ -129,6 +132,8 @@ def create_app() -> FastAPI:
             auth_mode=cfg.auth_mode,
         )
 
+    application.state.signin = SignIn()
+    application.include_router(chatgpt_router)
     application.include_router(connection_router)
     for router in (
         intake_router,

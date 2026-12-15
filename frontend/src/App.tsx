@@ -1,3 +1,4 @@
+import { ManageUsage } from "./ChatGPT";
 import { useEffect, useState, useRef } from "react";
 import {
   BookmarkCheck,
@@ -81,7 +82,10 @@ export function App() {
       if (e instanceof ApiError && e.status === 428) {
         setData(undefined);
         try {
-          setSetup(await api<ConnectionInfo>("/connection"));
+          setSetup({
+            ...(await api<ConnectionInfo>("/connection")),
+            problem: e.message,
+          });
         } catch {
           setSetup(undefined);
         }
@@ -258,7 +262,7 @@ export function App() {
         )}
         {error && (
           <div className="notice warning" role="alert">
-            {error}
+            {error} {error.includes("ChatGPT") && <ManageUsage />}
             <button className="ghost" onClick={() => setError("")}>
               Dismiss
             </button>
@@ -361,20 +365,22 @@ export function App() {
                 {health.kind === "ok"
                   ? "Database connected · v" + health.data.version
                   : "Check API connection"}{" "}
-                · Costs in USD
+                · API costs in USD · ChatGPT <ManageUsage />
               </p>
               <h2>Recent runs</h2>
               {!usage.recent_runs.length && <p>No provider requests yet.</p>}
               {usage.recent_runs.map((r) => (
                 <article className="card spread" key={r.id}>
                   <div>
-                    <strong>{readable(r.task_type)}</strong> · {r.model_id}
+                    <strong>{readable(r.task_type)}</strong> ·{" "}
+                    {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
+                    {r.model_id}
                     <p>
                       {date(r.created_at)} · {r.status} {r.error_code}
                     </p>
                   </div>
                   <div>
-                    {cost(r.cost_usd)}
+                    {r.chatgpt ? "ChatGPT plan" : cost(r.cost_usd)}
                     <p>
                       {r.input_tokens} in / {r.output_tokens} out ·{" "}
                       {r.latency_ms ?? "—"} ms

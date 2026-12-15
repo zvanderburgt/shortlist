@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 export type Rate = { input_per_1m: string; output_per_1m: string };
 export type Model = {
   id: string;
+  display_name?: string;
   rate: Rate | null;
   source: string | null;
   modes: string[];
@@ -11,6 +12,7 @@ export type Selection = { id: string; mode: string };
 
 export function ModelField({
   slot,
+  plan,
   options,
   selection,
   change,
@@ -18,6 +20,7 @@ export function ModelField({
   source,
   edit,
 }: {
+  plan?: boolean;
   slot: "fast" | "deep";
   options: Model[];
   selection: Selection;
@@ -51,102 +54,120 @@ export function ModelField({
           ? "Resume claims and job extraction"
           : "Resume tailoring and writing"}
       </small>
-      <div className="searchbox">
-        <input
-          role="combobox"
+      {plan ? (
+        <select
           name={slot}
-          aria-label={title + " model"}
-          autoComplete="off"
-          aria-autocomplete="list"
-          aria-controls={id}
-          aria-expanded={expanded}
-          aria-activedescendant={
-            expanded && matches[active] ? id + "-" + active : undefined
-          }
-          value={selection.id}
           required
-          maxLength={128}
-          placeholder="Search or enter a model ID"
-          onFocus={(e) => {
-            e.target.select();
-            show(true);
-            search("");
-          }}
-          onClick={() => show(true)}
-          onBlur={() => {
-            show(false);
-            highlight(-1);
-          }}
-          onChange={(e) => {
-            const value = e.target.value.trim();
-            change({ id: value, mode: "default" });
-            search(value);
-            show(true);
-            highlight(-1);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
+          aria-label={title + " model"}
+          value={options.some((m) => m.id === selection.id) ? selection.id : ""}
+          onChange={(e) => choose(e.target.value)}
+        >
+          <option value="">Choose a ChatGPT model</option>
+          {options.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.display_name}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <div className="searchbox">
+          <input
+            role="combobox"
+            name={slot}
+            aria-label={title + " model"}
+            autoComplete="off"
+            aria-autocomplete="list"
+            aria-controls={id}
+            aria-expanded={expanded}
+            aria-activedescendant={
+              expanded && matches[active] ? id + "-" + active : undefined
+            }
+            value={selection.id}
+            required
+            maxLength={128}
+            placeholder="Search or enter a model ID"
+            onFocus={(e) => {
+              e.target.select();
+              show(true);
+              search("");
+            }}
+            onClick={() => show(true)}
+            onBlur={() => {
               show(false);
               highlight(-1);
-            }
-            if (e.key === "Enter" && expanded) {
-              e.preventDefault();
-              if (matches[active]) choose(matches[active].id);
-              else if (matches.length === 1) choose(matches[0].id);
-              else show(false);
-            }
-            if (
-              (e.key === "ArrowDown" || e.key === "ArrowUp") &&
-              matches.length
-            ) {
-              e.preventDefault();
+            }}
+            onChange={(e) => {
+              const value = e.target.value.trim();
+              change({ id: value, mode: "default" });
+              search(value);
               show(true);
-              const i =
-                e.key === "ArrowDown"
-                  ? (active + 1) % matches.length
-                  : active <= 0
-                    ? matches.length - 1
-                    : active - 1;
-              highlight(i);
-              requestAnimationFrame(() =>
-                document
-                  .getElementById(id + "-" + i)
-                  ?.scrollIntoView?.({ block: "nearest" }),
-              );
-            }
-          }}
-        />
-        <ul
-          role="listbox"
-          aria-label={title + " models"}
-          id={id}
-          hidden={!expanded}
-        >
-          {expanded &&
-            matches.map((m, i) => (
-              <li
-                id={id + "-" + i}
-                key={m.id}
-                role="option"
-                aria-selected={i === active}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => choose(m.id)}
-              >
-                {m.id}
-                <small>
-                  {m.rate
-                    ? "$" +
-                      m.rate.input_per_1m +
-                      " in / $" +
-                      m.rate.output_per_1m +
-                      " out per 1M"
-                    : "Price required"}
-                </small>
-              </li>
-            ))}
-        </ul>
-      </div>
-      {selection.id &&
+              highlight(-1);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                show(false);
+                highlight(-1);
+              }
+              if (e.key === "Enter" && expanded) {
+                e.preventDefault();
+                if (matches[active]) choose(matches[active].id);
+                else if (matches.length === 1) choose(matches[0].id);
+                else show(false);
+              }
+              if (
+                (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+                matches.length
+              ) {
+                e.preventDefault();
+                show(true);
+                const i =
+                  e.key === "ArrowDown"
+                    ? (active + 1) % matches.length
+                    : active <= 0
+                      ? matches.length - 1
+                      : active - 1;
+                highlight(i);
+                requestAnimationFrame(() =>
+                  document
+                    .getElementById(id + "-" + i)
+                    ?.scrollIntoView?.({ block: "nearest" }),
+                );
+              }
+            }}
+          />
+          <ul
+            role="listbox"
+            aria-label={title + " models"}
+            id={id}
+            hidden={!expanded}
+          >
+            {expanded &&
+              matches.map((m, i) => (
+                <li
+                  id={id + "-" + i}
+                  key={m.id}
+                  role="option"
+                  aria-selected={i === active}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => choose(m.id)}
+                >
+                  {m.id}
+                  <small>
+                    {m.rate
+                      ? "$" +
+                        m.rate.input_per_1m +
+                        " in / $" +
+                        m.rate.output_per_1m +
+                        " out per 1M"
+                      : "Price required"}
+                  </small>
+                </li>
+              ))}
+          </ul>
+        </div>
+      )}
+      {!plan &&
+        selection.id &&
         options.length > 0 &&
         !options.some((m) => m.id === selection.id) &&
         !open && (
@@ -176,33 +197,42 @@ export function ModelField({
       {stale && (
         <small>Refresh models or choose provider default before testing.</small>
       )}
-      <small aria-live="polite">
-        {!selection.id
-          ? "Select a model to load its base rates."
-          : source
-            ? source + " · USD per million tokens"
-            : "Prices unavailable. Enter both rates in USD per million tokens."}
-      </small>
-      <div className="columns">
-        {(["In", "Out"] as const).map((d) => {
-          const field = d === "In" ? "input_per_1m" : "output_per_1m";
-          return (
-            <label key={d}>
-              {d === "In" ? "Input" : "Output"} USD
-              <input
-                type="number"
-                min="0"
-                step="any"
-                required
-                name={slot + d}
-                aria-label={slot + " " + d + " USD per million tokens"}
-                value={rate[field]}
-                onChange={(e) => edit({ ...rate, [field]: e.target.value })}
-              />
-            </label>
-          );
-        })}
-      </div>
+      {plan ? (
+        <small>
+          ChatGPT plan · Counts toward shared request and token limits.
+        </small>
+      ) : (
+        <>
+          {" "}
+          <small aria-live="polite">
+            {!selection.id
+              ? "Select a model to load its base rates."
+              : source
+                ? source + " · USD per million tokens"
+                : "Prices unavailable. Enter both rates in USD per million tokens."}
+          </small>
+          <div className="columns">
+            {(["In", "Out"] as const).map((d) => {
+              const field = d === "In" ? "input_per_1m" : "output_per_1m";
+              return (
+                <label key={d}>
+                  {d === "In" ? "Input" : "Output"} USD
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    name={slot + d}
+                    aria-label={slot + " " + d + " USD per million tokens"}
+                    value={rate[field]}
+                    onChange={(e) => edit({ ...rate, [field]: e.target.value })}
+                  />
+                </label>
+              );
+            })}
+          </div>
+        </>
+      )}{" "}
     </fieldset>
   );
 }

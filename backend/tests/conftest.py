@@ -75,3 +75,26 @@ def _make_client_for_user(
         transport=httpx.ASGITransport(app=app),
         base_url="http://test",
     )
+
+
+@pytest.fixture
+def workspace(test_env, tmp_path):
+    factory, user, _, cfg = test_env
+    cfg.default_user_email = user.email
+    cfg.llm_api_key = ""
+    cfg.max_daily_requests = 0
+    cfg.provider_key_dir = tmp_path
+    cfg.app_master_key = ""
+
+    async def db():
+        async with factory() as session:
+            yield session
+
+    def new():
+        app = create_app()
+        app.dependency_overrides[get_settings] = lambda: cfg
+        app.dependency_overrides[get_db_session_factory] = lambda: factory
+        app.dependency_overrides[get_db] = db
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+
+    return new, cfg

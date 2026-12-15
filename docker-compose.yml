@@ -36,9 +36,12 @@ services:
       - .env
     environment:
       PROVIDER_KEY_DIR: /var/lib/shortlist
+      SIWC_CONTAINER: "true"
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shortlist:shortlist_dev_change_me@postgres:5432/shortlist}
     volumes:
       - shortlist_keys:/var/lib/shortlist
+    ports:
+      - "127.0.0.1:1455:1455"
     depends_on:
       postgres:
         condition: service_healthy

@@ -9,7 +9,7 @@ from app.auth.deps import get_current_user
 from app.config import Settings
 from app.db.models import User
 from app.llm.connection import configured
-from app.llm.ledger import LlmBudgetLedger
+from app.llm.ledger import LlmBudgetLedger, provider_id
 from app.resume.schemas import LlmRunItem, LlmUsageOpsResponse
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
@@ -24,6 +24,17 @@ async def get_llm_usage(
 ) -> LlmUsageOpsResponse:
     """Return daily/monthly LLM usage totals against configured fail-closed caps."""
     snapshot = await ledger.get_usage_snapshot(user.id, recent_limit=limit)
+    routes = {
+        provider_id(user.id, slot, plan): (slot, plan)
+        for slot in ("fast", "deep")
+        for plan in (True, False)
+    }
+    runs = []
+    for run in snapshot.recent_runs:
+        item = LlmRunItem.model_validate(run)
+        # Older rows predate slot attribution and remain ordinary API runs.
+        item.slot, item.chatgpt = routes.get(run.provider_id, (None, False))
+        runs.append(item)
     return LlmUsageOpsResponse(
         daily_requests=snapshot.daily_requests,
         max_daily_requests=settings.max_daily_requests,
@@ -33,5 +44,5 @@ async def get_llm_usage(
         daily_usd_cap=settings.daily_usd_cap,
         monthly_cost_usd=snapshot.monthly_cost_usd,
         monthly_usd_cap=settings.monthly_usd_cap,
-        recent_runs=[LlmRunItem.model_validate(run) for run in snapshot.recent_runs],
+        recent_runs=runs,
     )
