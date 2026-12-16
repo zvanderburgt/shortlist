@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
 from app.llm import codex, plan
-from app.llm.catalog import provider, supports_claim_thinking_toggle
+from app.llm.catalog import is_go_deepseek_flash, provider
 from app.llm.diagnostics import counters, read_completion
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
@@ -227,7 +227,6 @@ class OpenAICompatClient:
         model_id: str,
         slot: Literal["fast", "deep"],
         conversation: str,
-        disable_thinking: bool,
         timeout_seconds: float | None,
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
@@ -239,17 +238,9 @@ class OpenAICompatClient:
             cfg = cfg.model_copy(update={"llm_timeout_seconds": timeout_seconds})
         mode = cfg.llm_deep_thinking if slot == "deep" else cfg.llm_fast_thinking
         if (
-            disable_thinking
-            and slot == "fast"
-            and not cfg.plan_slot
-            and task_type in ("extract_claims", "extract_claims:repair")
-            and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
-        ):
-            mode = "disabled"
-        if (
             mode == "default"
             and not cfg.plan_slot
-            and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
+            and is_go_deepseek_flash(cfg.llm_base_url, model_id)
             and task_type.removesuffix(":repair") in {"connection_test", "extract_jd"}
         ):
             mode = "disabled"
@@ -549,7 +540,6 @@ class OpenAICompatClient:
         slot: Literal["fast", "deep"] = "fast",
         prompt_version: str | None = None,
         prompt_hash: str | None = None,
-        disable_thinking: bool = False,
         timeout_seconds: float | None = None,
     ) -> StructuredCompletionResult[T]:
         """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
@@ -588,7 +578,6 @@ class OpenAICompatClient:
                     model_id=model_id,
                     slot=slot,
                     conversation=conversation,
-                    disable_thinking=disable_thinking,
                     timeout_seconds=timeout_seconds,
                     messages=current_messages,
                     response_schema=response_schema,

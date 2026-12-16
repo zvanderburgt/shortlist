@@ -1,4 +1,6 @@
 export interface Claim {
+  review_group?: string | null;
+  review_key?: string | null;
   id: string;
   category: string;
   employer_or_context: string;
@@ -146,7 +148,6 @@ export interface Usage {
   }[];
 }
 export interface Data {
-  canSkipClaimThinking?: boolean;
   locations: string[];
   profile: Profile;
   docs: DocumentInfo[];

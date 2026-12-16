@@ -181,7 +181,7 @@ async def test_paste_scrub_confirm_extract_and_claim_review_flow(
         assert "Maple Cloud Systems" in outbound_body
 
         extracted = extract_resp.json()
-        assert extracted["prompt_version"] == "v2"
+        assert extracted["prompt_version"] == "v3"
         assert len(extracted["prompt_hash"]) == 64
         assert len(extracted["claims"]) == 3
         assert all(c["verified_by_user"] is False for c in extracted["claims"])
@@ -480,7 +480,7 @@ async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code
         ),
     ],
 )
-async def test_go_claim_output_limit_and_thinking_override(test_env, reason, content, tokens):
+async def test_go_claim_output_limit_and_saved_thinking(test_env, reason, content, tokens):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
     settings.llm_fast_model = "deepseek-v4.1-flash"
@@ -505,13 +505,12 @@ async def test_go_claim_output_limit_and_thinking_override(test_env, reason, con
                 "source_doc_id": preview["source_doc_id"],
                 "redacted_sha256": preview["redacted_sha256"],
                 "confirm_redaction_reviewed": True,
-                "disable_thinking": True,
             },
         )
         assert route.call_count == 1
         payload = json.loads(route.calls[0].request.content)
-        assert payload["thinking"] == {"type": "disabled"}
-        assert "reasoning_effort" not in payload and payload["max_tokens"] == 16384
+        assert "thinking" not in payload
+        assert payload["reasoning_effort"] == "low" and payload["max_tokens"] == 16384
         assert settings.llm_fast_thinking == "low"
         (run,) = (await client.get("/api/ops/llm-usage")).json()["recent_runs"]
         assert run["output_tokens"] == tokens
@@ -570,7 +569,6 @@ async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
                 "source_doc_id": preview["source_doc_id"],
                 "redacted_sha256": preview["redacted_sha256"],
                 "confirm_redaction_reviewed": True,
-                "disable_thinking": True,
             },
         )
         assert route.call_count == 1
@@ -578,10 +576,10 @@ async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
         assert request["max_tokens"] == 12000 and request["stream_options"]["include_usage"]
         ops = await client.get("/api/ops/llm-usage")
         (run,) = ops.json()["recent_runs"]
-        assert run["prompt_version"] == "v2" and "{redacted_text}" in run["prompt_template"]
+        assert run["prompt_version"] == "v3" and "{redacted_text}" in run["prompt_template"]
         assert "sensitive analysis" not in ops.text and "Maple Cloud" not in ops.text
         d = run["diagnostics"]
-        assert d["thinking"] == "disabled" and d["output_limit"] == 12000
+        assert d["thinking"] == "default" and d["output_limit"] == 12000
         if finish:
             assert d["first_text_ms"] >= 0 and d["finish_reason"] == finish
             assert d["reasoning_tokens"] == 30 and d["visible_tokens"] == 50

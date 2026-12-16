@@ -46,6 +46,7 @@ async def get_llm_usage(
         if task in {"extract_claims", "extract_jd", "tailor_resume"} and item.prompt_version in {
             "v1",
             "v2",
+            "v3",
         }:
             try:
                 prompt = load_prompt(task, item.prompt_version)

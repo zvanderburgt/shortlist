@@ -413,7 +413,6 @@ function Intake({
   run,
   done,
 }: Omit<Props, "next"> & { done: () => void }) {
-  const [skipThinking, setSkipThinking] = useState(true);
   const [elapsed, setElapsed] = useState<number>();
   const [draft, set] = useState<Preview>(),
     [confirmed, confirm] = useState(false);
@@ -568,17 +567,6 @@ function Intake({
               )}
             </div>
           </details>
-          {data.canSkipClaimThinking && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={skipThinking}
-                onChange={(e) => setSkipThinking(e.target.checked)}
-              />
-              Skip DeepSeek thinking for claim extraction to leave more room for
-              claims. Your saved Fast setting stays the same.
-            </label>
-          )}
           <label className="check">
             <input
               type="checkbox"
@@ -628,9 +616,6 @@ function Intake({
                     {
                       ...body,
                       source_doc_id: latest.source_doc_id,
-                      ...(data.canSkipClaimThinking && skipThinking
-                        ? { disable_thinking: true }
-                        : {}),
                     },
                   );
                   const started = Date.now();
@@ -674,7 +659,28 @@ function Intake({
 function Claims({ data, patch, run, next }: Props) {
   const [editing, edit] = useState<Claim | null>();
   const [onlyDrafts, filter] = useState(false);
+  const [showCopies, toggleCopies] = useState(false);
+  const seen = new Set(
+    data.claims
+      .filter((c) => c.verified_by_user)
+      .map((c) => c.review_key)
+      .filter(Boolean),
+  );
+  const copies = new Set<string>();
+  for (const c of data.claims) {
+    if (c.verified_by_user || !c.review_key) continue;
+    if (seen.has(c.review_key)) copies.add(c.id);
+    seen.add(c.review_key);
+  }
   const verified = data.claims.filter((c) => c.verified_by_user).length;
+  const visible = data.claims.filter((c) => showCopies || !copies.has(c.id));
+  const groups = new Map<string, Claim[]>();
+  for (const c of visible) {
+    if (onlyDrafts && c.verified_by_user) continue;
+    const label = c.review_group || c.employer_or_context;
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label)!.push(c);
+  }
   return (
     <div className="stack">
       <div className="spread">
@@ -684,8 +690,18 @@ function Claims({ data, patch, run, next }: Props) {
             checked={onlyDrafts}
             onChange={(e) => filter(e.target.checked)}
           />
-          Needs review ({data.claims.length - verified})
+          Needs review ({visible.length - verified})
         </label>
+        {copies.size > 0 && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={showCopies}
+              onChange={(e) => toggleCopies(e.target.checked)}
+            />
+            Show duplicate drafts ({copies.size})
+          </label>
+        )}
         <button className="secondary" onClick={() => edit(null)}>
           <Plus size={15} />
           Add claim
@@ -770,70 +786,88 @@ function Claims({ data, patch, run, next }: Props) {
           using it for matching or tailoring.
         </p>
       )}
-      {data.claims
-        .filter((c) => !onlyDrafts || !c.verified_by_user)
-        .map((c) => (
-          <article className="inset stack" key={c.id}>
-            <div className="spread">
-              <strong>{c.employer_or_context}</strong>
-              <span className="tag">
-                {c.verified_by_user ? "Verified" : "Draft"}
-              </span>
-            </div>
-            <small>
-              {c.category} · {c.date_range || "No dates"}
-            </small>
-            <div>{c.claim_text}</div>
-            <div className="end">
-              <button
-                aria-label={"Delete " + c.claim_text}
-                className="ghost"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      "Delete this claim? Existing drafts using it will no longer export.",
-                    )
-                  )
-                    run("Deleting", async () => {
-                      await api("/claims/" + c.id, undefined, "DELETE");
-                      patch({
-                        claims: data.claims.filter((v) => v.id !== c.id),
-                      });
-                      edit(undefined);
-                    });
-                }}
-              >
-                <Trash2 size={16} />
-              </button>
-              <button
-                className="secondary"
-                onClick={() => {
-                  edit(c);
-                  document.querySelector("#profile-panel")?.scrollIntoView?.();
-                }}
-              >
-                Edit
-              </button>
-              <button
-                onClick={() =>
-                  run("Updating verification", async () => {
-                    const updated = await api<Claim>(
-                      "/claims/" + c.id + "/verify",
-                      { verified: !c.verified_by_user },
-                    );
-                    patch({
-                      claims: data.claims.map((v) =>
-                        v.id === c.id ? updated : v,
-                      ),
-                    });
-                  })
-                }
-              >
-                {c.verified_by_user ? "Unverify" : "Verify claim"}
-              </button>
-            </div>
-          </article>
-        ))}
+      {[...groups].map(([label, claims]) => (
+        <details open className="claim-group" key={label}>
+          <summary>
+            {label}
+            <span>
+              {claims.length} {claims.length === 1 ? "claim" : "claims"} ▾
+            </span>
+          </summary>
+          <div className="stack">
+            {claims.map((c) => (
+              <article className="inset stack" key={c.id}>
+                <div className="spread">
+                  <strong>
+                    {c.category} · {c.date_range || "No dates"}
+                  </strong>
+                  <span className="tag">
+                    {c.verified_by_user
+                      ? "Verified"
+                      : copies.has(c.id)
+                        ? "Duplicate draft"
+                        : "Draft"}
+                  </span>
+                </div>
+                {label !== c.employer_or_context && (
+                  <small>Saved context · {c.employer_or_context}</small>
+                )}
+                <div>{c.claim_text}</div>
+                <div className="end">
+                  <button
+                    aria-label={"Delete " + c.claim_text}
+                    className="ghost"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          "Delete this claim? Existing drafts using it will no longer export.",
+                        )
+                      )
+                        run("Deleting", async () => {
+                          await api("/claims/" + c.id, undefined, "DELETE");
+                          patch({
+                            claims: data.claims.filter((v) => v.id !== c.id),
+                          });
+                          edit(undefined);
+                        });
+                    }}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => {
+                      edit(c);
+                      document
+                        .querySelector("#profile-panel")
+                        ?.scrollIntoView?.();
+                    }}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    onClick={() =>
+                      run("Updating verification", async () => {
+                        const updated = await api<Claim>(
+                          "/claims/" + c.id + "/verify",
+                          { verified: !c.verified_by_user },
+                        );
+                        patch({
+                          claims: data.claims.map((v) =>
+                            v.id === c.id ? updated : v,
+                          ),
+                        });
+                      })
+                    }
+                  >
+                    {c.verified_by_user ? "Unverify" : "Verify claim"}
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </details>
+      ))}
       {verified > 0 && (
         <div className="end">
           <button onClick={next}>

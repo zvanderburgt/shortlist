@@ -23,6 +23,7 @@ from app.llm.errors import BudgetExceededError, LLMRequestError, StructuredOutpu
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.pricing import is_go
 from app.prompts.loader import load_prompt
+from app.resume.grouping import ResumeIndex, claim_reviews
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import (
     ClaimResponse,
@@ -260,7 +261,7 @@ async def extract_claims_from_confirmed_document(
         await db.commit()
         await db.refresh(doc)
 
-    prompt = load_prompt("extract_claims", "v2")
+    prompt = load_prompt("extract_claims", "v3")
     messages = prompt.render_messages(redacted_text=doc.redacted_text)
     await db.commit()  # Release the connection while waiting for the model.
 
@@ -275,7 +276,6 @@ async def extract_claims_from_confirmed_document(
             prompt_version=prompt.version,
             prompt_hash=prompt.prompt_hash,
             timeout_seconds=settings.claim_extraction_timeout_seconds,
-            disable_thinking=body.disable_thinking,
         )
     except BudgetExceededError as exc:
         raise HTTPException(
@@ -293,8 +293,8 @@ async def extract_claims_from_confirmed_document(
             raise HTTPException(
                 502,
                 "The Fast model reached its output limit before returning complete claims. "
-                "Your preview is saved. No partial claims were added. Try skipping thinking "
-                "if available, or select another Fast model in Ops → Model connection.",
+                "Your preview is saved. No partial claims were added. Try lower thinking effort "
+                "or another Fast model in Ops → Model connection.",
             ) from None
         if exc.error_code in {"timeout", "http_408", "http_504"}:
             provider = "OpenCode Go" if is_go(settings.llm_base_url) else "the Fast provider"
@@ -327,8 +327,16 @@ async def extract_claims_from_confirmed_document(
             )
         )
 
+    existing = (await db.scalars(select(ProfileClaim).where(ProfileClaim.user_id == user.id))).all()
+    known = {c.review_key for c in await claim_reviews(db, user.id, existing)}
+    index = ResumeIndex(doc.redacted_text)
     created_claims: list[ProfileClaim] = []
-    for item in completion.parsed.claims:
+    for extracted in completion.parsed.claims:
+        item = index.normalize(extracted)
+        _, identity = index.review(item)
+        if identity in known:
+            continue
+        known.add(identity)
         claim = ProfileClaim(
             user_id=user.id,
             source_doc_id=doc.id,

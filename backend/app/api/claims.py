@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User
 from app.db.session import get_db
+from app.resume.grouping import claim_reviews
 from app.resume.schemas import (
     ClaimBulkVerifyRequest,
     ClaimBulkVerifyResponse,
@@ -63,7 +64,7 @@ async def list_claims(
 
     stmt = stmt.order_by(ProfileClaim.employer_or_context.asc(), ProfileClaim.created_at.asc())
     claims = (await db.execute(stmt)).scalars().all()
-    return [ClaimResponse.model_validate(c) for c in claims]
+    return await claim_reviews(db, user.id, claims)
 
 
 @router.post("", response_model=ClaimResponse, status_code=status.HTTP_201_CREATED)
@@ -96,7 +97,7 @@ async def create_claim(
     db.add(claim)
     await db.commit()
     await db.refresh(claim)
-    return ClaimResponse.model_validate(claim)
+    return (await claim_reviews(db, user.id, [claim]))[0]
 
 
 @router.post("/verify-bulk", response_model=ClaimBulkVerifyResponse)
@@ -122,7 +123,7 @@ async def bulk_verify_claims(
 
     return ClaimBulkVerifyResponse(
         updated_count=len(claims),
-        claims=[ClaimResponse.model_validate(c) for c in claims],
+        claims=await claim_reviews(db, user.id, claims),
     )
 
 
@@ -134,7 +135,7 @@ async def get_claim(
 ) -> ClaimResponse:
     """Fetch a single claim owned by the current user."""
     claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id)
-    return ClaimResponse.model_validate(claim)
+    return (await claim_reviews(db, user.id, [claim]))[0]
 
 
 @router.patch("/{claim_id}", response_model=ClaimResponse)
@@ -174,7 +175,7 @@ async def update_claim(
     claim.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(claim)
-    return ClaimResponse.model_validate(claim)
+    return (await claim_reviews(db, user.id, [claim]))[0]
 
 
 @router.post("/{claim_id}/verify", response_model=ClaimResponse)
@@ -190,7 +191,7 @@ async def verify_claim(
     claim.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(claim)
-    return ClaimResponse.model_validate(claim)
+    return (await claim_reviews(db, user.id, [claim]))[0]
 
 
 @router.delete("/{claim_id}", status_code=status.HTTP_204_NO_CONTENT)

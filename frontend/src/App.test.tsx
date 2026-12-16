@@ -204,7 +204,6 @@ describe("Profile and claims", () => {
 
   it("keeps the saved preview editable after a timed-out extraction", async () => {
     const user = userEvent.setup();
-    responses["/connection"] = { ready: true, can_skip_claim_thinking: true };
     responses["/intake/extractions/run"] = Response.json(
       { detail: "Fast model timed out." },
       { status: 504 },
@@ -218,13 +217,7 @@ describe("Profile and claims", () => {
     await user.click(screen.getByLabelText(/I reviewed/));
     await user.click(await button("Extract claims"));
     await screen.findByText(/Fast model timed out/);
-    expect(
-      screen.getByLabelText<HTMLInputElement>(/Skip DeepSeek thinking/).checked,
-    ).toBe(true);
-    expect(
-      calls.find((c) => c.path === "/intake/extractions")?.body
-        ?.disable_thinking,
-    ).toBe(true);
+    expect(screen.queryByLabelText(/Skip DeepSeek thinking/)).toBeNull();
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,
     ).toBe("Built APIs.");
@@ -232,6 +225,32 @@ describe("Profile and claims", () => {
     expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
       1,
     );
+  });
+  it("groups claims and reveals old duplicate drafts without changing verification", async () => {
+    const user = userEvent.setup();
+    const grouped = {
+      ...claim,
+      review_key: "same",
+      review_group: "Clinic — Scheduling",
+    };
+    responses["/claims"] = [
+      { ...grouped, id: "copy", verified_by_user: false },
+      grouped,
+      {
+        ...grouped,
+        id: "new",
+        review_key: "different",
+        claim_text: "Trained two staff",
+        verified_by_user: false,
+      },
+    ];
+    render(<App />);
+    await screen.findByText("Clinic — Scheduling");
+    expect(screen.getAllByText("Built APIs")).toHaveLength(1);
+    await user.click(screen.getByLabelText(/Show duplicate drafts/));
+    expect(screen.getAllByText("Built APIs")).toHaveLength(2);
+    expect(screen.getByText("Duplicate draft")).toBeTruthy();
+    expect(calls.some((c) => c.path.includes("verify"))).toBe(false);
   });
   it("requires fresh consent after each edit and sends the saved hash before verifying", async () => {
     const user = userEvent.setup();

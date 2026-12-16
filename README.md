@@ -502,10 +502,15 @@ with synthetic input and simulate provider responses.
 
 ### Resume extraction and timeouts
 
-With OpenCode Go and DeepSeek V4.1 Flash selected for Fast, the resume preview
-defaults to **Skip DeepSeek thinking** to leave more of the 16,384 output tokens
-for claims. Uncheck it to use your saved Fast setting. Other tasks keep their
-usual settings. If the model reports truncation or returns incomplete JSON at
+Extraction follows the saved Fast thinking setting in **Ops → Model connection**.
+The v3 prompt preserves labeled skill lists, separates career summaries from skills
+and keeps project stacks with their work. For Markdown resumes, use a section
+such as `## Experience`, then `### Role — Employer` and `#### Project`. Shortlist
+uses unambiguous source lines to recover context. Re-extraction skips matching
+facts with the same context and dates. Existing verified facts keep their stored
+context and IDs. **Show duplicate drafts** reveals matching older copies.
+
+If the model reports truncation or returns incomplete JSON at
 the cap, Ops shows `output_limit`. Shortlist keeps the preview and skips the
 automatic repair. Review the text and retry with thinking off or another Fast model.
 

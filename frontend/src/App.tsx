@@ -127,7 +127,6 @@ export function App() {
         jobs,
         usage,
         locations,
-        canSkipClaimThinking: status.can_skip_claim_thinking,
       });
       setLocked(false);
     });
