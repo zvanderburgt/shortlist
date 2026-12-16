@@ -28,6 +28,7 @@ export interface ConnectionInfo extends ProviderInfo {
   problem: string | null;
   llm_fast_model: string;
   llm_deep_model: string;
+  high_claim_limits?: { tokens: number; seconds: number };
   llm_fast_thinking?: string;
   llm_deep_thinking?: string;
   fast_source?: string | null;

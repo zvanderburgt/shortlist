@@ -568,6 +568,15 @@ function Intake({
               )}
             </div>
           </details>
+          {data.highClaimLimits && (
+            <p className="info">
+              DeepSeek reasoning and claims share up to{" "}
+              {data.highClaimLimits.tokens.toLocaleString()} output tokens per
+              attempt. Shortlist will wait up to {data.highClaimLimits.seconds}{" "}
+              seconds. For faster extraction, choose Low under Ops → Model
+              connection.
+            </p>
+          )}
           <label className="check">
             <input
               type="checkbox"

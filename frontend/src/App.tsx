@@ -121,6 +121,7 @@ export function App() {
         ],
       );
       setData({
+        highClaimLimits:status.high_claim_limits,
         profile,
         claims,
         docs,

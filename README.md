@@ -471,7 +471,8 @@ Existing deployments inherit these defaults. Optional overrides go in `.env`.
 | --- | ---: | --- |
 | Connection test | 512 | `LLM_CONNECTION_TEST_TOKENS` |
 | Test with explicit reasoning effort | 2,048 | `LLM_REASONING_TEST_TOKENS` |
-| Resume claims | 16,384 | `LLM_EXTRACT_CLAIMS_TOKENS` |
+| Go DeepSeek V4.1 Flash claims with High or Max | 32,768 | `LLM_GO_HIGH_CLAIMS_TOKENS` |
+| Other resume claims | 16,384 | `LLM_EXTRACT_CLAIMS_TOKENS` |
 | Job description | 4,096 | `LLM_EXTRACT_JD_TOKENS` |
 | Resume tailoring | 16,384 | `LLM_TAILOR_RESUME_TOKENS` |
 
@@ -534,9 +535,18 @@ run. The single API worker keeps progress in memory. Restarting the API
 interrupts pending work. Saved previews and completed drafts survive.
 If you lose the page, check **Review claims** before retrying from **Saved resumes**.
 
-The Fast model gets up to 240 seconds per generation for extraction, including
-a separate deadline for any JSON repair. Override with
-`CLAIM_EXTRACTION_TIMEOUT_SECONDS`. Other tasks keep `LLM_TIMEOUT_SECONDS`.
+The standard extraction deadline is 240 seconds per attempt, including a separate
+deadline for any JSON repair. OpenCode Go DeepSeek V4.1 Flash with an explicit
+High or Max setting gets 420 seconds and 32,768 output tokens per attempt.
+Reasoning shares this space with the claims JSON. Low is a faster starting point.
+The preview shows the longer allowance before confirmation. The daily budget
+must cover the input estimate plus the full output reservation.
+
+Nonstandard values of `LLM_EXTRACT_CLAIMS_TOKENS` and
+`CLAIM_EXTRACTION_TIMEOUT_SECONDS` still apply. Values of 16384 and 240 are
+treated as defaults even when present in an older .env file. To pin the limits
+for High and Max, set `LLM_GO_HIGH_CLAIMS_TOKENS` and
+`GO_HIGH_CLAIMS_TIMEOUT_SECONDS`. Other tasks keep `LLM_TIMEOUT_SECONDS`.
 Shortlist does not automatically resend an extraction after a model timeout.
 Check **Ops** for the recorded failure and consider lowering Fast thinking.
 The synchronous endpoint below remains available to API clients.

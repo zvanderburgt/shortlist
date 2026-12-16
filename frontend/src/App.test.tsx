@@ -211,6 +211,10 @@ describe("Profile and claims", () => {
 
   it("keeps the saved preview editable after a timed-out extraction", async () => {
     const user = userEvent.setup();
+    responses["/connection"] = {
+      ready: true,
+      high_claim_limits: { tokens: 32768, seconds: 420 },
+    };
     responses["/intake/extractions/run"] = Response.json(
       { detail: "Fast model timed out." },
       { status: 504 },
@@ -225,6 +229,9 @@ describe("Profile and claims", () => {
     await user.click(await button("Extract claims"));
     await screen.findByText(/Fast model timed out/);
     expect(screen.queryByLabelText(/Skip DeepSeek thinking/)).toBeNull();
+    expect(
+      screen.getByText(/DeepSeek reasoning and claims/).textContent,
+    ).toContain("420 seconds");
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,
     ).toBe("Built APIs.");

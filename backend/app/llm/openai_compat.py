@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
 from app.llm import codex, plan
-from app.llm.catalog import is_go_deepseek_flash, provider
+from app.llm.catalog import high_claim_limits, is_go_deepseek_flash, provider
 from app.llm.diagnostics import counters, read_completion
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
@@ -227,13 +227,13 @@ class OpenAICompatClient:
         model_id: str,
         slot: Literal["fast", "deep"],
         conversation: str,
+        cfg: Settings,
         timeout_seconds: float | None,
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
         prompt_version: str | None,
         prompt_hash: str | None,
     ) -> tuple[AttemptOutcome, int]:
-        cfg = self._settings.for_slot(slot)
         if timeout_seconds is not None:
             cfg = cfg.model_copy(update={"llm_timeout_seconds": timeout_seconds})
         mode = cfg.llm_deep_thinking if slot == "deep" else cfg.llm_fast_thinking
@@ -549,10 +549,19 @@ class OpenAICompatClient:
         model_id = (model or configured_model).strip()
         if not model_id:
             raise ValueError("LLM model ID must not be empty")
+        cfg = self._settings.for_slot(slot)
+        if (
+            task_type == "extract_claims"
+            and slot == "fast"
+            and model_id == configured_model
+            and (limits := high_claim_limits(self._settings))
+        ):
+            cfg = cfg.model_copy(update={"llm_extract_claims_tokens": limits[0]})
+            timeout_seconds = limits[1]
 
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(
-            trust_env=not bool(self._settings.for_slot(slot).plan_slot),
+            trust_env=not bool(cfg.plan_slot),
             timeout=httpx.Timeout(
                 self._settings.llm_timeout_seconds,
                 read=timeout_seconds or self._settings.llm_timeout_seconds,
@@ -578,6 +587,7 @@ class OpenAICompatClient:
                     model_id=model_id,
                     slot=slot,
                     conversation=conversation,
+                    cfg=cfg,
                     timeout_seconds=timeout_seconds,
                     messages=current_messages,
                     response_schema=response_schema,

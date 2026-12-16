@@ -16,7 +16,7 @@ from app.auth.deps import get_current_user
 from app.config import ProviderConfig, ProviderLibrary, Settings, Thinking, get_settings
 from app.db.models import User
 from app.llm import codex
-from app.llm.catalog import provider
+from app.llm.catalog import high_claim_limits, provider
 from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, resolve_model_rates
 from app.llm.siwc import RECONNECT, RESOURCE, Grant
 from app.llm.vault import cipher
@@ -209,6 +209,8 @@ def public(cfg: Settings, problem: str | None) -> dict:
     result = {k: getattr(cfg, k) for k in FIELDS}
     if endpoint_issue(cfg.llm_base_url, cfg.llm_keyless_local):
         result["llm_base_url"] = ""
+    if limits := high_claim_limits(cfg):
+        result["high_claim_limits"] = dict(tokens=limits[0], seconds=limits[1])
     result["codex_device"] = cfg.codex_device
     result["chatgpt"] = bool(cfg.plan_slot) and not cfg.codex_device
     result["has_key"] = key_valid(cfg.llm_api_key)

@@ -589,3 +589,94 @@ async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
             assert result.status_code == 502 and d["claims_extracted"] is None
             assert run["error_code"] == ("output_limit" if finish else "incomplete_stream")
             assert not (await client.get("/api/claims")).json()
+
+
+@pytest.mark.parametrize("mode,blocked", [("high", False), ("max", True)])
+async def test_go_flash_extra_reasoning_space_and_budget(test_env, mode, blocked):
+    factory, user, _, settings = test_env
+    settings.llm_base_url = GO_URL
+    settings.llm_fast_model = "deepseek-v4.1-flash"
+    settings.llm_fast_thinking = mode
+    settings.max_daily_tokens = 30000 if blocked else 100000
+    async with (
+        _make_client_for_user(factory, user, settings) as client,
+        respx.mock(assert_all_called=False) as router,
+    ):
+        route = router.post(GO_URL + "/chat/completions").respond(
+            200,
+            json={
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "claims": [
+                                        {
+                                            "category": "skill",
+                                            "employer_or_context": "General Skills",
+                                            "claim_text": "Python",
+                                        }
+                                    ]
+                                }
+                            )
+                        },
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 3721,
+                    "completion_tokens": 19500,
+                    "completion_tokens_details": {"reasoning_tokens": 15170},
+                },
+            },
+        )
+        preview = (
+            await client.post(
+                "/api/intake/scrub-preview",
+                json={"raw_text": SYNTHETIC_RESUME_RAW, "full_name": "Taylor Chen"},
+            )
+        ).json()
+        result = await client.post(
+            "/api/intake/extract-claims",
+            json={
+                "source_doc_id": preview["source_doc_id"],
+                "redacted_sha256": preview["redacted_sha256"],
+                "confirm_redaction_reviewed": True,
+            },
+        )
+        if blocked:
+            assert result.status_code == 429 and not route.called
+            return
+        assert result.status_code == 201 and route.call_count == 1
+        request = route.calls[0].request
+        payload = json.loads(request.content)
+        assert payload["max_tokens"] == 32768 and payload["reasoning_effort"] == mode
+        assert request.extensions["timeout"]["read"] == 420
+        assert settings.llm_extract_claims_tokens == 16384
+        usage = (await client.get("/api/ops/llm-usage")).json()
+        (run,) = usage["recent_runs"]
+        assert run["diagnostics"]["output_limit"] == 32768
+        assert run["diagnostics"]["visible_tokens"] == 4330
+        assert usage["daily_tokens"] == 23221
+
+
+def test_go_high_respects_custom_limits_and_route():
+    from app.llm.catalog import high_claim_limits
+
+    cfg = Settings(
+        _env_file=None,
+        llm_base_url=GO_URL,
+        llm_fast_model="deepseek-v4.1-flash",
+        llm_fast_thinking="high",
+        llm_extract_claims_tokens=12000,
+        claim_extraction_timeout_seconds=180,
+    )
+    assert high_claim_limits(cfg) == (12000, 180)
+    cfg.llm_go_high_claims_tokens = 25000
+    cfg.go_high_claims_timeout_seconds = 330
+    assert high_claim_limits(cfg) == (25000, 330)
+    cfg.llm_fast_thinking = "low"
+    assert high_claim_limits(cfg) is None
+    cfg.llm_fast_thinking = "high"
+    cfg.llm_base_url = "https://other.example/v1"
+    assert high_claim_limits(cfg) is None

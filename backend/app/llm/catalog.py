@@ -36,6 +36,24 @@ def is_go_deepseek_flash(url: str, model: str) -> bool:
     return provider(url) == "opencode-go" and model == "deepseek-v4.1-flash"
 
 
+def high_claim_limits(cfg: Settings) -> tuple[int, float] | None:
+    """Go Flash shares the output allowance between thinking and the claims JSON."""
+    if (
+        cfg.plan_slot
+        or cfg.llm_fast_thinking not in {"high", "max"}
+        or not is_go_deepseek_flash(cfg.llm_base_url, cfg.llm_fast_model)
+    ):
+        return None
+    # Existing Compose installations often have the original defaults in .env.
+    # Keep custom values unless a dedicated high-effort override is provided.
+    tokens = cfg.llm_extract_claims_tokens
+    seconds = cfg.claim_extraction_timeout_seconds
+    return (
+        cfg.llm_go_high_claims_tokens or (32768 if tokens == 16384 else tokens),
+        cfg.go_high_claims_timeout_seconds or (420 if seconds == 240 else seconds),
+    )
+
+
 def provider(url: str) -> str:
     return PROVIDERS.get(base(url), "custom")
 

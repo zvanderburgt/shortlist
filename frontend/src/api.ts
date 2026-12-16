@@ -149,6 +149,7 @@ export interface Usage {
   }[];
 }
 export interface Data {
+  highClaimLimits?: { tokens: number; seconds: number };
   locations: string[];
   profile: Profile;
   docs: DocumentInfo[];
