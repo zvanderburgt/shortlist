@@ -148,8 +148,8 @@ export function ChatGPT({
         Direct sign-in returns to this computer on port 1455. If Shortlist runs
         on another computer, keep this tab open. After approving, copy the full
         address from the localhost tab, even if it fails to load. Paste it here
-        within five minutes. Use your private HTTPS Shortlist address for this
-        option.
+        within five minutes. For HTTP, use your server’s Tailscale IP or full
+        .ts.net name while connected to your private tailnet.
       </p>
       <details>
         <summary>Optional automatic return via SSH</summary>
@@ -218,8 +218,9 @@ export function ChatGPT({
           </div>
         ) : (
           <p>
-            To paste a return URL, start a new sign-in from this tab over HTTPS
-            or localhost. Your reverse proxy must preserve the original Host.
+            Start a new sign-in using your Tailscale IP or full .ts.net name,
+            private HTTPS, or localhost. Keep the original tab open. Your
+            reverse proxy must preserve the original Host and port.
           </p>
         ))}
       {(error || session.message) && (

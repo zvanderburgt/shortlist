@@ -134,7 +134,11 @@ account and workspace. Select **ChatGPT direct · Browser callback** to use
 your eligible ChatGPT plan, including Plus. **OpenAI API · API key** uses
 separate API billing.
 
-1. Open Shortlist on its private HTTPS address. The reverse proxy must
+1. Open Shortlist over private HTTPS, localhost, or HTTP directly over
+   Tailscale. For HTTP use the server’s Tailscale IPv4 or IPv6 address or
+   full MagicDNS name, for example `http://home.tail123.ts.net:8080`.
+   Short names and ordinary LAN addresses do not enable pasting. Use the
+   same address and port throughout sign-in. The reverse proxy must
    preserve the original Host and must not log request bodies. Keep port 1455 private. On the browser
    computer, make sure no unrelated service is listening on that port.
 2. Choose **Continue with ChatGPT**, approve access and keep the original
@@ -359,7 +363,11 @@ database stay internal. In `AUTH_MODE=trusted_network`, everyone with access
 shares the same account. Restrict tailnet access to the intended users.
 For an extra gate set `AUTH_MODE=passcode` and a nonempty `APP_PASSCODE` in
 `.env`, then restart with the script. The browser keeps the header in memory
-until Lock or reload. Use HTTPS outside loopback.
+until Lock or reload. Use HTTPS outside loopback unless you connect directly
+to the server through your private tailnet. Shortlist recognizes Tailscale
+address formats but cannot verify the network path. The IPv4 range is shared
+with other networks. Verify the device in Tailscale before pasting a callback.
+Keep any proxy hop after Tailscale on loopback or a trusted private network.
 
 On the authorized Shortlist host, inspect existing Serve routes before
 assigning the HTTPS endpoint. Use a dedicated host or route to avoid replacing

@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import time
+from ipaddress import ip_address, ip_network
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
@@ -39,6 +40,29 @@ INVALID = "Check the complete return URL and use the tab where you started sign-
 EXPIRED = "Sign-in expired or already completed. Check connection status or start again."
 
 
+TAILNET_V4 = ip_network("100.64.0.0/10")
+TAILNET_V6 = ip_network("fd7a:115c:a1e0::/48")
+DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+
+
+def private_http_address(origin: str) -> bool:
+    # An address is only a hint. The operator must restrict access to the tailnet.
+    try:
+        parsed = urlsplit(origin)
+        name = parsed.hostname
+        if not name or parsed.port == 0:
+            return False
+    except ValueError:
+        return False
+    if name == "localhost" or re.fullmatch(rf"{DNS_LABEL}\.{DNS_LABEL}\.ts\.net", name):
+        return True
+    try:
+        address = ip_address(name)
+    except ValueError:
+        return False
+    return name in ("127.0.0.1", "::1") or address in TAILNET_V4 or address in TAILNET_V6
+
+
 def private_origin(request):
     # TLS can terminate at the private reverse proxy. Require the original Host.
     headers = request.headers
@@ -52,10 +76,7 @@ def private_origin(request):
     host = headers["host"]
     if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", host):
         return None
-    if origin == "https://" + host or (
-        origin == "http://" + host
-        and re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", host)
-    ):
+    if origin == "https://" + host or (origin == "http://" + host and private_http_address(origin)):
         return origin
     return None
 
@@ -270,7 +291,7 @@ async def start(request: Request, grant: Grant = Depends(registration)):
 async def deliver(request: Request, grant: Grant = Depends(registration)):
     origin = private_origin(request)
     if not origin or request.scope["query_string"]:
-        raise HTTPException(403, "Use the same private HTTPS or localhost setup page.")
+        raise HTTPException(403, "Use the same Tailscale, private HTTPS or localhost setup page.")
     # Parse manually so validation errors cannot reflect any part of the callback.
     try:
         body = bytearray()

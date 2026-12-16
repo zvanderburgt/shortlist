@@ -67,13 +67,22 @@ async def callback(state):
     return result
 
 
-@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize(
+    "manual",
+    [
+        None,
+        "https://test",
+        "http://100.72.33.9:8080",
+        "http://[fd7a:115c:a1e0::1]:8080",
+        "http://home-server.tail123.ts.net:8080",
+    ],
+)
 async def test_loopback_and_split_plan(workspace, test_env, caplog, manual):
     new, cfg = workspace
     _, user, _, _ = test_env
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     async with new() as client, respx.mock() as router:
-        headers = {"Origin": "https://test"} if manual else {}
+        headers = {"Origin": manual, "Host": urlsplit(manual).netloc} if manual else {}
         start = await client.post(PATH + "/start", json={}, headers=headers)
         params = parse_qs(urlsplit(start.json()["authorization_url"]).query)
         assert params["client_id"] == [siwc.DYNAMIC]
@@ -111,6 +120,8 @@ async def test_loopback_and_split_plan(workspace, test_env, caplog, manual):
                 rejected = await client.post(path, json=body | change, headers=headers)
                 assert rejected.status_code in (400, 403) and "secretcode" not in rejected.text
             assert (await client.post(path, json=body)).status_code == 403
+            changed = {"Origin": "http://100.72.33.9:8081", "Host": "100.72.33.9:8081"}
+            assert (await client.post(path, json=body, headers=changed)).status_code == 403
             other = path.replace("/deep/", "/fast/")
             assert (await client.post(other, json=body, headers=headers)).status_code == 403
             assert not exchange.called
@@ -390,3 +401,31 @@ async def test_manual_rejects_malformed_and_never_echoes(workspace, monkeypatch,
         status = await client.get(PATH)
         assert "failed" in status.text and "hidden" not in response.text + status.text + caplog.text
         assert (await client.post(path, headers=headers, json=body)).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "100.63.255.255:8080",
+        "100.128.0.1",
+        "[fd7a:115c:a1e1::1]",
+        "192.168.1.10",
+        "example.com",
+        "server",
+        "home.tail.ts.net.example.com",
+        "100.75.1.2.example.com",
+        "100.72.33.9:99999",
+    ],
+)
+async def test_untrusted_http_gets_no_paste_option(workspace, host):
+    new, _ = workspace
+    async with new() as client:
+        headers = {"Host": host, "Origin": "http://" + host, "X-Forwarded-Host": "100.70.0.1"}
+        try:
+            start = await client.post(PATH + "/start", json={}, headers=headers)
+            assert start.status_code == 200 and "manual_proof" not in start.json()
+            assert (
+                await client.post(PATH + "/callback", json={}, headers=headers)
+            ).status_code == 403
+        finally:
+            client._transport.app.state.signin.close()
