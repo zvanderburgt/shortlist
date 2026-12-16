@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useLayoutEffect } from "react";
 import {
   ArrowRight,
   Check,
@@ -727,19 +727,73 @@ function ExperienceForm({
   );
 }
 
+type DeleteSelection = { label: string; items: Claim[] };
+
+function DeleteClaimsDialog({
+  selection,
+  cancel,
+  confirm,
+}: {
+  selection: DeleteSelection;
+  cancel: () => void;
+  confirm: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const panel = dialog.current!;
+    panel.showModal();
+    panel.querySelector("button")?.focus();
+    return () => panel.close();
+  }, []);
+  const { label, items } = selection;
+  const verified = items.filter((c) => c.verified_by_user).length;
+  const count = items.length === 1 ? "1 claim" : items.length + " claims";
+  return (
+    <dialog
+      ref={dialog}
+      className="card delete-claims"
+      aria-labelledby="delete-claims-title"
+      aria-describedby="delete-claims-context delete-claims-warning"
+      onCancel={cancel}
+    >
+      <div className="title">
+        <Trash2 size={20} aria-hidden="true" />
+        <h2 id="delete-claims-title">Delete {count}?</h2>
+      </div>
+      <p id="delete-claims-context">
+        <strong>{label}</strong>
+        <br />
+        {verified} verified · {items.length - verified} draft
+        {items.length - verified === 1 ? "" : "s"}
+      </p>
+      <ul className="inset" aria-label="Claims to delete">
+        {items.map((item) => (
+          <li key={item.id}>{item.claim_text}</li>
+        ))}
+      </ul>
+      <p id="delete-claims-warning">
+        This cannot be undone. Your saved sources will stay intact.
+        {verified > 0 &&
+          " You won’t be able to export drafts that rely on deleted claims."}
+      </p>
+      <div className="end">
+        <button type="button" className="secondary" onClick={cancel}>
+          Cancel
+        </button>
+        <button type="button" className="delete-confirm" onClick={confirm}>
+          Delete {count}
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
 function Claims({ data, patch, run, next }: Props) {
   const [adding, setAdding] = useState(false);
-  function applyGroup(label: string, items: Claim[], deleting: boolean) {
+  const [deletion, setDeletion] = useState<DeleteSelection | null>(null);
+  function applyGroup(items: Claim[], deleting: boolean) {
     const targets = deleting ? items : items.filter((c) => !c.verified_by_user);
     const ids = new Set(targets.map((c) => c.id));
-    const count = targets.filter((c) => c.verified_by_user).length;
-    if (
-      deleting &&
-      !window.confirm(
-        `Delete ${targets.length} visible ${targets.length === 1 ? "claim" : "claims"} from “${label}”, including ${count} verified? Saved sources remain. Drafts using deleted evidence will no longer export. This cannot be undone.`,
-      )
-    )
-      return;
     const body = {
       claim_ids: [...ids],
       updated_at: Object.fromEntries(targets.map((c) => [c.id, c.updated_at])),
@@ -935,7 +989,7 @@ function Claims({ data, patch, run, next }: Props) {
                     editing !== undefined ||
                     !claims.some((c) => !c.verified_by_user)
                   }
-                  onClick={() => applyGroup(label, claims, false)}
+                  onClick={() => applyGroup(claims, false)}
                 >
                   Verify all ({claims.filter((c) => !c.verified_by_user).length}
                   )
@@ -943,7 +997,7 @@ function Claims({ data, patch, run, next }: Props) {
                 <button
                   className="ghost"
                   disabled={editing !== undefined}
-                  onClick={() => applyGroup(label, claims, true)}
+                  onClick={() => setDeletion({ label, items: claims })}
                 >
                   <Trash2 size={15} /> Delete group ({claims.length})
                 </button>
@@ -971,20 +1025,8 @@ function Claims({ data, patch, run, next }: Props) {
                   <button
                     aria-label={"Delete " + c.claim_text}
                     className="ghost"
-                    onClick={() => {
-                      if (
-                        window.confirm(
-                          "Delete this claim? Existing drafts using it will no longer export.",
-                        )
-                      )
-                        run("Deleting", async () => {
-                          await api("/claims/" + c.id, undefined, "DELETE");
-                          patch({
-                            claims: data.claims.filter((v) => v.id !== c.id),
-                          });
-                          edit(undefined);
-                        });
-                    }}
+                    disabled={editing !== undefined}
+                    onClick={() => setDeletion({ label, items: [c] })}
                   >
                     <Trash2 size={16} />
                   </button>
@@ -1023,6 +1065,16 @@ function Claims({ data, patch, run, next }: Props) {
           </div>
         </details>
       ))}
+      {deletion && (
+        <DeleteClaimsDialog
+          selection={deletion}
+          cancel={() => setDeletion(null)}
+          confirm={() => {
+            setDeletion(null);
+            applyGroup(deletion.items, true);
+          }}
+        />
+      )}
       {verified > 0 && (
         <div className="end">
           <button onClick={next}>

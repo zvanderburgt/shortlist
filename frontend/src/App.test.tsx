@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./App";
 import { unlock } from "./api";
@@ -287,38 +294,78 @@ describe("Profile and claims", () => {
       false,
     );
   });
-  it("cancels group deletion and deletes only visible drafts after confirmation", async () => {
-    const user = userEvent.setup();
-    responses["/claims"] = [
-      claim,
-      {
-        ...claim,
-        id: "D",
-        claim_text: "New fact",
-        updated_at: "2026-01-01",
-        verified_by_user: false,
-      },
-    ];
-    responses["/claims/delete-bulk"] = new Response(null, { status: 204 });
-    const confirm = vi
-      .spyOn(window, "confirm")
-      .mockReturnValueOnce(false)
-      .mockReturnValueOnce(true);
-    try {
+  describe("claim deletion dialog", () => {
+    beforeEach(() => {
+      // jsdom lacks the native dialog methods.
+      HTMLDialogElement.prototype.showModal = function () {
+        this.open = true;
+      };
+      HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+      };
+      responses["/claims/delete-bulk"] = new Response(null, { status: 204 });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+    });
+    it("cancels group deletion and deletes only visible drafts after confirmation", async () => {
+      const user = userEvent.setup();
+      responses["/claims"] = [
+        claim,
+        {
+          ...claim,
+          id: "D",
+          claim_text: "New fact",
+          updated_at: "2026-01-01",
+          verified_by_user: false,
+        },
+      ];
       render(<App />);
       await user.click(await button("Delete group (2)"));
+      const modal = within(
+        screen.getByRole("dialog", { name: "Delete 2 claims?" }),
+      );
+      expect(modal.getByText("Lake")).toBeTruthy();
+      expect(modal.getByText(/1 verified · 1 draft/)).toBeTruthy();
+      expect(modal.getByText(/export drafts/)).toBeTruthy();
+      const cancel = modal.getByRole("button", { name: "Cancel" });
+      expect(document.activeElement).toBe(cancel);
+      await user.click(cancel);
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(calls.some((c) => c.path.endsWith("delete-bulk"))).toBe(false);
       await user.click(screen.getByLabelText(/Needs review/));
       await user.click(await button("Delete group (1)"));
+      const filtered = within(screen.getByRole("dialog"));
+      expect(filtered.queryByText("Built APIs")).toBeNull();
+      expect(filtered.getByText("New fact")).toBeTruthy();
+      await user.click(
+        filtered.getByRole("button", { name: "Delete 1 claim" }),
+      );
       await waitFor(() => expect(screen.queryByText("New fact")).toBeNull());
       expect(
         calls.find((c) => c.path.endsWith("delete-bulk"))?.body?.claim_ids,
       ).toEqual(["D"]);
       await user.click(screen.getByLabelText(/Needs review/));
       expect(screen.getByText("Built APIs")).toBeTruthy();
-    } finally {
-      confirm.mockRestore();
-    }
+    });
+    it("dismisses on dialog cancel and confirms a single verified claim", async () => {
+      const user = userEvent.setup();
+      responses["/claims"] = [{ ...claim, updated_at: "2026-01-01" }];
+      render(<App />);
+      await user.click(await button("Delete Built APIs"));
+      fireEvent(screen.getByRole("dialog"), new Event("cancel"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(calls.some((c) => c.path.endsWith("delete-bulk"))).toBe(false);
+      await user.click(await button("Delete Built APIs"));
+      const modal = within(screen.getByRole("dialog"));
+      expect(modal.getByText("Built APIs")).toBeTruthy();
+      await user.click(modal.getByRole("button", { name: "Delete 1 claim" }));
+      await waitFor(() => expect(screen.queryByText("Built APIs")).toBeNull());
+      expect(
+        calls.filter((c) => c.path.endsWith("delete-bulk")).map((c) => c.body),
+      ).toEqual([{ claim_ids: ["C1"], updated_at: { C1: "2026-01-01" } }]);
+    });
   });
   it("requires fresh consent after each edit and sends the saved hash before verifying", async () => {
     const user = userEvent.setup();

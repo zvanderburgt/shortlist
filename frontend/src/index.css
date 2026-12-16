@@ -846,3 +846,29 @@ dialog.card p {
   font-size: 0.85rem;
   line-height: 1.55;
 }
+
+dialog.delete-claims {
+  width: min(92vw, 480px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  color: inherit;
+}
+.delete-claims .title {
+  color: #a32c28;
+}
+.delete-claims ul {
+  max-height: 28dvh;
+  overflow-y: auto;
+}
+.delete-claims li + li {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  margin-top: 10px;
+}
+.delete-confirm {
+  background: #a32c28;
+}
+.delete-confirm:hover {
+  background: #84201e;
+}
