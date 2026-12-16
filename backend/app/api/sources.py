@@ -1,24 +1,24 @@
 """Per-user discovery preferences. Only parse known public board links locally."""
 
 import asyncio
+import uuid
 from datetime import UTC, datetime
-from urllib.parse import urlsplit
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db_session_factory
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
-from app.db.models import DiscoveryRun, Job, Listing, User
+from app.db.models import DiscoveryRun, Listing, User
 from app.db.session import get_db
-from app.jobs import adzuna, embeddings, local_model, ranking
+from app.jobs import adzuna, embeddings, local_model, ranking, workspace
 from app.jobs.discovery import HEALTH_KEY, queue_run
-from app.jobs.feeds import FEEDS
-from app.jobs.sources import CATALOG, HOSTS, Preferences, Sources
+from app.jobs.sources import CATALOG, HOSTS, Preferences, Source, Sources
 from app.llm.errors import BudgetExceededError
 from app.llm.vault import cipher
 
@@ -124,65 +124,26 @@ async def activity(
 async def listings(
     q: str = Query("", max_length=120),
     offset: int = Query(0, ge=0),
+    view: workspace.View = "inbox",
+    source: Source | None = None,
+    work_mode: Literal["remote", "hybrid", "onsite"] | None = None,
+    fit: Literal["all", "eligible", "filtered", "pending"] = "all",
+    min_fit: int | None = Query(None, ge=0, le=100),
+    sort: Literal["fit", "newest", "company"] = "fit",
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Page unranked postings without loading all descriptions on workspace startup."""
-    ranked = (
-        select(Listing.group_id)
-        .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
-        .where(Job.user_id == user.id, Listing.user_id == user.id)
-    )
-    query = select(
-        Listing.id,
-        func.row_number()
-        .over(
-            partition_by=Listing.group_id,
-            order_by=(Listing.misses, Listing.first_seen_at, Listing.id),
-        )
-        .label("position"),
-    ).where(Listing.user_id == user.id, Listing.misses < 3, Listing.group_id.not_in(ranked))
-    for term in q.casefold().split()[:10]:
-        query = query.where(Listing.search_text.contains(term, autoescape=True))
-    grouped = query.subquery()
-    rows = list(
-        await db.scalars(
-            select(Listing)
-            .join(grouped, Listing.id == grouped.c.id)
-            .where(grouped.c.position == 1)
-            .order_by(Listing.fit.desc().nulls_last(), Listing.first_seen_at.desc(), Listing.id)
-            .offset(offset)
-            .limit(11)
-        )
-    )
-    hosts = {**HOSTS, **{urlsplit(f.url).hostname: f.name for f in FEEDS}}
-    links = {}
-    if rows:
-        for group, board, url in await db.execute(
-            select(Listing.group_id, Listing.board_url, Listing.posting["url"].as_string()).where(
-                Listing.user_id == user.id,
-                Listing.misses < 3,
-                Listing.group_id.in_([r.group_id for r in rows]),
-            )
-        ):
-            links.setdefault(group, []).append(
-                dict(source=hosts[urlsplit(board).hostname], url=url)
-            )
-    return {
-        "more": len(rows) > 10,
-        "items": [
-            {
-                "id": row.id,
-                "posting": row.posting,
-                "fit": row.fit,
-                "fit_detail": row.fit_detail,
-                "last_seen": row.last_seen_at,
-                "source": hosts[urlsplit(row.board_url).hostname],
-                "links": links[row.group_id],
-            }
-            for row in rows[:10]
-        ],
-    }
+    return await workspace.page(db, user.id, view, q, source, work_mode, fit, min_fit, sort, offset)
+
+
+@router.put("/listings/{listing_id}/review")
+async def review_listing(
+    listing_id: uuid.UUID,
+    body: workspace.Decision,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await workspace.decide(db, user.id, listing_id, body.state)
 
 
 @router.post("/adzuna")

@@ -1,3 +1,4 @@
+import { Bookmark, ChevronDown, RotateCcw, X } from "lucide-react";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useState } from "react";
 import { api, date } from "./api";
@@ -10,10 +11,25 @@ export type Posting = {
   work_mode?: string;
   url: string;
 };
+const views = { inbox: "Inbox", saved: "Saved", dismissed: "Dismissed" };
+type View = keyof typeof views;
+const defaults = {
+  q: "",
+  source: "",
+  work_mode: "",
+  fit: "all",
+  min_fit: "",
+  sort: "fit",
+};
+type Evidence = { id: string; context: string; text: string; alias: boolean };
 type Page = {
+  total?: number;
   more: boolean;
   items: {
     id: string;
+    expired?: boolean;
+    job_id?: string | null;
+    evidence?: Record<string, Evidence>;
     source: string;
     links?: { source: string; url: string }[];
     last_seen: string;
@@ -32,8 +48,57 @@ type Page = {
   }[];
 };
 
-export function Inbox({ score }: { score: (p: Posting) => void }) {
-  const [query, search] = useState("");
+export function Inbox({
+  score,
+  openRanked,
+}: {
+  score: (p: Posting) => void;
+  openRanked?: (id: string) => void;
+}) {
+  const [view, show] = useState<View>("inbox");
+  const [filters, change] = useState(defaults);
+  const [pending, wait] = useState(false);
+  const [error, report] = useState("");
+  const [undo, offer] = useState<{
+    id: string;
+    title: string;
+    previous: View;
+    target: View;
+  } | null>(null);
+  function filter(update: Partial<typeof defaults>) {
+    set(undefined);
+    change({ ...filters, ...update });
+    page(0);
+  }
+  async function move(
+    id: string,
+    title: string,
+    target: View,
+    reverse = false,
+  ) {
+    wait(true);
+    report("");
+    try {
+      await api(
+        "/sources/listings/" + id + "/review",
+        { state: target },
+        "PUT",
+      );
+      offer(reverse ? null : { id, title, previous: view, target });
+      set(
+        (current) =>
+          current && {
+            ...current,
+            items: current.items.filter((r) => r.id !== id),
+          },
+      );
+      refresh((v) => v + 1);
+    } catch {
+      report("Couldn’t save your decision. Try again.");
+    } finally {
+      wait(false);
+    }
+  }
   const [offset, page] = useState(0);
   const [data, set] = useState<Page>();
   const [failed, fail] = useState(false);
@@ -41,19 +106,23 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
   useEffect(() => {
     const controller = new AbortController();
     fail(false);
-    set(undefined);
+    const params = new URLSearchParams({ view, offset: String(offset) });
+    for (const [key, value] of Object.entries(filters))
+      if (value) params.set(key, value);
     const timer = setTimeout(() => {
       api<Page>(
-        "/sources/listings?q=" +
-          encodeURIComponent(query) +
-          "&offset=" +
-          offset,
+        "/sources/listings?" + params,
         undefined,
         "GET",
         controller.signal,
       )
         .then((result) => {
-          if (!controller.signal.aborted) set(result);
+          if (controller.signal.aborted) return;
+          if (offset > 0 && !result.items.length) {
+            page(Math.max(0, offset - 10));
+            return;
+          }
+          set(result);
         })
         .catch(() => {
           if (!controller.signal.aborted) fail(true);
@@ -63,7 +132,10 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, offset, retry]);
+  }, [filters, view, offset, retry]);
+  const filtered = Object.entries(filters).some(
+    ([k, v]) => v !== defaults[k as keyof typeof defaults],
+  );
   return (
     <section className="card stack">
       <div className="spread">
@@ -73,32 +145,155 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
         </button>
       </div>
       <p>
-        Ordered by estimated fit. Choose Rank existing jobs in Sources after
-        profile changes. Score with Fast extracts requirements and saves a
-        detailed assessment in Ranked jobs.
+        Save jobs for later or dismiss them. Choose Rank existing jobs in
+        Sources after profile changes. Score with Fast extracts requirements and
+        saves a detailed assessment in Ranked jobs.
       </p>
       <Adzuna score={score} />
+      <div className="review-views" role="group" aria-label="Review status">
+        {(Object.keys(views) as View[]).map((v) => (
+          <button
+            key={v}
+            disabled={pending}
+            className={view === v ? "" : "secondary"}
+            aria-pressed={view === v}
+            onClick={() => {
+              if (v !== view) {
+                show(v);
+                set(undefined);
+                page(0);
+                offer(null);
+                report("");
+              }
+            }}
+          >
+            {views[v]}
+          </button>
+        ))}
+      </div>
       <label>
         Search by title, company, location or work mode
         <input
           type="search"
           maxLength={120}
-          value={query}
-          onChange={(e) => {
-            search(e.target.value);
-            page(0);
-          }}
+          value={filters.q}
+          onChange={(e) => filter({ q: e.target.value })}
         />
       </label>
+      <div className="review-filters">
+        <label>
+          Source
+          <select
+            value={filters.source}
+            onChange={(e) => filter({ source: e.target.value })}
+          >
+            <option value="">All sources</option>
+            {[
+              "Greenhouse",
+              "Lever",
+              "Ashby",
+              "We Work Remotely",
+              "Remotive",
+            ].map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Work mode
+          <select
+            value={filters.work_mode}
+            onChange={(e) => filter({ work_mode: e.target.value })}
+          >
+            <option value="">All modes</option>
+            <option value="remote">Remote</option>
+            <option value="hybrid">Hybrid</option>
+            <option value="onsite">On site</option>
+          </select>
+        </label>
+        <label>
+          Estimated fit
+          <select
+            value={filters.fit}
+            onChange={(e) => filter({ fit: e.target.value, min_fit: "" })}
+          >
+            <option value="all">All results</option>
+            <option value="eligible">Passed filters</option>
+            <option value="filtered">Filtered out</option>
+            <option value="pending">Not ranked yet</option>
+          </select>
+        </label>
+        <label>
+          Minimum fit
+          <input
+            type="number"
+            min="0"
+            max="100"
+            placeholder="Any"
+            disabled={["pending", "filtered"].includes(filters.fit)}
+            value={filters.min_fit}
+            onChange={(e) => {
+              if (e.target.validity.valid) filter({ min_fit: e.target.value });
+            }}
+          />
+        </label>
+        <label>
+          Sort by
+          <select
+            value={filters.sort}
+            onChange={(e) => filter({ sort: e.target.value })}
+          >
+            <option value="fit">Best fit</option>
+            <option value="newest">Newest first</option>
+            <option value="company">Company</option>
+          </select>
+        </label>
+      </div>
+      <div className="spread">
+        <small>
+          {data?.total != null &&
+            data.total + " " + (data.total === 1 ? "job" : "jobs")}
+        </small>
+        {filtered && (
+          <button className="ghost" onClick={() => filter(defaults)}>
+            Clear filters
+          </button>
+        )}
+      </div>
+      {error && (
+        <p role="alert" className="warning">
+          {error}
+        </p>
+      )}
+      {undo && (
+        <div role="status" className="info spread">
+          <span>
+            {undo.title} ·{" "}
+            {undo.target === "inbox" ? "Review cleared" : views[undo.target]}
+          </span>
+          <button
+            disabled={pending}
+            className="secondary"
+            onClick={() => move(undo.id, undo.title, undo.previous, true)}
+          >
+            <RotateCcw size={16} />
+            Undo
+          </button>
+        </div>
+      )}
       {failed ? (
         <p role="alert">Couldn’t load postings. Try refreshing.</p>
       ) : !data ? (
         <p role="status">Loading postings…</p>
       ) : !data.items.length ? (
         <p>
-          {query || offset
-            ? "No matches on this page."
-            : "No unranked postings yet."}
+          {filtered
+            ? "No jobs match these filters."
+            : view === "saved"
+              ? "Save a job from your inbox to return to it here."
+              : view === "dismissed"
+                ? "No dismissed jobs."
+                : "Your inbox is empty. Run discovery in Sources to find more jobs."}
         </p>
       ) : null}
       {data?.items.map(
@@ -110,69 +305,152 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
           last_seen,
           fit,
           fit_detail: detail,
+          expired,
+          evidence,
+          job_id,
         }) => (
-          <details className="inset" key={id}>
-            <summary>
-              {fit != null && (
-                <span className="tag">
-                  {fit < 0 ? "Filtered" : fit + " / 100"}
-                </span>
-              )}{" "}
-              <strong>{p.title}</strong> · {source} ·{" "}
-              {[p.company, p.location, p.work_mode].filter(Boolean).join(" · ")}
-            </summary>
-            <div className="stack">
-              {detail && (
-                <div className="info">
-                  <strong>
-                    Estimated fit · Profile v{detail.profile_version}
-                  </strong>
-                  {detail.filters.length > 0 && (
-                    <p>
-                      Filtered ·{" "}
-                      {detail.filters
-                        .map((f) => f.replaceAll("_", " "))
-                        .join(", ")}
-                    </p>
-                  )}
-                  <p>
-                    Rules {detail.rules}/100 · Role {detail.points.role}/45 ·
-                    Confirmed terms {detail.points.evidence}/35 · Location{" "}
-                    {detail.points.location}/12 · Work mode {detail.points.mode}
-                    /8
-                  </p>
-                  {detail.role && <p>Closest role · {detail.role}</p>}
-                  <p>
-                    Shared terms · {detail.matched.join(", ") || "None found"}
-                  </p>
-                  {detail.similarity != null && (
-                    <p>
-                      {detail.mode} similarity ·{" "}
-                      {Math.round(detail.similarity * 100)}% · 75% rules + 25%
-                      similarity
-                    </p>
-                  )}
-                </div>
-              )}
-              <small>
-                {source} · Last seen {date(last_seen)}
-              </small>
-              <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
-              <div className="spread">
-                {(links ?? [{ source, url: p.url }]).map((link) => (
-                  <a
-                    key={link.url}
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    View on {link.source} ↗
-                  </a>
-                ))}
-                <button onClick={() => score(p)}>Score with Fast</button>
+          <article className="inset review-job" key={id}>
+            <div className="spread">
+              <div>
+                <h3>{p.title}</h3>
+                <p>
+                  {[p.company, p.location, p.work_mode, source]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </p>
+              </div>
+              <div className="row">
+                {expired && <span className="tag">No longer listed</span>}
+                {job_id && <span className="tag">Scored</span>}
+                {fit != null && (
+                  <span className="tag">
+                    {fit < 0 ? "Filtered" : fit + " / 100"}
+                  </span>
+                )}
               </div>
             </div>
-          </details>
+            <div className="row">
+              {view !== "saved" && (
+                <button
+                  disabled={pending}
+                  className="secondary"
+                  onClick={() => move(id, p.title, "saved")}
+                >
+                  <Bookmark size={16} />
+                  Save
+                </button>
+              )}
+              {view !== "dismissed" && (
+                <button
+                  disabled={pending}
+                  className="ghost"
+                  onClick={() => move(id, p.title, "dismissed")}
+                >
+                  <X size={16} />
+                  Dismiss
+                </button>
+              )}
+              {view !== "inbox" && (
+                <button
+                  disabled={pending}
+                  className="ghost"
+                  onClick={() => move(id, p.title, "inbox")}
+                >
+                  <RotateCcw size={16} />
+                  {job_id || expired ? "Clear decision" : "Restore to inbox"}
+                </button>
+              )}
+            </div>
+            <details>
+              <summary>
+                Review match and posting <ChevronDown size={18} />
+              </summary>
+              <div className="stack">
+                {detail && (
+                  <div className="info">
+                    <strong>
+                      Estimated fit · Profile v{detail.profile_version}
+                    </strong>
+                    {detail.filters.length > 0 && (
+                      <p>
+                        Filtered ·{" "}
+                        {detail.filters
+                          .map((f) => f.replaceAll("_", " "))
+                          .join(", ")}
+                      </p>
+                    )}
+                    <p>
+                      Rules {detail.rules}/100 · Role {detail.points.role}/45 ·
+                      Confirmed terms {detail.points.evidence}/35 · Location{" "}
+                      {detail.points.location}/12 · Work mode{" "}
+                      {detail.points.mode}
+                      /8
+                    </p>
+                    {detail.role && <p>Closest role · {detail.role}</p>}
+                    <p>
+                      Shared terms · {detail.matched.join(", ") || "None found"}
+                    </p>
+                    {evidence && detail.matched.length > 0 && (
+                      <details>
+                        <summary>
+                          Confirmed experience <ChevronDown size={16} />
+                        </summary>
+                        {detail.matched.map((term) => {
+                          const claim = evidence[term];
+                          return (
+                            <p key={term}>
+                              <strong>{term}</strong> ·{" "}
+                              {claim ? (
+                                <>
+                                  {claim.alias ? "Alias · " : ""}
+                                  {claim.context} · {claim.text}
+                                </>
+                              ) : (
+                                "Evidence changed. Rank existing jobs again."
+                              )}
+                            </p>
+                          );
+                        })}
+                      </details>
+                    )}
+                    {detail.similarity != null && (
+                      <p>
+                        {detail.mode} similarity ·{" "}
+                        {Math.round(detail.similarity * 100)}% · 75% rules + 25%
+                        similarity
+                      </p>
+                    )}
+                  </div>
+                )}
+                <small>
+                  {source} · Last seen {date(last_seen)}
+                </small>
+                <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
+                <div className="spread">
+                  {(links ?? [{ source, url: p.url }]).map((link) => (
+                    <a
+                      key={link.url}
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      View on {link.source} ↗
+                    </a>
+                  ))}
+                  {job_id ? (
+                    <button onClick={() => openRanked?.(job_id)}>
+                      Open ranked job
+                    </button>
+                  ) : (
+                    !expired &&
+                    view !== "dismissed" && (
+                      <button onClick={() => score(p)}>Score with Fast</button>
+                    )
+                  )}
+                </div>
+              </div>
+            </details>
+          </article>
         ),
       )}
       {(offset > 0 || data?.more) && (
@@ -180,7 +458,10 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
           <button
             className="secondary"
             disabled={!offset}
-            onClick={() => page(offset - 10)}
+            onClick={() => {
+              set(undefined);
+              page(offset - 10);
+            }}
           >
             Previous
           </button>
@@ -188,7 +469,10 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
           <button
             className="secondary"
             disabled={!data?.more}
-            onClick={() => page(offset + 10)}
+            onClick={() => {
+              set(undefined);
+              page(offset + 10);
+            }}
           >
             Next
           </button>

@@ -9,7 +9,7 @@ import httpx
 from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import DiscoveryRun, Listing, User
+from app.db.models import DiscoveryRun, Listing, ListingReview, User
 from app.jobs.boards import BoardError, Boards, provider, public_client
 from app.jobs.feeds import FEEDS
 from app.jobs.matching import bucket, similar
@@ -221,7 +221,13 @@ async def store_board(db, owner, board, jobs, *, complete=True):
     occupied = {row.group_id for row in known}
     keys = {key: bucket(job) for key, job in jobs.items()}
     # Session 3 rows receive their first comparison on their next successful sighting.
+    # Keep any decisions made on pre-migration groups before the first refresh.
     ungrouped = {row.external_id for row in known if row.match_key is None}
+    if ungrouped:
+        reviewed = set(
+            await db.scalars(select(ListingReview.group_id).where(ListingReview.user_id == owner))
+        )
+        ungrouped.difference_update(row.external_id for row in known if row.group_id in reviewed)
     fresh = [key for key in jobs if key not in existing or key in ungrouped]
     exact = {}
     candidates = {}

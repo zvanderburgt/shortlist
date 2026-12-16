@@ -442,6 +442,33 @@ counter. A posting reappears if seen again. A group remains visible while any
 source still lists it. A rolling feed can drop an open position, so disappearance
 does not prove that the employer closed it.
 
+### Review discovered jobs
+
+Use **Jobs → Discovered jobs** to review the inbox. Filter by source, work mode,
+minimum fit or ranking status. Search matches title, company, location and work
+mode. Sort by fit, newest discovery or company. Filters apply across pages and
+stay in place when you change views. **Clear filters** resets them.
+
+- **Save** moves a group to Saved. It stays there after scoring or expiry.
+  **Open ranked job** returns to an existing assessment. **No longer listed**
+  means all known source copies have expired.
+- **Dismiss** moves a group to Dismissed and excludes it from future ranking
+  passes. You can undo the latest decision or restore a group from either view.
+  Clearing a decision never deletes a ranked assessment. Active, unscored jobs
+  return to the inbox. Source refreshes and reappearances preserve decisions.
+- **Review match and posting** shows source links, the fit breakdown and
+  confirmed experience behind the shared terms. An alias is marked explicitly.
+  Evidence is checked when the page loads. Refresh and rerank after profile edits.
+
+A review of 324 listings with a synthetic Toronto profile found a US-only job
+in second place and Staff engineering roles above an intermediate ceiling.
+Discovery now checks explicit country-only restrictions for Canadian searches
+and flags Staff engineering titles above an intermediate limit. Ambiguous remote
+locations still need human review. The abbreviated 12-posting regression set in
+`backend/tests/test_workspace.py` checks NDCG@5 against a 0.80 threshold and
+requires zero hard-filter leaks. This small set uses hand-assigned relevance
+grades for one profile. No extra model scoring runs during review.
+
 ### Optional Adzuna Canada search
 
 Open **Jobs → Discovered jobs → Search Adzuna Canada**. Enter your own
@@ -455,7 +482,7 @@ Open the original listing and paste its full description to score and save a job
 
 ### Automatic ranking and semantic matching
 
-Each discovery run ranks active, unscored listings. Choose **Sources → Rank
+Each discovery run ranks active, unscored inbox and saved listings. Choose **Sources → Rank
 existing jobs** after upgrading or editing your profile to run the same ranking
 without fetching postings. Open **Jobs → Discovered jobs** and refresh once the
 run completes. Expand a result to see the estimated fit and the terms it shares

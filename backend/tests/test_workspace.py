@@ -1,0 +1,216 @@
+from datetime import date
+from math import log2
+
+from app.db.models import ProfileClaim
+from app.jobs.discovery import store_board
+from app.jobs.feeds import FEEDS
+from app.jobs.ranking import estimate, rank, terms
+from app.jobs.schemas import ManualJob
+from app.jobs.sources import CATALOG
+from app.resume.schemas import ProfilePreferencesSchema
+from tests.conftest import _make_client_for_user
+
+URL = "/api/sources/listings"
+
+
+async def test_group_review_survives_expiry_and_scoring(test_env):
+    factory, owner, other, settings = test_env
+    board, feed = CATALOG[0], FEEDS[0]
+
+    def posting(url):
+        return ManualJob(
+            title="Dispatcher",
+            company="Pine",
+            work_mode="remote",
+            description="Coordinate trucks",
+            url=url,
+        )
+
+    a = posting(board.url + "/jobs/123")
+    b = posting(feed.url.split("/remote-jobs")[0] + "/remote-jobs/pine")
+
+    async def save(source, jobs):
+        async with factory.begin() as db:
+            await store_board(db, owner.id, source, jobs)
+
+    await save(board, {"a": a})
+    async with (
+        _make_client_for_user(factory, owner, settings) as client,
+        _make_client_for_user(factory, other, settings) as second,
+    ):
+
+        async def page(view="inbox"):
+            return (await client.get(URL, params={"view": view})).json()["items"]
+
+        item = (await page())[0]
+        path = f"{URL}/{item['id']}/review"
+        assert (await second.put(path, json={"state": "saved"})).status_code == 404
+        assert (await client.put(path, json={"state": "invalid"})).status_code == 422
+        for _ in range(2):
+            assert (await client.put(path, json={"state": "dismissed"})).is_success
+        await save(feed, {"b": b})
+        assert not await page()
+        assert len((await page("dismissed"))[0]["links"]) == 2
+        assert (await rank(factory, owner.id))["count"] == 0
+        assert not (await second.get(URL + "?view=dismissed")).json()["items"]
+        await client.put(path, json={"state": "inbox"})
+        assert len(await page()) == 1
+        await client.put(path, json={"state": "saved"})
+        assert (await rank(factory, owner.id))["count"] == 1
+        for _ in range(3):
+            await save(board, {})
+            await save(feed, {})
+        assert (await page("saved"))[0]["expired"]
+        await save(feed, {"b": b})
+        row = (await page("saved"))[0]
+        assert not row["expired"] and row["source"] == feed.name
+        assert not await page()
+        await client.put("/api/profile", json={"preferences": {"blocked_companies": ["Pine"]}})
+        job = (await client.post("/api/jobs/manual", json=row["posting"])).json()
+        assert (await page("saved"))[0]["job_id"] == job["id"]
+        await client.put(path, json={"state": "inbox"})
+        assert not await page() and not await page("saved")
+        assert len((await client.get("/api/jobs")).json()) == 1
+
+
+async def test_inbox_filters_and_live_verified_evidence(test_env):
+    factory, owner, _, settings = test_env
+    board = CATALOG[0]
+    async with factory.begin() as db:
+        claim = ProfileClaim(
+            user_id=owner.id,
+            category="skill",
+            employer_or_context="Depot",
+            claim_text="Dispatch and fleet management",
+            verified_by_user=True,
+        )
+        db.add(claim)
+        await store_board(
+            db,
+            owner.id,
+            board,
+            {
+                str(i): ManualJob(
+                    title="Driver" if i == 0 else "Dispatcher",
+                    company=f"Company {12 - i:02}",
+                    work_mode="hybrid" if i else "onsite",
+                    location="Toronto",
+                    description="Fleet logistics",
+                    url=board.url + f"/jobs/{i}",
+                )
+                for i in range(12)
+            },
+        )
+    async with _make_client_for_user(factory, owner, settings) as client:
+
+        async def page(**params):
+            return (await client.get(URL, params=params)).raise_for_status().json()
+
+        assert (await page(fit="pending"))["total"] == 12
+        await client.put(
+            "/api/profile",
+            json={
+                "preferences": {"target_roles": ["Dispatcher"], "work_modes": ["hybrid"]},
+                "skill_aliases": {"dispatch": ["logistics"]},
+            },
+        )
+        await rank(factory, owner.id)
+        result = await page(
+            fit="eligible",
+            min_fit=50,
+            work_mode="hybrid",
+            q="Toronto",
+            source="Greenhouse",
+            sort="company",
+        )
+        assert result["total"] == 11 and result["more"]
+        assert result["items"][0]["posting"]["company"] == "Company 01"
+        evidence = result["items"][0]["evidence"]
+        assert evidence["fleet"]["text"] == claim.claim_text
+        assert evidence["logistics"]["alias"]
+        assert (await page(fit="filtered"))["total"] == 1
+        assert len((await page(offset=10))["items"]) == 2
+        assert not (await page(source="Lever"))["items"]
+        assert not (await page(min_fit=100))["items"]
+        async with factory.begin() as db:
+            (await db.get(ProfileClaim, claim.id)).verified_by_user = False
+        assert not (await page())["items"][0]["evidence"]
+        assert (await client.get(URL + "?min_fit=101")).status_code == 422
+
+
+def test_known_posting_ranking():
+    # Abbreviated examples from the discovery run. Grades fixed on a 0–3 scale.
+    prefs = ProfilePreferencesSchema(
+        target_roles=["Full Stack Developer", "Software Developer"],
+        target_locations=["Toronto"],
+        max_seniority="intermediate",
+    )
+    ctx = (
+        prefs,
+        ["Backend Engineer", "AI Developer"],
+        terms("Python React SQL TypeScript Azure database"),
+        "",
+        1,
+    )
+    examples = [
+        ("Enterprise Sales Engineer", "Worldwide", "B2B sales", 0, False),
+        ("AI Creative Engineer", "Worldwide", "Social media campaigns", 0, False),
+        ("Software Engineer", "USA Only", "Python React SQL TypeScript database", 0, True),
+        ("Software Engineer, Security", "Toronto", "Python Azure", 1, False),
+        ("Intermediate Backend Engineer", "Worldwide", "Python database", 2, False),
+        ("Senior React Full-stack Developer", "Worldwide", "React SQL", 0, True),
+        ("Graphic Designer", "Worldwide", "Graphic design", 0, False),
+        ("Full-Stack Developer", "Worldwide", "React TypeScript", 3, False),
+        ("Staff Software Engineer", "Worldwide", "SQL Python", 0, True),
+        ("Front-End Developer", "Worldwide", "TypeScript React", 1, False),
+        (
+            "Intermediate Backend Engineer, Pipeline Authoring",
+            "Worldwide",
+            "Python database SQL",
+            2,
+            False,
+        ),
+        (
+            "Software Engineer Position - React and Rest",
+            "Worldwide",
+            "React database SQL TypeScript",
+            2,
+            False,
+        ),
+    ]
+    ranked = []
+    for title, location, description, grade, blocked in examples:
+        detail = estimate(
+            dict(
+                title=title,
+                location=location,
+                description=description,
+                company="Example",
+                work_mode="remote",
+            ),
+            ctx,
+            date.today(),
+        )
+        assert bool(detail["filters"]) == blocked, title
+        if not blocked:
+            ranked.append((detail["rules"], grade))
+
+    def dcg(grades):
+        return sum((2**g - 1) / log2(i + 2) for i, g in enumerate(grades[:5]))
+
+    grades = [g for _, g in sorted(ranked, key=lambda row: -row[0])]
+    ndcg = dcg(grades) / dcg(sorted(grades, reverse=True))
+    print(f"NDCG@5 {ndcg:.3f}")
+    assert ndcg >= 0.80
+    for title, location in [("Staff Nurse", "Canada"), ("Developer", "USA, Canada")]:
+        assert not estimate(
+            dict(
+                title=title,
+                company="Example",
+                description="Role",
+                location=location,
+                work_mode="remote",
+            ),
+            ctx,
+            date.today(),
+        )["filters"]

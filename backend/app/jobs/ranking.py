@@ -8,8 +8,8 @@ from datetime import UTC, datetime
 from sqlalchemy import select, update
 
 from app.config import get_settings
-from app.db.models import CandidateProfile, Job, Listing, ProfileClaim, User
-from app.jobs.commute import commute_fit
+from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
+from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize
 from app.jobs.embeddings import digest, vectors
 from app.jobs.schemas import ManualJob
 from app.jobs.scoring import LEVELS, geography, hard_rules
@@ -37,6 +37,15 @@ def terms(text, *, role=False):
 
 def clean(text):
     return scrub_resume_pii(text).redacted_text.strip() if text.strip() else ""
+
+
+def expand_terms(direct, aliases):
+    expanded = direct.copy()
+    for name, others in aliases.items():
+        group = [name, *others]
+        if any(terms(alias) and terms(alias) <= direct for alias in group):
+            expanded.update(terms(" ".join(group)))
+    return expanded
 
 
 async def context(db, owner):
@@ -67,11 +76,9 @@ async def context(db, owner):
     targets = profile.preferences.target_roles
     evidence = clean("\n".join(confirmed))
     preview = clean("\n".join([*targets, *adjacent, evidence]))[:3200]
-    vocabulary = terms(evidence)
-    for name, aliases in profile.skill_aliases.items():
-        group = [name, *aliases]
-        if any(terms(alias) and terms(alias) <= vocabulary for alias in group):
-            vocabulary.update(terms(" ".join(group)))
+    vocabulary = set()
+    for claim in confirmed:
+        vocabulary.update(expand_terms(terms(clean(claim)), profile.skill_aliases))
     return profile.preferences, adjacent, vocabulary, preview, p.version if p else 0
 
 
@@ -85,8 +92,38 @@ def estimate(posting, ctx, today):
     job = ManualJob.model_construct(**posting)
     title = terms(job.title, role=True)
     level = next((s for s in LEVELS if s in title), None)
+    # Staff engineering titles exceed an intermediate ceiling. Avoid assigning
+    # a precise level to Staff, which varies across employers and professions.
+    staff_above_limit = (
+        not level
+        and prefs.max_seniority in {"intern", "junior", "intermediate"}
+        and re.search(
+            r"\bstaff (?:[\w-]+,? ){0,3}(?:engineer(?:ing)?|developer)\b", job.title, re.I
+        )
+    )
+    # A feed may advertise a role as remote while restricting its country.
+    places = prefs.target_locations or ([prefs.hometown] if prefs.hometown else [])
+    if (
+        job.work_mode == "remote"
+        and job.location
+        and places
+        and all(
+            normalize(p) in INDEX
+            or normalize(p) in PROVINCES
+            or normalize(p) == "canada"
+            or normalize(p).endswith(" canada")
+            for p in places
+        )
+        and re.fullmatch(
+            r"(?:us|usa|united states|uk|united kingdom|europe|latin america|australia) only",
+            normalize(job.location),
+        )
+    ):
+        job.canada_eligible = False
     job.seniority = level
     reasons = hard_rules(job, job, prefs, today)
+    if staff_above_limit:
+        reasons.append("above_max_seniority")
     role, role_fit = "", 0.0
     for roles, weight in [(prefs.target_roles, 1), (adjacent, 0.8)]:
         for role_name in roles:
@@ -131,9 +168,17 @@ async def rank(factory, owner, settings=None):
             .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
             .where(Job.user_id == owner, Listing.user_id == owner)
         )
+        dismissed = select(ListingReview.group_id).where(
+            ListingReview.user_id == owner, ListingReview.state == "dismissed"
+        )
         stmt = (
             select(Listing.id, Listing.group_id, Listing.posting)
-            .where(Listing.user_id == owner, Listing.misses < 3, Listing.group_id.not_in(ranked))
+            .where(
+                Listing.user_id == owner,
+                Listing.misses < 3,
+                Listing.group_id.not_in(ranked),
+                Listing.group_id.not_in(dismissed),
+            )
             .order_by(Listing.misses, Listing.first_seen_at, Listing.id)
         )
         rows = await db.stream(stmt.execution_options(yield_per=64))

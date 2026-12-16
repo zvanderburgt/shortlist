@@ -397,3 +397,14 @@ class Embedding(Base):
     dimensions: Mapped[int] = mapped_column(Integer, primary_key=True)
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
     vector: Mapped[list[float]] = mapped_column(Vector().with_variant(JSON(), "sqlite"))
+
+
+class ListingReview(Base):
+    """One decision per owner and duplicate group, independent of source refreshes."""
+
+    __tablename__ = "listing_reviews"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))

@@ -182,6 +182,11 @@ export function Jobs({
       </div>
       {inbox && (
         <Inbox
+          openRanked={(id) =>
+            run("Opening job", async () =>
+              open(await api<JobDetail>("/jobs/" + id)),
+            )
+          }
           score={(posting) =>
             run("Scoring job", async () => {
               const result = await api<JobDetail>("/jobs/manual", posting);

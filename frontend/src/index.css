@@ -880,3 +880,30 @@ dialog.delete-claims {
 .source-board p {
   color: var(--muted);
 }
+
+.review-views,
+.review-filters {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.review-views button {
+  padding-inline: 4px;
+}
+.review-filters {
+  grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr));
+}
+.review-job {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.review-job summary {
+  min-height: 44px;
+}
+.review-job > details {
+  border-top: 1px solid var(--border);
+}
+.review-job .info p {
+  margin-block: 8px;
+}
