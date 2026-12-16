@@ -99,6 +99,13 @@ reach `auth.openai.com` over HTTPS.
    uses Fast's registration. Independent Deep uses its own. Switching providers
    leaves the registration available until logout.
 
+If Codex stops responding before showing a code after an upgrade, rebuild the
+launcher with `docker compose up -d --build codex`. Older images could leave
+the launcher unreadable to its restricted user. Keep the state volume private.
+For code request timeouts, check outbound HTTPS from the Codex service to
+`auth.openai.com`. If approval fails, check device login permissions and
+request a fresh code.
+
 **Isolation and resource costs.** The service pins
 [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4)
 with per-architecture SHA-256 checks. A small launcher starts a process on
@@ -128,7 +135,7 @@ your eligible ChatGPT plan, including Plus. **OpenAI API · API key** uses
 separate API billing.
 
 1. Open Shortlist on its private HTTPS address. The reverse proxy must
-   preserve the original Host. Keep port 1455 private. On the browser
+   preserve the original Host and must not log request bodies. Keep port 1455 private. On the browser
    computer, make sure no unrelated service is listening on that port.
 2. Choose **Continue with ChatGPT**, approve access and keep the original
    setup tab open. [OpenAI's redirect](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)

@@ -296,3 +296,97 @@ async def test_plan_rejection_never_falls_back(workspace, test_env, status):
         assert ACCESS not in exc.value.detail and "ChatGPT" in exc.value.detail
         assert router.calls.call_count == 1
         assert (await ledger.get_usage_snapshot(user.id)).daily_requests == 1
+
+
+async def test_manual_attempt_binding_denial_and_expiry(workspace, test_env, caplog):
+    new, cfg = workspace
+    _, user, other, _ = test_env
+    path = PATH + "/callback"
+    headers = {"Origin": "http://localhost:8080", "Host": "localhost:8080"}
+    async with new() as client, respx.mock() as router:
+
+        async def begin():
+            start = await client.post(PATH + "/start", headers=headers, json={})
+            assert start.headers["cache-control"] == "no-store"
+            data = start.json()
+            proof = data["manual_proof"]
+            assert proof not in data["authorization_url"] + (await client.get(PATH)).text
+            state = parse_qs(urlsplit(data["authorization_url"]).query)["state"][0]
+            return {"url": f"{siwc.REDIRECT}?state={state}", "proof": proof}
+
+        old = await begin()
+        current = await begin()
+        assert current["proof"] != old["proof"]
+        body = current | {"url": current["url"] + "&error=access_denied&error_description=hidden"}
+        stale = body | {"proof": old["proof"]}
+        assert (await client.post(path, headers=headers, json=stale)).status_code == 403
+        cfg.default_user_email = other.email
+        assert (await client.post(path, headers=headers, json=body)).status_code == 403
+        cfg.default_user_email = user.email
+        for bad in [
+            {"Origin": "http://test"},
+            {"Origin": "https://test"},
+            headers | {"Origin": "https://other.example"},
+            headers | {"Sec-Fetch-Site": "cross-site"},
+        ]:
+            rejected = await client.post(path, headers=bad, json=body)
+            assert rejected.status_code == 403 and rejected.headers["cache-control"] == "no-store"
+        cfg.auth_mode = "passcode"
+        cfg.app_passcode = "synthetic"
+        result = await client.post(path, headers=headers, json=body)
+        assert result.status_code == 401 and result.headers["cache-control"] == "no-store"
+        cfg.auth_mode = "trusted_network"
+        denied = await client.post(path, headers=headers, json=body)
+        assert denied.json() == {"received": True}
+        status = await client.get(PATH)
+        assert "declined" in status.text and "hidden" not in status.text + caplog.text
+        assert (await client.post(path, headers=headers, json=body)).status_code == 409
+        fresh = await begin()
+        fresh["url"] += f"&code=private-value&client_id={CLIENT}"
+        app = client._transport.app
+        app.state.signin.pending[1]["deadline"] = 0
+        assert (await client.post(path, headers=headers, json=fresh)).status_code == 409
+        assert "expired" in (await client.get(PATH)).text
+        assert not router.calls
+
+
+async def test_manual_rejects_malformed_and_never_echoes(workspace, monkeypatch, caplog):
+    new, _ = workspace
+    headers = {"Origin": "https://test", "Content-Type": "application/json"}
+    path = PATH + "/callback"
+    async with new() as client:
+        data = (await client.post(PATH + "/start", headers=headers, json={})).json()
+        state = parse_qs(urlsplit(data["authorization_url"]).query)["state"][0]
+        url = f"{siwc.REDIRECT}?state={state}&code=hidden&client_id={CLIENT}"
+        body = {"proof": data["manual_proof"], "url": url}
+        for bad in [
+            url.replace("http:", "https:"),
+            url.replace("127.0.0.1", "localhost"),
+            url.replace("127.0.0.1", "hidden@127.0.0.1"),
+            url.replace("1455", "1456"),
+            url.replace("/auth/", "/../auth/"),
+            url.replace("hidden", "hidden%0A"),
+            url.replace("hidden", "hidden%ZZ"),
+            url + "#hidden",
+            url + "&%73tate=hidden",
+            url + "&error=hidden",
+            url + "&extra=hidden",
+            url + "x" * 8200,
+            url.split("&client_id")[0],
+            url.replace(CLIENT, siwc.DYNAMIC),
+        ]:
+            result = await client.post(path, headers=headers, json=body | {"url": bad})
+            assert result.status_code == 400 and "hidden" not in result.text
+        for raw in ['{"url":"hidden","url":"hidden"}', '{"url":"hidden"', "hidden" * 2000]:
+            result = await client.post(path, headers=headers, content=raw)
+            assert result.status_code in (400, 413) and "hidden" not in result.text
+        assert (await client.post(path, content="hidden")).status_code == 415
+
+        async def fail(*args):
+            raise HTTPException(400, url)
+
+        monkeypatch.setattr(siwc.Grant, "finish", fail)
+        response = await client.post(path, headers=headers, json=body)
+        status = await client.get(PATH)
+        assert "failed" in status.text and "hidden" not in response.text + status.text + caplog.text
+        assert (await client.post(path, headers=headers, json=body)).status_code == 409

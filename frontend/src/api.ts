@@ -169,6 +169,8 @@ export async function api<T>(
     },
     body: JSON.stringify(body),
     cache: "no-store",
+    mode: "same-origin",
+    redirect: "error",
   });
   if (res.status === 204) return undefined as T;
   const value = await res.json().catch(() => null);

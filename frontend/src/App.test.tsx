@@ -529,12 +529,24 @@ it("returns the private callback only to the initiating slot", async () => {
   responses[path] = { pending: true };
   await user.click(await button("Continue with ChatGPT"));
   const field = await screen.findByLabelText("ChatGPT return URL");
+  expect(field.getAttribute("type")).toBe("password");
+  expect(field.getAttribute("name")).toBeNull();
   await user.click(field);
   await user.paste("synthetic-return");
   responses[path] = { connected: true };
   await user.click(await button("Finish sign-in"));
   await waitFor(() =>
     expect(screen.queryByLabelText("ChatGPT return URL")).toBeNull(),
+  );
+  expect((field as HTMLInputElement).value).toBe("");
+  expect(fetch).toHaveBeenCalledWith(
+    "/api" + path + "/callback",
+    expect.objectContaining({
+      method: "POST",
+      cache: "no-store",
+      mode: "same-origin",
+      redirect: "error",
+    }),
   );
   const sent = calls.filter((c) =>
     JSON.stringify(c.body)?.includes("synthetic-return"),

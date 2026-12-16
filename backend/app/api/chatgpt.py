@@ -28,7 +28,7 @@ class PrivateRoute(APIRoute):
             except HTTPException as exc:
                 exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
                 raise
-            response.headers["Cache-Control"] = "no-store"
+            response.headers.setdefault("Cache-Control", "no-store")
             return response
 
         return handle
@@ -122,10 +122,14 @@ class SignIn:
     def __init__(self):
         self.server = None
         self.pending = None
+        self.timer = None
         self.results = {}
         self.lock = asyncio.Lock()
 
     def close(self):
+        if self.timer:
+            self.timer.cancel()
+            self.timer = None
         if self.server:
             self.server.close()
         self.server = None
@@ -162,7 +166,7 @@ class SignIn:
                     self.close()
                     self.results[grant.name] = {"message": "Sign-in timed out. Start again."}
 
-            asyncio.get_running_loop().call_later(300, expire)
+            self.timer = asyncio.get_running_loop().call_later(300, expire)
             return {
                 "authorization_url": url,
                 **({"manual_proof": attempt["proof"]} if origin else {}),

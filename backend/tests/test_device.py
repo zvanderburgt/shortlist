@@ -32,6 +32,7 @@ class Runtime:
     def __init__(self):
         self.calls = []
         self.accounts = set()
+        self.reject_login = False
         self.version = codex.VERSION
         self.outcomes = []
         self.pending = None
@@ -66,6 +67,9 @@ class Runtime:
                         config=self.config, layers=[dict(name=dict(type="user"), config=POLICY)]
                     )
                 elif method == "account/login/start":
+                    if self.reject_login:
+                        self.send(writer, id=msg["id"], error={"message": CODE})
+                        continue
                     self.pending = name, writer
                     result = dict(
                         type="chatgptDeviceCode",
@@ -287,3 +291,15 @@ async def test_api_only_without_codex(workspace, monkeypatch):
         saved = await client.post("/api/connection", json=BODY)
         assert saved.json()["ready"] and api.call_count == 2
         assert (await client.get("/api/connection")).json()["ready"]
+
+
+async def test_device_error_is_actionable_and_private(workspace, runtime, caplog):
+    new, _ = workspace
+    runtime.reject_login = True
+    async with new() as client:
+        result = await client.post(PATH + "/start", json={})
+        assert result.status_code == 502 and result.headers["cache-control"] == "no-store"
+        assert "outbound HTTPS" in result.text
+        status = await client.get(PATH)
+        assert "outbound HTTPS" in status.text
+        assert CODE not in result.text + status.text + caplog.text

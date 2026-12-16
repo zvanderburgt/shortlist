@@ -7,13 +7,13 @@ from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
-from app.api.chatgpt import Slot
+from app.api.chatgpt import PrivateRoute, Slot
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
 from app.llm import codex
 
-router = APIRouter(prefix="/api/connection/device", tags=["connection"])
+router = APIRouter(prefix="/api/connection/device", tags=["connection"], route_class=PrivateRoute)
 TTL = 600
 VERIFY = "https://auth.openai.com/codex/device"
 FAILED = "Codex sign-in failed. Check device authorization in ChatGPT settings and try again."
@@ -40,15 +40,22 @@ class Logins:
     async def login(self, user_id, slot, path, attempt, ready):
         try:
             async with codex.session(user_id, slot) as rpc:
-                async with asyncio.timeout(25):
-                    result = await rpc.call("account/login/start", type="chatgptDeviceCode")
+                try:
+                    async with asyncio.timeout(25):
+                        result = await rpc.call("account/login/start", type="chatgptDeviceCode")
+                except TimeoutError:
+                    raise HTTPException(
+                        504, "Device code request timed out. Check outbound HTTPS and retry."
+                    ) from None
                 if (
                     result["type"] != "chatgptDeviceCode"
                     or result["verificationUrl"] != VERIFY
                     or not re.fullmatch(r"[A-Za-z0-9-]{4,32}", result["userCode"])
                     or not result["loginId"]
                 ):
-                    raise HTTPException(502, FAILED)
+                    raise HTTPException(
+                        502, "Unexpected device login response. Check the pinned Codex version."
+                    )
                 login_id = result["loginId"]
                 attempt.deadline = time.monotonic() + TTL
                 if not ready.done():
@@ -69,8 +76,14 @@ class Logins:
                                 continue
                             if data["success"] is not True or not await rpc.account():
                                 raise HTTPException(502, FAILED)
-                            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                            path.touch(mode=0o600)
+                            try:
+                                path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                                path.touch(mode=0o600)
+                            except OSError:
+                                raise HTTPException(
+                                    503,
+                                    "Cannot save login status. Check API key volume permissions.",
+                                ) from None
                             return
                 except (TimeoutError, asyncio.CancelledError) as exc:
                     attempt.message = (

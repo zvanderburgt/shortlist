@@ -77,9 +77,16 @@ export function ChatGPT({
   }, [path, busy]);
   async function deliver() {
     const input = callback.current;
-    if (!input?.value.trim() || !proof.current || busy) return;
+    if (!input || !proof.current || busy) return;
     const url = input.value.trim();
     input.value = "";
+    if (!url) return;
+    if (url.length > 8192) {
+      report(
+        "Return URL too long. Copy only the address from the localhost tab.",
+      );
+      return;
+    }
     latest.current++;
     setBusy(true);
     report("");
@@ -87,7 +94,11 @@ export function ChatGPT({
       await api(path + "/callback", { url, proof: proof.current });
       proof.current = "";
     } catch (e) {
-      failed(e);
+      if (e instanceof ApiError && e.status === 401) lock();
+      else
+        report(
+          "Could not confirm sign-in. Check the full return URL or start again.",
+        );
     } finally {
       setBusy(false);
     }
@@ -183,7 +194,6 @@ export function ChatGPT({
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
-                maxLength={8192}
                 placeholder="Paste the full localhost callback URL"
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -195,7 +205,8 @@ export function ChatGPT({
             </label>
             <small>
               Only paste the URL from the sign-in you just started. Keep it
-              private. Shortlist exchanges the code on your server.
+              private. If you refreshed this tab or five minutes have passed,
+              choose Continue with ChatGPT again and use the new address.
             </small>
             <button
               type="button"
