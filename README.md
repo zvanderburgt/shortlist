@@ -137,12 +137,14 @@ separate API billing.
 1. Open Shortlist over private HTTPS, localhost, or HTTP directly over
    Tailscale. For HTTP use the server’s Tailscale IPv4 or IPv6 address or
    full MagicDNS name, for example `http://home.tail123.ts.net:8080`.
-   For an HTTP LAN IP or custom hostname, open **Using a LAN address or
-   private hostname?** under ChatGPT direct. Copy the exact setting shown
-   into the server’s `.env`, for example `CHATGPT_HTTP_ORIGIN=http://192.168.1.50:8080`.
-   Use the Shortlist address only, without a path, query or callback code.
-   Run `./start.sh` to apply it and reload before starting sign-in.
-   This allows one extra HTTP origin for manual return only. A Tailscale
+   For a private LAN IP, short hostname, or name ending in `.lan`, `.local`,
+   `.internal` or `.home.arpa`, check the displayed address and port under
+   **ChatGPT direct**. Choose **Trust this address** before starting sign-in.
+   This saves one LAN address per user for Fast and Deep immediately. It
+   replaces any earlier UI approval. **Remove trust** disables manual returns
+   at that address without disconnecting ChatGPT. An existing server setting
+   `CHATGPT_HTTP_ORIGIN` overrides the UI and can pin a custom domain.
+   Anyone with access to the shared workspace can change UI settings. A Tailscale
    subnet router may leave the final LAN hop unencrypted. Enable this only
    on a trusted network with access restricted to your devices. Use the
    same address and port throughout sign-in. The reverse proxy must

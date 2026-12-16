@@ -19,6 +19,7 @@ interface Session {
   welcome?: boolean;
   message?: string;
   revoked?: boolean;
+  lan_trusted?: boolean;
 }
 export function ChatGPT({
   slot,
@@ -35,7 +36,7 @@ export function ChatGPT({
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState("");
   const [proof, setProof] = useState("");
-  const [httpSetup, setHttpSetup] = useState(false);
+  const [refresh, reload] = useState(0);
   const [problem, setProblem] = useState("");
   const callback = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -57,7 +58,6 @@ export function ChatGPT({
       setProof("");
       setLink("");
       setProblem("");
-      setHttpSetup(false);
     }
     if (value.welcome) dialog.current?.showModal();
   }
@@ -79,7 +79,35 @@ export function ChatGPT({
       latest.current++;
       clearTimeout(timer);
     };
-  }, [path, busy]);
+  }, [path, busy, refresh]);
+  useEffect(() => {
+    function sync() {
+      reload((n) => n + 1);
+    }
+    window.addEventListener("shortlist-lan-change", sync);
+    return () => window.removeEventListener("shortlist-lan-change", sync);
+  }, []);
+  async function trustAddress(trust: boolean) {
+    latest.current++;
+    setBusy(true);
+    report("");
+    try {
+      const result = await api<{ lan_trusted: boolean }>(path + "/lan", {
+        origin: window.location.origin,
+        trust,
+      });
+      setSession((previous) => ({ ...previous, ...result }));
+      setProof("");
+      setLink("");
+      setProblem("");
+      if (callback.current) callback.current.value = "";
+      window.dispatchEvent(new Event("shortlist-lan-change"));
+    } catch (e) {
+      failed(e);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function deliver() {
     const input = callback.current;
     if (!input || !proof || busy) return;
@@ -111,7 +139,7 @@ export function ChatGPT({
   async function action(start: boolean) {
     setProof("");
     setProblem("");
-    setHttpSetup(false);
+
     setLink("");
     if (callback.current) callback.current.value = "";
     latest.current++;
@@ -122,18 +150,11 @@ export function ChatGPT({
     if (tab) tab.opener = null;
     try {
       if (start) {
-        const {
-          authorization_url,
-          manual_proof,
-          manual_problem,
-          manual_http_setup,
-        } = await api<{
+        const { authorization_url, manual_proof, manual_problem } = await api<{
           authorization_url: string;
           manual_proof?: string;
           manual_problem?: string;
-          manual_http_setup?: boolean;
         }>(path + "/start", {});
-        setHttpSetup(Boolean(manual_http_setup));
         setProof(manual_proof ?? "");
         setProblem(
           manual_problem ??
@@ -170,24 +191,37 @@ export function ChatGPT({
         Direct sign-in returns to this computer on port 1455. If Shortlist runs
         on another computer, keep this tab open. After approving, copy the full
         address from the localhost tab, even if it fails to load. Paste it here
-        within five minutes. For HTTP, use your server’s Tailscale IP or full
-        .ts.net name, or configure your trusted LAN address below.
+        within five minutes.
       </p>
-      {window.location.protocol === "http:" && (
-        <details key={String(httpSetup)} open={httpSetup}>
-          <summary>Using a LAN address or private hostname?</summary>
-          <p>
-            Only if you trust the entire network path to this server, add this
-            line to Shortlist’s <code>.env</code> file.
-          </p>
-          <code>CHATGPT_HTTP_ORIGIN={window.location.origin}</code>
-          <p>
-            Run <code>./start.sh</code>, reload this page and start a fresh
-            sign-in. HTTP traffic beyond a Tailscale subnet router can be read
-            or changed on the LAN.
-          </p>
-        </details>
-      )}
+      {window.location.protocol === "http:" &&
+        session.lan_trusted !== undefined && (
+          <div className="stack inset">
+            <strong>LAN address for ChatGPT sign-in</strong>
+            <code>{window.location.origin}</code>
+            {session.lan_trusted ? (
+              <p>
+                This address is trusted for Fast and Deep. Removing trust
+                disables manual returns here. It keeps your ChatGPT account
+                connected.
+              </p>
+            ) : (
+              <p>
+                Trust this address only on a private network you control. HTTP
+                traffic beyond a Tailscale subnet router may be readable on the
+                LAN. This replaces any previously approved LAN address for Fast
+                and Deep.
+              </p>
+            )}
+            <button
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={() => void trustAddress(!session.lan_trusted)}
+            >
+              {session.lan_trusted ? "Remove trust" : "Trust this address"}
+            </button>
+          </div>
+        )}
       <details>
         <summary>Optional automatic return via SSH</summary>
         <p>
@@ -241,7 +275,9 @@ export function ChatGPT({
             </small>
           ) : problem ? (
             <p className="warning" role="alert">
-              {problem}
+              {session.lan_trusted === false
+                ? "To paste a return URL, trust this address above and start a new sign-in."
+                : problem}
             </p>
           ) : session.pending && !busy && !link ? (
             <p role="status">

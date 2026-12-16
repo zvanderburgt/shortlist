@@ -512,6 +512,30 @@ it("uses Go subscription discovery and shows usage without API rates", async () 
   });
 });
 
+it("approves and forgets only this LAN address without starting OAuth", async () => {
+  const user = userEvent.setup();
+  const path = "/connection/chatgpt/fast";
+  responses["/connection"] = firstRun;
+  responses[path] = { connected: false, lan_trusted: false };
+  render(<App />);
+  await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
+  await screen.findByText(window.location.origin);
+  for (const trust of [true, false]) {
+    responses[path] = { connected: false, lan_trusted: trust };
+    responses[path + "/lan"] = { lan_trusted: trust };
+    await user.click(
+      await button(trust ? "Trust this address" : "Remove trust"),
+    );
+    await button(trust ? "Remove trust" : "Trust this address");
+  }
+  expect(calls.filter((c) => c.body).map((c) => [c.path, c.body])).toEqual(
+    [true, false].map((trust) => [
+      path + "/lan",
+      { origin: window.location.origin, trust },
+    ]),
+  );
+});
+
 it("shows the paste field with the server explanation when manual return is disabled", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("open", () => ({ location: { replace: vi.fn() } }));
@@ -525,9 +549,6 @@ it("shows the paste field with the server explanation when manual return is disa
   render(<App />);
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
   await screen.findByText(/This tab has no active return link/);
-  expect(
-    screen.getByText("CHATGPT_HTTP_ORIGIN=" + window.location.origin),
-  ).toBeTruthy();
   await user.click(await button("Continue with ChatGPT"));
   await screen.findByText(/Check the proxy/);
   expect(

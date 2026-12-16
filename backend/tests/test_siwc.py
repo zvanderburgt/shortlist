@@ -442,3 +442,71 @@ async def test_untrusted_http_gets_no_paste_option(workspace, host):
             ).status_code == 403
         finally:
             client._transport.app.state.signin.close()
+
+
+async def test_lan_approval_is_saved_for_both_slots_and_revocable(workspace, test_env):
+    new, cfg = workspace
+    _, user, other, _ = test_env
+    host = "192.168.1.50:8080"
+    origin = "http://" + host
+    headers = {"Host": host, "Origin": origin}
+    body = {"origin": origin, "trust": True}
+    fast = PATH.replace("/deep", "/fast")
+    async with new() as client:
+        assert (await client.get(PATH, headers=headers)).json()["lan_trusted"] is False
+        result = await client.post(PATH + "/lan", headers=headers, json=body)
+        assert result.json() == {"lan_trusted": True}
+        assert not cfg.chatgpt_http_origin
+        cfg.default_user_email = other.email
+        assert (await client.get(PATH, headers=headers)).json()["lan_trusted"] is False
+        cfg.default_user_email = user.email
+
+    async with new() as client:
+        assert (await client.get(fast, headers=headers)).json()["lan_trusted"] is True
+        assert (await client.get(fast, headers={"Host": "192.168.1.50:8081"})).json()[
+            "lan_trusted"
+        ] is False
+        try:
+            start = await client.post(fast + "/start", headers=headers, json={})
+            assert "manual_proof" in start.json()
+            revoked = await client.post(
+                PATH + "/lan", headers=headers, json=body | {"trust": False}
+            )
+            assert revoked.json() == {"lan_trusted": False}
+            assert not (await client.get(fast, headers=headers)).json().get("pending")
+            assert (
+                await client.post(fast + "/callback", headers=headers, json={})
+            ).status_code == 403
+            start = await client.post(fast + "/start", headers=headers, json={})
+            assert "manual_proof" not in start.json()
+        finally:
+            client._transport.app.state.signin.close()
+
+
+async def test_lan_approval_checks_browser_and_deployment_policy(workspace):
+    new, cfg = workspace
+    headers = {"Host": "home.home.arpa", "Origin": "http://home.home.arpa"}
+    body = {"origin": headers["Origin"], "trust": True}
+    async with new() as client:
+
+        async def save(h, b):
+            return (await client.post(PATH + "/lan", headers=h, json=b)).status_code
+
+        for h in [
+            {"Host": "home.home.arpa"},
+            headers | {"Host": "other.home.arpa"},
+            headers | {"Sec-Fetch-Site": "cross-site"},
+            {"Host": "example.com", "Origin": "http://example.com"},
+            {"Host": "8.8.8.8", "Origin": "http://8.8.8.8"},
+        ]:
+            assert await save(h, body | {"origin": h.get("Origin")}) == 403
+        assert await save(headers, body | {"origin": "http://other.local"}) == 400
+        assert await save(headers, body | {"trust": "yes"}) == 400
+        cfg.chatgpt_http_origin = "http://pinned.internal"
+        assert await save(headers, body) == 403
+        assert "lan_trusted" not in (await client.get(PATH, headers=headers)).json()
+        cfg.chatgpt_http_origin = ""
+        cfg.auth_mode = "passcode"
+        cfg.app_passcode = "synthetic"
+        assert await save(headers, body) == 401
+        assert await save(headers | {"X-Shortlist-Passcode": "synthetic"}, body) == 200

@@ -11,10 +11,12 @@ from urllib.parse import parse_qsl, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.routing import APIRoute
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
+from app.db.session import get_db
 from app.llm.siwc import DYNAMIC, ISSUER, REDIRECT, Grant, authorization
 from app.llm.vault import cipher
 
@@ -63,7 +65,42 @@ def private_http_address(origin: str) -> bool:
     return name in ("127.0.0.1", "::1") or address in TAILNET_V4 or address in TAILNET_V6
 
 
-def private_origin(request, cfg: Settings):
+LAN_NETWORKS = tuple(
+    ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def lan_origin(host: str) -> str | None:
+    # Never accept a supplied target URL or resolve arbitrary hostnames here.
+    origin = "http://" + host
+    if len(host) > 260 or private_http_address(origin):
+        return None
+    try:
+        parsed = urlsplit(origin)
+        name = parsed.hostname
+        if not name or parsed.port == 0:
+            return None
+        authority = f"[{name}]" if ":" in name else name
+        if parsed.port is not None:
+            authority += f":{parsed.port}"
+        if authority != host:
+            return None
+    except ValueError:
+        return None
+    try:
+        address = ip_address(name)
+    except ValueError:
+        if (
+            all(re.fullmatch(DNS_LABEL, label) for label in name.split("."))
+            and not name.isnumeric()
+            and ("." not in name or name.endswith((".lan", ".local", ".internal", ".home.arpa")))
+        ):
+            return origin
+        return None
+    return origin if any(address in network for network in LAN_NETWORKS) else None
+
+
+def same_origin(request):
     # TLS can terminate at the private reverse proxy. Require the original Host.
     headers = request.headers
     if (
@@ -76,12 +113,15 @@ def private_origin(request, cfg: Settings):
     host = headers["host"]
     if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", host):
         return None
-    if origin == "https://" + host:
-        return origin
-    # The operator may trust a single private HTTP origin reached via a subnet router.
-    # Keep the browser Origin and Host checks even for this explicit opt-in.
-    if origin == "http://" + host and (
-        private_http_address(origin) or origin == cfg.chatgpt_http_origin.strip().removesuffix("/")
+    return origin if origin in ("https://" + host, "http://" + host) else None
+
+
+def private_origin(request, grant):
+    origin = same_origin(request)
+    if origin and (
+        origin.startswith("https://")
+        or private_http_address(origin)
+        or origin == grant.cfg.chatgpt_http_origin.strip().removesuffix("/")
     ):
         return origin
     return None
@@ -285,12 +325,54 @@ def registration(
     ):
         raise HTTPException(415, "Use JSON.")
     response.headers["Cache-Control"] = "no-store"
+    # An explicit deployment setting takes precedence. Never mutate cached settings.
+    if not cfg.chatgpt_http_origin and user.chatgpt_http_origin:
+        cfg = cfg.model_copy(update={"chatgpt_http_origin": user.chatgpt_http_origin})
     return Grant(cfg, user.id, slot)
+
+
+@router.post("/{slot}/lan")
+async def set_lan(
+    request: Request,
+    grant: Grant = Depends(registration),
+    user: User = Depends(get_current_user),
+    cfg: Settings = Depends(get_settings),
+    db: AsyncSession = Depends(get_db),
+):
+    origin = same_origin(request)
+    if cfg.chatgpt_http_origin or not origin or origin != lan_origin(request.headers["host"]):
+        raise HTTPException(403, "Use this setting only from your private LAN address.")
+    try:
+        body = json.loads(await request.body(), object_pairs_hook=unique)
+    except (ValueError, RecursionError):
+        raise HTTPException(400, "Invalid LAN setting.") from None
+    if (
+        not isinstance(body, dict)
+        or body.keys() != {"origin", "trust"}
+        or body["origin"] != origin
+        or type(body["trust"]) is not bool
+    ):
+        raise HTTPException(400, "Confirm this exact Shortlist address and port.")
+    if not body["trust"] and user.chatgpt_http_origin != origin:
+        raise HTTPException(409, "This address is no longer trusted. Reload setup.")
+    listener = request.app.state.signin
+    async with listener.lock:
+        previous = user.chatgpt_http_origin
+        user.chatgpt_http_origin = origin if body["trust"] else None
+        await db.commit()
+        # Re-approving an address must not revive an earlier paste attempt.
+        if previous and previous != user.chatgpt_http_origin and listener.pending:
+            pending, attempt = listener.pending
+            if attempt["origin"] == previous and pending.name in {
+                Grant(cfg, user.id, slot).name for slot in ("fast", "deep")
+            }:
+                listener.cancel(pending.name)
+    return {"lan_trusted": body["trust"]}
 
 
 @router.post("/{slot}/start")
 async def start(request: Request, grant: Grant = Depends(registration)):
-    origin = private_origin(request, grant.cfg)
+    origin = private_origin(request, grant)
     result = await request.app.state.signin.start(grant, origin)
     if not origin:
         browser = request.headers.get("origin")
@@ -313,7 +395,7 @@ async def start(request: Request, grant: Grant = Depends(registration)):
 
 @router.post("/{slot}/callback")
 async def deliver(request: Request, grant: Grant = Depends(registration)):
-    origin = private_origin(request, grant.cfg)
+    origin = private_origin(request, grant)
     if not origin or request.scope["query_string"]:
         raise HTTPException(
             403, "Use the same trusted Shortlist address and port where you started sign-in."
@@ -342,11 +424,18 @@ async def deliver(request: Request, grant: Grant = Depends(registration)):
 
 
 @router.get("/{slot}")
-async def status(request: Request, grant: Grant = Depends(registration)):
+async def status(
+    request: Request,
+    grant: Grant = Depends(registration),
+    cfg: Settings = Depends(get_settings),
+):
     result = request.app.state.signin.results.get(grant.name, {})
     if not result.get("pending"):
         request.app.state.signin.results.pop(grant.name, None)
-    return {**grant.status(), **result}
+    response = {**grant.status(), **result}
+    if not cfg.chatgpt_http_origin and (origin := lan_origin(request.headers.get("host", ""))):
+        response["lan_trusted"] = origin == grant.cfg.chatgpt_http_origin
+    return response
 
 
 @router.post("/{slot}/disconnect")
