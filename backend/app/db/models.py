@@ -57,6 +57,9 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     discovery_preferences: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)
+    digest_preferences: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    smtp_secret: Mapped[str | None] = mapped_column(Text)
+    next_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     matching: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     embedding_secret: Mapped[str | None] = mapped_column(Text)
     next_discovery_at: Mapped[datetime | None] = mapped_column(
@@ -408,3 +411,23 @@ class ListingReview(Base):
     )
     group_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     state: Mapped[str] = mapped_column(String(16))
+
+
+class DailyDigest(Base):
+    """One daily snapshot per local calendar date. Test messages have no date."""
+
+    __tablename__ = "daily_digests"
+    __table_args__ = (
+        UniqueConstraint("user_id", "digest_date"),
+        Index("ix_digest_history", "user_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    digest_date: Mapped[str | None] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    report: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    status: Mapped[str] = mapped_column(String(24))
+    error: Mapped[str | None] = mapped_column(String(64))
+    version: Mapped[int] = mapped_column(Integer)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

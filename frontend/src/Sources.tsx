@@ -1,3 +1,4 @@
+import { DigestSettings } from "./Digest";
 import { Discovery, Schedule } from "./Discovery";
 import { useEffect, useState } from "react";
 import { Building2, Rss, Plus } from "lucide-react";
@@ -95,6 +96,7 @@ export function Sources({ run }: { run: Run }) {
         save={(schedule) => save({ schedule })}
         run={run}
       />
+      <DigestSettings run={run} />
       <section className="card stack">
         <div className="title">
           <Rss size={20} />

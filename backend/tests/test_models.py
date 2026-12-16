@@ -15,6 +15,7 @@ EXPECTED_PHASE1_TABLES = {
     "discovery_runs",
     "listings",
     "listing_reviews",
+    "daily_digests",
     "embeddings",
     "source_documents",
     "candidate_profiles",
@@ -79,8 +80,9 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0011_reviews"]
-    assert script.get_revision(heads[0]).down_revision == "0010_ranking"
+    assert heads == ["0012_digests"]
+    assert script.get_revision(heads[0]).down_revision == "0011_reviews"
+    assert script.get_revision("0011_reviews").down_revision == "0010_ranking"
     assert script.get_revision("0010_ranking").down_revision == "0009_coverage"
     assert script.get_revision("0009_coverage").down_revision == "0008_listings"
     assert script.get_revision("0008_listings").down_revision == "0007_discovery_runs"

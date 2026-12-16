@@ -1,3 +1,4 @@
+import { DeliveryHistory } from "./Digest";
 import { Sources } from "./Sources";
 import { ManageUsage } from "./ChatGPT";
 import { useEffect, useState, useRef } from "react";
@@ -295,6 +296,7 @@ export function App() {
           </div>
           <div hidden={view !== 1}>
             <Jobs
+              active={view === 1}
               data={data}
               patch={patch}
               run={run}
@@ -317,6 +319,7 @@ export function App() {
           {view === 3 && <Sources run={run} />}
           {view === 4 && (
             <section className="stack">
+              <DeliveryHistory />
               <div className="spread">
                 <h2>Model usage</h2>
                 <button

@@ -18,6 +18,7 @@ from app.api.claims import router as claims_router
 from app.api.connection import router as connection_router
 from app.api.device import Logins
 from app.api.device import router as device_router
+from app.api.digests import router as digests_router
 from app.api.intake import Extractions
 from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
@@ -149,6 +150,7 @@ def create_app() -> FastAPI:
         jobs_router,
         profile_router,
         sources_router,
+        digests_router,
         claims_router,
         ops_router,
         variants_router,

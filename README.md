@@ -24,7 +24,7 @@ Browser (Tailscale / LAN)
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** PDF/DOCX parsing and in-app digests and optional email via existing SMTP or Resend.
+- **Coming in Phase 2:** PDF/DOCX parsing, guided onboarding and stronger login.
 
 ## Start Shortlist
 
@@ -387,6 +387,40 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
 6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
+
+### Morning digest
+
+Open **Jobs → Morning digest** for a rolling 24-hour preview and the latest
+scheduled report. The worker creates a daily snapshot at **07:00 America/Toronto**
+by default. Under **Sources → Morning digest & email**, choose the local time,
+time zone, minimum fit (default 50) and number of top links (default 5, maximum 10).
+Schedule discovery before the report. Reports wait for a pending discovery run
+and use stored scores without calling a model. The first report covers 24 hours.
+Later reports cover the period since the previous snapshot, combining missed days.
+
+The match count covers newly discovered, active, scored listings in the inbox,
+once per duplicate group. Saved, dismissed and already scored manual jobs are
+excluded. The snapshot stays fixed as you review jobs. The preview reflects
+current decisions. Usage covers all workspace model calls in the report window.
+Source failures and ranking fallbacks appear alongside the results.
+
+Email is off by default. To try it without enabling recurring delivery, choose
+**Existing or custom SMTP** (app password, STARTTLS on 587 or 2525, implicit TLS
+on 465) or [Resend SMTP](https://resend.com/docs/send-with-smtp) (sending API key,
+verified sender domain, smtp.resend.com on 587 with STARTTLS and username
+`resend`). Enter sender and recipient, select **Save digest**, then **Send test
+email**. The test contains no job data. Enable **Email the daily digest** and save
+again for daily delivery. Empty reports and matched profile terms are separate
+opt-ins. The default email includes job titles, companies, fit scores and source
+links. The SMTP service and recipient will see these details.
+
+The account is encrypted with the existing provider key. Keep that key with
+your backups. Select **No account** and save to remove the stored credentials.
+**Ops → Digest delivery** shows recent attempts, including tests. A sent status
+means the mail server accepted the message. Transient connection failures retry
+after one and five minutes. If submission may already have succeeded, check the
+inbox manually. Changing settings cancels pending deliveries. Reports remain
+available in Jobs if mail fails.
 
 ### Running discovery
 

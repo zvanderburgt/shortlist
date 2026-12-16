@@ -1,0 +1,108 @@
+import { afterEach, it, expect, vi } from "vitest";
+import { render, screen, cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { DigestSettings, MorningDigest } from "./Digest";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("saves Resend with daily delivery off and only tests on request", async () => {
+  const user = userEvent.setup();
+  const post = vi.fn();
+  const initial = {
+    version: 0,
+    enabled: false,
+    empty: false,
+    personalized: false,
+    at: "07:00",
+    timezone: "UTC",
+    min_fit: 50,
+    limit: 5,
+    mail: null,
+  };
+  const save = vi.fn();
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "GET") return Response.json(initial);
+    if (init.method === "PUT") {
+      const { password, ...body } = JSON.parse(String(init.body));
+      save(body, password);
+      return Response.json({ ...body, version: 1 });
+    }
+    post(url);
+    return Response.json({ status: "sent" });
+  });
+  render(<DigestSettings run={(_, fn) => void fn()} />);
+  await user.click(screen.getByText("Morning digest & email"));
+  await user.selectOptions(
+    await screen.findByLabelText("Email account"),
+    "resend",
+  );
+  await user.type(screen.getByLabelText("Resend API key"), "demo");
+  await user.type(screen.getByLabelText("Sender email"), "a@example.com");
+  await user.type(screen.getByLabelText("Recipient email"), "b@example.com");
+  await user.click(screen.getByText("Save digest"));
+  await screen.findByText("Digest settings saved.");
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      enabled: false,
+      personalized: false,
+      mail: expect.objectContaining({
+        host: "smtp.resend.com",
+        port: 587,
+        username: "resend",
+      }),
+    }),
+    "demo",
+  );
+  expect(screen.queryByDisplayValue("demo")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+  await user.click(screen.getByText("Send test email"));
+  await screen.findByText("Accepted by mail server");
+  expect(post).toHaveBeenCalledWith("/api/digests/test");
+});
+
+it("keeps the scheduled report separate from current inbox results", async () => {
+  const user = userEvent.setup();
+  const date = new Date().toISOString();
+  const report = {
+    start: date,
+    end: date,
+    matches: 0,
+    new: 2,
+    fetched: 3,
+    tokens: 20,
+    usd: 0,
+    min_fit: 50,
+    top: [],
+    warnings: ["budget_cap_reached"],
+  };
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      next_at: date,
+      preview: report,
+      latest: {
+        ...report,
+        matches: 1,
+        top: [
+          {
+            title: "Nurse",
+            company: "Pine",
+            source: "Lever",
+            fit: 70,
+            url: "https://jobs.lever.co/pine",
+          },
+        ],
+      },
+    }),
+  );
+  const browse = vi.fn();
+  render(<MorningDigest browse={browse} />);
+  await user.click(await screen.findByText(/Top matches/));
+  expect(screen.getByText(/budget cap reached/)).toBeTruthy();
+  await user.click(screen.getByText("Review discovered jobs"));
+  expect(browse).toHaveBeenCalledOnce();
+  await user.click(screen.getByText("Preview last 24 hours"));
+  expect(screen.getByText(/0 new matches/)).toBeTruthy();
+});

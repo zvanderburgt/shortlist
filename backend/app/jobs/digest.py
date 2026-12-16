@@ -1,0 +1,242 @@
+"""Daily, user-scoped snapshots. PostgreSQL owns the delivery state."""
+
+import asyncio
+import uuid
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select, update
+
+from app.config import get_settings
+from app.db.models import DailyDigest, DiscoveryRun, Job, Listing, ListingReview, LlmRun, User
+from app.jobs import mail
+from app.jobs.workspace import PROVIDERS, current_evidence
+
+
+def utc(value):
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+async def summary(db, owner, prefs, start, end):
+    # A new duplicate must not cause an old group to appear in a second digest.
+    fresh = (
+        select(Listing.group_id)
+        .where(Listing.user_id == owner)
+        .group_by(Listing.group_id)
+        .having(func.min(Listing.first_seen_at) >= start, func.min(Listing.first_seen_at) < end)
+    )
+    reviewed = select(ListingReview.group_id).where(ListingReview.user_id == owner)
+    scored = (
+        select(Listing.group_id)
+        .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
+        .where(Job.user_id == owner, Listing.user_id == owner)
+    )
+    groups = (
+        select(
+            Listing.id,
+            func.row_number()
+            .over(
+                partition_by=Listing.group_id,
+                order_by=(Listing.misses, Listing.first_seen_at, Listing.id),
+            )
+            .label("pos"),
+        )
+        .where(
+            Listing.user_id == owner,
+            Listing.misses < 3,
+            Listing.fit >= prefs.min_fit,
+            Listing.group_id.in_(fresh),
+            Listing.group_id.not_in(reviewed),
+            Listing.group_id.not_in(scored),
+        )
+        .subquery()
+    )
+    matches = await db.scalar(select(func.count()).select_from(groups).where(groups.c.pos == 1))
+    rows = await db.scalars(
+        select(Listing)
+        .join(groups, Listing.id == groups.c.id)
+        .where(groups.c.pos == 1)
+        .order_by(Listing.fit.desc(), Listing.id)
+        .limit(prefs.limit)
+    )
+    rows = rows.all()
+    evidence = await current_evidence(db, owner, rows) if prefs.personalized else {}
+    top = []
+    for row in rows:
+        item = {k: row.posting[k] for k in ("title", "company", "url")}
+        item.update(source=PROVIDERS[urlsplit(row.board_url).hostname], fit=row.fit)
+        if prefs.personalized:
+            item["terms"] = [
+                term for term in (row.fit_detail or {}).get("matched", []) if term in evidence
+            ][:5]
+        top.append(item)
+    usage = (
+        await db.execute(
+            select(
+                func.sum(LlmRun.input_tokens + LlmRun.output_tokens), func.sum(LlmRun.cost_usd)
+            ).where(LlmRun.user_id == owner, LlmRun.created_at >= start, LlmRun.created_at < end)
+        )
+    ).one()
+    runs = await db.scalars(
+        select(DiscoveryRun).where(
+            DiscoveryRun.user_id == owner,
+            DiscoveryRun.finished_at >= start,
+            DiscoveryRun.finished_at < end,
+        )
+    )
+    fetched = 0
+    warnings = set()
+    for run in runs:
+        report = run.report or {}
+        fetched += report.get("seen", 0)
+        if run.error_code:
+            warnings.add(run.error_code)
+        for source in report.get("results", []):
+            reason = source.get("error") or ("skipped records" if source.get("skipped") else None)
+            if reason:
+                warnings.add(f"{source['company']} · {reason}")
+        fallback = report.get("ranking", {}).get("fallback")
+        if fallback:
+            warnings.add("budget_cap_reached" if fallback == "budget" else fallback)
+    return dict(
+        start=start.isoformat(),
+        end=end.isoformat(),
+        min_fit=prefs.min_fit,
+        matches=matches,
+        new=await db.scalar(select(func.count()).select_from(fresh.subquery())),
+        fetched=fetched,
+        top=top,
+        warnings=sorted(warnings),
+        tokens=int(usage[0] or 0),
+        usd=float(usage[1] or 0),
+    )
+
+
+async def prepare(db, user, now):
+    prefs = mail.Preferences.model_validate(user.digest_preferences or {})
+    schedule = prefs.schedule()
+    if user.next_digest_at is None:
+        user.next_digest_at = schedule.next_after(now)
+        return
+    if utc(user.next_digest_at) > now:
+        return
+    # Wait for an overlapping discovery/ranking run before closing this window.
+    if await db.scalar(
+        select(DiscoveryRun.id).where(
+            DiscoveryRun.user_id == user.id, DiscoveryRun.status.in_(["queued", "running"])
+        )
+    ):
+        return
+    due = utc(user.next_digest_at)
+    if due < now - timedelta(days=1):
+        due = schedule.next_after(now - timedelta(days=2))
+    while schedule.next_after(due) <= now:
+        due = schedule.next_after(due)
+    day = due.astimezone(ZoneInfo(prefs.timezone)).date().isoformat()
+    user.next_digest_at = schedule.next_after(now)
+    previous = await db.scalar(
+        select(DailyDigest)
+        .where(DailyDigest.user_id == user.id, DailyDigest.digest_date.is_not(None))
+        .order_by(DailyDigest.created_at.desc())
+        .limit(1)
+    )
+    if previous and previous.digest_date >= day:
+        return
+    start = utc(previous.created_at) if previous else now - timedelta(days=1)
+    report = await summary(db, user.id, prefs, start, now)
+    status = "in_app"
+    if prefs.enabled:
+        status = "queued" if report["matches"] or prefs.empty else "empty"
+    db.add(
+        DailyDigest(
+            user_id=user.id,
+            digest_date=day,
+            created_at=now,
+            report=report,
+            status=status,
+            version=prefs.version,
+            next_attempt_at=now if status == "queued" else None,
+        )
+    )
+
+
+async def dispatch_digests(ctx):
+    now = datetime.now(UTC)
+    async with ctx["factory"].begin() as db:
+        owners = await db.scalars(
+            select(User)
+            .where(User.next_digest_at.is_(None) | (User.next_digest_at <= now))
+            .with_for_update(skip_locked=True)
+        )
+        for user in owners:
+            await prepare(db, user, now)
+        # A process crash after SMTP submission has an ambiguous outcome. Do not resend.
+        await db.execute(
+            update(DailyDigest)
+            .where(DailyDigest.status == "sending", DailyDigest.next_attempt_at <= now)
+            .values(status="unknown", error="interrupted", next_attempt_at=None)
+        )
+        # Tests run inline in the API. Never send a stale test from the scheduler.
+        await db.execute(
+            update(DailyDigest)
+            .where(
+                DailyDigest.digest_date.is_(None),
+                DailyDigest.status == "queued",
+                DailyDigest.created_at < now - timedelta(minutes=2),
+            )
+            .values(status="failed", error="interrupted", next_attempt_at=None)
+        )
+        await db.flush()
+        ready = (
+            await db.execute(
+                select(DailyDigest.id, DailyDigest.attempts).where(
+                    DailyDigest.digest_date.is_not(None),
+                    DailyDigest.status.in_(["queued", "retry"]),
+                    DailyDigest.next_attempt_at <= now,
+                )
+            )
+        ).all()
+    for uid, attempt in ready:
+        await ctx["redis"].enqueue_job(
+            "deliver_digest", str(uid), _job_id=f"digest:{uid}:{attempt}"
+        )
+
+
+async def deliver_digest(ctx, uid):
+    factory = ctx["factory"]
+    now = datetime.now(UTC)
+    key = uuid.UUID(uid)
+    async with factory.begin() as db:
+        row = await db.get(DailyDigest, key, with_for_update=True)
+        if not row or row.status not in {"queued", "retry"} or utc(row.next_attempt_at) > now:
+            return
+        user = await db.get(User, row.user_id)
+        prefs = mail.Preferences.model_validate(user.digest_preferences or {})
+        if prefs.version != row.version or (row.digest_date and not prefs.enabled):
+            row.status = "cancelled"
+            row.next_attempt_at = None
+            return
+        try:
+            server, password = mail.unseal(ctx.get("settings") or get_settings(), user)
+            msg = mail.message(server, row)
+        except Exception:
+            row.status, row.error, row.next_attempt_at = "failed", "settings", None
+            return
+        row.status = "sending"
+        row.attempts += 1
+        row.next_attempt_at = now + timedelta(minutes=2)
+    try:
+        async with asyncio.timeout(60):
+            status, error = await asyncio.to_thread(mail.send, server, password, msg)
+    except Exception:
+        status, error = "unknown", "interrupted"
+    async with factory.begin() as db:
+        row = await db.get(DailyDigest, key, with_for_update=True)
+        row.next_attempt_at = None
+        if status == "retry":
+            if row.attempts >= 3 or not row.digest_date:
+                status = "failed"
+            else:
+                row.next_attempt_at = datetime.now(UTC) + timedelta(minutes=5 ** (row.attempts - 1))
+        row.status, row.error = status, error

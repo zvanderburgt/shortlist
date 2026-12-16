@@ -1,0 +1,476 @@
+import { useEffect, useState } from "react";
+import { ChevronDown } from "lucide-react";
+import { api, cost, date, readable, Run } from "./api";
+
+type Report = {
+  start: string;
+  end: string;
+  matches: number;
+  new: number;
+  fetched: number;
+  min_fit: number;
+  top: {
+    title: string;
+    company: string;
+    url: string;
+    fit: number;
+    source: string;
+    terms?: string[];
+  }[];
+  warnings: string[];
+  tokens: number;
+  usd: number;
+};
+type Delivery = {
+  date: string | null;
+  created_at: string;
+  status: string;
+  error: string | null;
+  retry_at: string | null;
+  attempts: number;
+};
+const outcomes: Record<string, string> = {
+  in_app: "In app only",
+  empty: "Skipped empty email",
+  sent: "Accepted by mail server",
+  unknown: "Delivery uncertain · check your inbox",
+  cancelled: "Cancelled after settings changed",
+  authentication: "Check your SMTP login and app password",
+  tls: "Secure connection failed",
+  connection: "Unable to connect to SMTP",
+  sender: "Sender refused",
+  recipient: "Recipient refused",
+  settings: "Check your saved email account",
+  rejected: "Message rejected",
+  interrupted: "Delivery interrupted",
+};
+function outcome(d: Delivery) {
+  return [
+    outcomes[d.status] ?? readable(d.status),
+    d.error && outcomes[d.error],
+    d.retry_at && "Retry " + date(d.retry_at),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function useDigest<T>(path: string) {
+  const [data, set] = useState<T>(),
+    [failed, fail] = useState(false),
+    [revision, refresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    fail(false);
+    api<T>("/digests" + path, undefined, "GET", controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) set(value);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) fail(true);
+      });
+    return () => controller.abort();
+  }, [path, revision]);
+  const reload = (
+    <button
+      type="button"
+      className="ghost"
+      onClick={() => refresh((x) => x + 1)}
+    >
+      {failed ? "Unavailable · Retry" : "Refresh digest"}
+    </button>
+  );
+  return { data, reload, failed };
+}
+
+export function MorningDigest({ browse }: { browse: () => void }) {
+  const { data, reload, failed } = useDigest<{
+    latest: Report | null;
+    preview: Report;
+    next_at: string;
+  }>("");
+  const [live, preview] = useState(false);
+  if (!data) return failed ? <div>Morning digest {reload}</div> : null;
+  const report = live || !data.latest ? data.preview : data.latest;
+  return (
+    <section className="card stack">
+      <div className="spread">
+        <h2>Morning digest</h2>
+        {reload}
+      </div>
+      <div className="row">
+        {data.latest && (
+          <button className="secondary" onClick={() => preview(!live)}>
+            {live ? "Show morning report" : "Preview last 24 hours"}
+          </button>
+        )}
+        <small>
+          {report === data.preview ? "Last 24 hours" : "Daily report"} ·{" "}
+          {date(report.start)} – {date(report.end)}
+        </small>
+      </div>
+      <strong>
+        {report.matches} new {report.matches === 1 ? "match" : "matches"}{" "}
+        scoring {report.min_fit}+ · {report.new} new jobs
+      </strong>
+      <small>
+        {report.fetched} listings checked · Workspace usage{" "}
+        {report.tokens.toLocaleString()} tokens · {cost(String(report.usd))} USD
+      </small>
+      {report.warnings.length > 0 && (
+        <div className="warning">
+          Check Sources and Ops · {report.warnings.map(readable).join(" · ")}
+        </div>
+      )}
+      {!!report.top.length && (
+        <details>
+          <summary>
+            Top matches ({report.top.length})<ChevronDown size={16} />
+          </summary>
+          {report.top.map((item) => (
+            <div className="inset" key={item.url}>
+              <strong>
+                {item.fit}/100 · {item.title}
+              </strong>
+              <p>
+                {item.company} ·{" "}
+                <a href={item.url} target="_blank" rel="noopener noreferrer">
+                  {item.source} ↗
+                </a>
+              </p>
+              {!!item.terms?.length && (
+                <small>Shared terms · {item.terms.join(", ")}</small>
+              )}
+            </div>
+          ))}
+          <button onClick={browse}>Review discovered jobs</button>
+        </details>
+      )}
+      <small>Next report {date(data.next_at)} · Configure in Sources</small>
+    </section>
+  );
+}
+
+export function DeliveryHistory() {
+  const { data, reload } = useDigest<Delivery[]>("/history");
+  return (
+    <section className="card stack">
+      <div className="spread">
+        <h2>Digest delivery</h2>
+        {reload}
+      </div>
+      {data?.length === 0 && <p>No reports or tests yet.</p>}
+      {data && data.length > 0 && (
+        <details open={Boolean(data[0].error)}>
+          <summary>
+            {data[0].date ?? "Test email"} · {outcome(data[0])}
+            <ChevronDown size={16} />
+          </summary>
+          {data.map((row) => (
+            <p key={row.created_at}>
+              {date(row.created_at)} · {row.date ?? "Test email"} ·{" "}
+              {outcome(row)} · {row.attempts} attempts
+            </p>
+          ))}
+        </details>
+      )}
+    </section>
+  );
+}
+
+type Mail = {
+  provider: "smtp" | "resend";
+  host: string;
+  port: number;
+  username: string;
+  sender: string;
+  recipient: string;
+};
+type Config = {
+  at: string;
+  timezone: string;
+  min_fit: number;
+  limit: number;
+  enabled: boolean;
+  empty: boolean;
+  personalized: boolean;
+  mail: Mail | null;
+  version: number;
+  unreadable: boolean;
+};
+const zones = Intl.supportedValuesOf?.("timeZone") ?? [
+  Intl.DateTimeFormat().resolvedOptions().timeZone,
+];
+const path = "/digests/settings";
+export function DigestSettings({ run }: { run: Run }) {
+  const [loaded, load] = useState(false);
+  return (
+    <details
+      className="card"
+      onToggle={(e) => {
+        if (e.currentTarget.open) load(true);
+      }}
+    >
+      <summary>
+        Morning digest &amp; email
+        <ChevronDown size={16} />
+      </summary>
+      {loaded && <Settings run={run} />}
+    </details>
+  );
+}
+function Settings({ run }: { run: Run }) {
+  const { data, reload, failed } = useDigest<Config>("/settings");
+  return data ? (
+    <Form initial={data} run={run} />
+  ) : failed ? (
+    reload
+  ) : (
+    <p>Loading digest settings…</p>
+  );
+}
+function Form({ initial, run }: { initial: Config; run: Run }) {
+  const [saved, save] = useState(initial),
+    [p, set] = useState(initial),
+    [password, secret] = useState(""),
+    [notice, show] = useState("");
+  const m = p.mail;
+  const dirty = p !== saved || !!password;
+  function edit(change: Partial<Config>) {
+    set({ ...p, ...change });
+    show("");
+  }
+  function account(change: Partial<Mail>) {
+    if (m) edit({ mail: { ...m, ...change } });
+  }
+  function choose(provider: string) {
+    secret("");
+    const preset = provider === "resend";
+    edit({
+      mail: provider
+        ? {
+            provider: preset ? "resend" : "smtp",
+            host: preset ? "smtp.resend.com" : "",
+            port: 587,
+            username: preset ? "resend" : "",
+            sender: m?.sender ?? "",
+            recipient: m?.recipient ?? "",
+          }
+        : null,
+      enabled: false,
+      unreadable: false,
+    });
+  }
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        run("Saving digest", async () => {
+          const { unreadable, ...body } = p;
+          const value = await api<Config>(path, { ...body, password }, "PUT");
+          secret("");
+          save(value);
+          set(value);
+          show("Digest settings saved.");
+        });
+      }}
+    >
+      <p>Find the daily report in Jobs. Set a time after discovery finishes.</p>
+      <div className="columns">
+        <label>
+          Report time
+          <input
+            type="time"
+            required
+            value={p.at}
+            onChange={(e) => edit({ at: e.target.value })}
+          />
+        </label>
+        <label>
+          Report time zone
+          <select
+            value={p.timezone}
+            onChange={(e) => edit({ timezone: e.target.value })}
+          >
+            {[...new Set(["UTC", p.timezone, ...zones])].map((z) => (
+              <option key={z}>{z}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Minimum fit
+          <input
+            type="number"
+            required
+            min={0}
+            max={100}
+            value={p.min_fit}
+            onChange={(e) => edit({ min_fit: Number(e.target.value) })}
+          />
+        </label>
+        <label>
+          Top jobs shown
+          <input
+            type="number"
+            required
+            min={1}
+            max={10}
+            value={p.limit || ""}
+            onChange={(e) => edit({ limit: Number(e.target.value) })}
+          />
+        </label>
+      </div>
+      {p.unreadable && (
+        <p className="warning">
+          Cannot decrypt this account. Restore the server key or replace the
+          account below.
+        </p>
+      )}
+      <label>
+        Email account
+        <select
+          value={p.unreadable ? "locked" : (m?.provider ?? "")}
+          onChange={(e) => choose(e.target.value)}
+        >
+          {p.unreadable && (
+            <option value="locked" disabled>
+              Unavailable
+            </option>
+          )}
+          <option value="">No account · in app only</option>
+          <option value="smtp">Existing or custom SMTP</option>
+          <option value="resend">Resend SMTP</option>
+        </select>
+      </label>
+      {saved.mail && !m && (
+        <p className="warning">
+          Saving removes the stored email account and stops daily emails.
+        </p>
+      )}
+      {m && (
+        <>
+          {m.provider === "resend" ? (
+            <p>
+              Use a sending API key and a sender on your verified domain.
+              Shortlist uses smtp.resend.com with STARTTLS on port 587.
+            </p>
+          ) : (
+            <div className="columns">
+              <label>
+                SMTP host
+                <input
+                  required
+                  value={m.host}
+                  onChange={(e) => account({ host: e.target.value })}
+                />
+              </label>
+              <label>
+                Port
+                <select
+                  value={m.port}
+                  onChange={(e) => account({ port: Number(e.target.value) })}
+                >
+                  {[587, 465, 2525].map((port) => (
+                    <option key={port} value={port}>
+                      {port} · {port === 465 ? "TLS" : "STARTTLS"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                SMTP username
+                <input
+                  required
+                  value={m.username}
+                  onChange={(e) => account({ username: e.target.value })}
+                />
+              </label>
+            </div>
+          )}
+          <div className="columns">
+            <label>
+              {m.provider === "resend" ? "Resend API key" : "SMTP app password"}
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                placeholder={
+                  saved.mail ? "Blank keeps same account password" : ""
+                }
+                onChange={(e) => {
+                  secret(e.target.value);
+                  show("");
+                }}
+              />
+            </label>
+            <label>
+              Sender email
+              <input
+                required
+                type="email"
+                value={m.sender}
+                onChange={(e) => account({ sender: e.target.value })}
+              />
+            </label>
+            <label>
+              Recipient email
+              <input
+                required
+                type="email"
+                value={m.recipient}
+                onChange={(e) => account({ recipient: e.target.value })}
+              />
+            </label>
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={p.enabled}
+              onChange={(e) => edit({ enabled: e.target.checked })}
+            />
+            Email the daily digest
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={p.empty}
+              onChange={(e) => edit({ empty: e.target.checked })}
+            />
+            Email even when there are no matches
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={p.personalized}
+              onChange={(e) => edit({ personalized: e.target.checked })}
+            />
+            Include terms matched to my profile in the report and email
+          </label>
+          <small>
+            Save first to test delivery. The test contains no job or profile
+            details.
+          </small>
+        </>
+      )}
+      <div className="row">
+        <button disabled={!dirty || p.unreadable}>Save digest</button>
+        {m && (
+          <button
+            type="button"
+            className="secondary"
+            disabled={dirty}
+            onClick={() =>
+              run("Sending test email", async () => {
+                show("");
+                show(outcome(await api<Delivery>("/digests/test", {})));
+              })
+            }
+          >
+            Send test email
+          </button>
+        )}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+    </form>
+  );
+}

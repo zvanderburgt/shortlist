@@ -1,3 +1,4 @@
+import { MorningDigest } from "./Digest";
 import { Inbox } from "./Inbox";
 import { useState } from "react";
 import {
@@ -10,12 +11,14 @@ import {
 import { api, Data, Job, JobDetail, readable, Run } from "./api";
 
 export function Jobs({
+  active,
   data,
   patch,
   run,
   tailor,
 }: {
   data: Data;
+  active?: boolean;
   patch: (p: Partial<Data>) => void;
   run: Run;
   tailor: (id: string) => void;
@@ -180,6 +183,7 @@ export function Jobs({
           {inbox ? "Back to my jobs" : "Discovered jobs"}
         </button>
       </div>
+      {active && !inbox && <MorningDigest browse={() => toggleInbox(true)} />}
       {inbox && (
         <Inbox
           openRanked={(id) =>
