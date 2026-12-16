@@ -835,3 +835,14 @@ dialog.card p {
 .setup code {
   overflow-wrap: anywhere;
 }
+
+.run-details {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.run-details pre {
+  white-space: pre-wrap;
+  font-size: 0.85rem;
+  line-height: 1.55;
+}

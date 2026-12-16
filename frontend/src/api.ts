@@ -125,6 +125,18 @@ export interface Usage {
     codex_device: boolean;
     chatgpt: boolean;
     cost_usd: string;
+    prompt_version?: string | null;
+    prompt_template?: string | null;
+    diagnostics?: {
+      thinking: string;
+      output_limit: number;
+      reservation_only: boolean;
+      reasoning_tokens: number | null;
+      visible_tokens: number | null;
+      finish_reason: string | null;
+      first_text_ms: number | null;
+      claims_extracted: number | null;
+    } | null;
     latency_ms: number | null;
     model_id: string;
     input_tokens: number;

@@ -10,6 +10,7 @@ from app.config import Settings
 from app.db.models import User
 from app.llm.connection import configured
 from app.llm.ledger import LlmBudgetLedger, provider_id
+from app.prompts.loader import load_prompt
 from app.resume.schemas import LlmRunItem, LlmUsageOpsResponse
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
@@ -41,6 +42,18 @@ async def get_llm_usage(
         item.slot, item.chatgpt, item.codex_device, item.opencode_go = routes.get(
             run.provider_id, (None, False, False, False)
         )
+        task = item.task_type.removesuffix(":repair")
+        if task in {"extract_claims", "extract_jd", "tailor_resume"} and item.prompt_version in {
+            "v1",
+            "v2",
+        }:
+            try:
+                prompt = load_prompt(task, item.prompt_version)
+            except FileNotFoundError:
+                pass
+            else:
+                if item.prompt_hash == prompt.prompt_hash:
+                    item.prompt_template = f"{prompt.system}\n\n{prompt.user_template}"
         runs.append(item)
     return LlmUsageOpsResponse(
         daily_requests=snapshot.daily_requests,

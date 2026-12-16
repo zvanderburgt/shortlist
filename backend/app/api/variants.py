@@ -131,7 +131,7 @@ async def tailor(
     if not evidence:
         raise HTTPException(409, "Verify at least one contact-free claim before tailoring.")
     profile = await _get_or_create_profile(db, user)
-    prompt = load_prompt("tailor_resume", "v1")
+    prompt = load_prompt("tailor_resume", "v2")
     job_data = {k: scrub(getattr(job, k), names) for k in ("title", "company", "description_plain")}
     messages = prompt.render_messages(job=safe_json(job_data), claims=safe_json(outbound))
     await db.commit()

@@ -75,8 +75,9 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0004_chatgpt_http_origin"]
-    assert script.get_revision(heads[0]).down_revision == "0003_provider_settings"
+    assert heads == ["0005_generation_diagnostics"]
+    assert script.get_revision(heads[0]).down_revision == "0004_chatgpt_http_origin"
+    assert script.get_revision("0004_chatgpt_http_origin").down_revision == "0003_provider_settings"
     assert (
         script.get_revision("0003_provider_settings").down_revision == "0002_add_source_documents"
     )

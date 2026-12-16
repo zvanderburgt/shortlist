@@ -88,7 +88,7 @@ async def job_detail(
 async def extract(
     body: ManualJob, user_id: uuid.UUID, client: OpenAICompatClient, model: str
 ) -> ExtractedJob:
-    prompt = load_prompt("extract_jd", "v1")
+    prompt = load_prompt("extract_jd", "v2")
     job_json = body.model_dump_json(include={"title", "company", "description"})
     job_json = job_json.replace("<", r"\u003c").replace(">", r"\u003e")
     try:

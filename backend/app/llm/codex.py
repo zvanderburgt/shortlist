@@ -269,6 +269,8 @@ async def run_turn(rpc, model, mode, messages, schema):
         if kind == "thread/tokenUsage/updated":
             total = data["tokenUsage"]["total"]
             usage = {"input_tokens": total["inputTokens"], "output_tokens": total["outputTokens"]}
+            if type(total.get("reasoningOutputTokens")) is int:
+                usage["reasoning_tokens"] = total["reasoningOutputTokens"]
         elif kind == "turn/completed":
             result = data["turn"]
             if result["id"] != turn:
@@ -290,7 +292,10 @@ async def run_turn(rpc, model, mode, messages, schema):
                 or not all(type(v) is int and v >= 0 for v in usage.values())
             ):
                 raise PlanError(502, "Incomplete Codex output or token usage.", usage)
-            return {"choices": [{"message": {"content": answer}}], "usage": usage}
+            return {
+                "choices": [{"message": {"content": answer}, "finish_reason": "completed"}],
+                "usage": usage,
+            }
         else:
             item = data["item"]
             if item["type"] not in ("userMessage", "agentMessage", "reasoning"):

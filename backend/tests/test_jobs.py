@@ -158,7 +158,7 @@ async def test_ontario_rankings(test_env):
         async with factory() as db:
             runs = (await db.scalars(select(LlmRun))).all()
             assert len(runs) == 3
-            assert all(r.prompt_hash == load_prompt("extract_jd").prompt_hash for r in runs)
+            assert all(r.prompt_hash == load_prompt("extract_jd", "v2").prompt_hash for r in runs)
 
 
 async def test_filters_duplicates_and_unknowns(test_env):

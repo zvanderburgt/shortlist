@@ -20,6 +20,7 @@ from pydantic import BaseModel, ValidationError
 from app.config import Settings
 from app.llm import codex, plan
 from app.llm.catalog import provider, supports_claim_thinking_toggle
+from app.llm.diagnostics import counters, read_completion
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
@@ -41,6 +42,26 @@ def build_chat_completions_url(base_url: str) -> str:
     if stripped.endswith("/chat/completions"):
         return stripped
     return f"{stripped}/chat/completions"
+
+
+class IncompleteStream(Exception):
+    """Missing final usage, malformed event or truncated stream."""
+
+
+async def _request_chat(client, url, headers, payload, started):
+    if not payload.get("stream"):
+        return await client.post(url, headers=headers, json=payload), None, None
+    async with client.stream("POST", url, headers=headers, json=payload) as response:
+        if response.status_code != 200:
+            return response, None, None
+        if "text/event-stream" not in response.headers.get("content-type", ""):
+            await response.aread()
+            return response, None, None
+        try:
+            body, first = await read_completion(response, started)
+        except (ValueError, RecursionError):
+            raise IncompleteStream from None
+        return response, body, first
 
 
 def _strip_json_code_fence(text: str) -> str:
@@ -106,6 +127,7 @@ class AttemptOutcome:
     """Result of one HTTP attempt (already recorded in llm_runs)."""
 
     raw_content: str
+    diagnostics: dict
     at_limit: bool
     input_tokens: int
     output_tokens: int
@@ -182,22 +204,18 @@ class OpenAICompatClient:
         # Some reasoning models reject temperature, even at zero. Leave sampling
         # to the provider. Hidden reasoning shares the visible completion budget.
         modern = bool(re.match(r"^(?:gpt-[5-9]|o[134](?:-|$))", model_id))
-        thinking = mode not in {"default", "none", "disabled"} or (
-            mode == "default" and (modern or vendor in {"opencode", "opencode-go", "openrouter"})
-        )
-        estimate_out = 0
+        estimate_out = cfg.output_limit(task_type, mode)
         estimated_tokens = estimate_input_tokens(messages)
         if task_type == "connection_test":
-            estimate_out = 2048 if mode == "default" or thinking else 256
             estimated_tokens += len(json.dumps(payload["response_format"]))
-        elif thinking or (
-            task_type in ("extract_claims", "extract_claims:repair")
-            and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
+        if (
+            vendor == "opencode-go"
+            and task_type.removesuffix(":repair") == "extract_claims"
+            and cfg.llm_go_stream_claims
         ):
-            estimate_out = 8192
-        if estimate_out:
-            limit = "max_completion_tokens" if vendor == "openai" or modern else "max_tokens"
-            payload[limit] = estimate_out
+            payload.update(stream=True, stream_options={"include_usage": True})
+        limit = "max_completion_tokens" if vendor == "openai" or modern else "max_tokens"
+        payload[limit] = estimate_out
         return url, headers, payload, estimated_tokens, estimate_out
 
     async def _post_with_retries(
@@ -228,13 +246,20 @@ class OpenAICompatClient:
             and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
         ):
             mode = "disabled"
+        if (
+            mode == "default"
+            and not cfg.plan_slot
+            and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
+            and task_type.removesuffix(":repair") in {"connection_test", "extract_jd"}
+        ):
+            mode = "disabled"
         grant = None
         if cfg.plan_slot:
             if not cfg.codex_device:
                 grant = Grant(cfg, user_id, cfg.plan_slot)
             payload = plan.request_body(model_id, messages, response_schema, mode)
             estimated_tokens = estimate_input_tokens(messages) + len(payload["instructions"])
-            estimate_out = 2048 if task_type == "connection_test" else 8192
+            estimate_out = cfg.output_limit(task_type, mode)
         else:
             url, headers, payload, estimated_tokens, estimate_out = self._chat_request(
                 cfg, model_id, messages, response_schema, mode, task_type
@@ -260,10 +285,15 @@ class OpenAICompatClient:
                 prompt_hash=prompt_hash,
                 estimated_input_tokens=estimated_tokens,
                 estimated_output_tokens=estimate_out,
+                diagnostics=dict(
+                    thinking=mode, output_limit=estimate_out, reservation_only=bool(cfg.plan_slot)
+                ),
                 slot=slot,
             )
             started = time.monotonic()
             finalized = False
+            first_text_ms = None
+            streamed = None
 
             try:
                 if cfg.plan_slot:
@@ -274,7 +304,8 @@ class OpenAICompatClient:
                             )
                         else:
                             async with asyncio.timeout(timeout_seconds):
-                                body = await plan.stream(client, token, payload)
+                                body = await plan.stream(client, token, payload, started)
+                                first_text_ms = body.pop("first_text_ms", None)
                     except plan.PlanError as exc:
                         in_tok, out_tok = _extract_usage_tokens({"usage": exc.usage})
                         await self._ledger.finalize_attempt(
@@ -294,13 +325,15 @@ class OpenAICompatClient:
                     latency_ms = int((time.monotonic() - started) * 1000)
                 else:
                     async with asyncio.timeout(timeout_seconds):
-                        response = await client.post(url, headers=headers, json=payload)
+                        response, streamed, first_text_ms = await _request_chat(
+                            client, url, headers, payload, started
+                        )
                     latency_ms = int((time.monotonic() - started) * 1000)
 
                 if cfg.plan_slot or response.status_code == 200:
                     try:
                         if not cfg.plan_slot:
-                            body = response.json()
+                            body = streamed if streamed is not None else response.json()
                         if not isinstance(body, dict):
                             raise ValueError("Expected object")
                     except ValueError as exc:
@@ -322,6 +355,7 @@ class OpenAICompatClient:
 
                     in_tok, out_tok = _extract_usage_tokens(body)
                     cost = compute_cost_usd(model_id, in_tok, out_tok, cfg)
+                    metrics = counters(body, out_tok, first_text_ms)
                     at_limit = not cfg.plan_slot and estimate_out > 0 and out_tok >= estimate_out
                     try:
                         raw_content = _extract_message_content(body)
@@ -333,6 +367,7 @@ class OpenAICompatClient:
                         await self._ledger.finalize_attempt(
                             run_id,
                             status="validation_error",
+                            diagnostics=metrics,
                             input_tokens=in_tok,
                             output_tokens=out_tok,
                             cost_usd=cost,
@@ -347,6 +382,7 @@ class OpenAICompatClient:
                         AttemptOutcome(
                             raw_content=raw_content,
                             at_limit=at_limit,
+                            diagnostics=metrics,
                             input_tokens=in_tok,
                             output_tokens=out_tok,
                             cost_usd=cost,
@@ -393,6 +429,20 @@ class OpenAICompatClient:
                     error_code=error_code,
                 )
 
+            except IncompleteStream:
+                await self._ledger.finalize_attempt(
+                    run_id,
+                    status="error",
+                    input_tokens=0,
+                    output_tokens=0,
+                    cost_usd=Decimal("0"),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    error_code="incomplete_stream",
+                )
+                finalized = True
+                raise LLMRequestError(
+                    "Incomplete response or missing usage.", error_code="incomplete_stream"
+                ) from None
             except (httpx.TimeoutException, TimeoutError) as exc:
                 latency_ms = int((time.monotonic() - started) * 1000)
                 await self._ledger.finalize_attempt(
@@ -440,7 +490,7 @@ class OpenAICompatClient:
                     model_id=model_id,
                     attempt=attempts_made,
                 )
-                if attempt < max_attempts - 1:
+                if timeout_seconds is None and attempt < max_attempts - 1:
                     await self._sleep(_compute_backoff_seconds(attempt, None))
                     continue
                 raise LLMRequestError(
@@ -555,9 +605,14 @@ class OpenAICompatClient:
                     outcome.raw_content, response_schema
                 )
                 if validated is not None:
+                    if task_type == "extract_claims" and isinstance(
+                        getattr(validated, "claims", None), list
+                    ):
+                        outcome.diagnostics["claims_extracted"] = len(validated.claims)
                     await self._ledger.finalize_attempt(
                         outcome.run_id,
                         status="succeeded",
+                        diagnostics=outcome.diagnostics,
                         input_tokens=outcome.input_tokens,
                         output_tokens=outcome.output_tokens,
                         cost_usd=outcome.cost_usd,
@@ -594,6 +649,7 @@ class OpenAICompatClient:
                 await self._ledger.finalize_attempt(
                     outcome.run_id,
                     status="validation_error",
+                    diagnostics=outcome.diagnostics,
                     input_tokens=outcome.input_tokens,
                     output_tokens=outcome.output_tokens,
                     cost_usd=outcome.cost_usd,

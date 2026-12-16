@@ -119,7 +119,9 @@ async def test_opencode_headers_and_per_attempt_usage_cost_accounting(
         return None
 
     with respx.mock(assert_all_called=True) as router:
-        route = router.post("https://opencode.example/inference/go/openai/v1/chat/completions").mock(
+        route = router.post(
+            "https://opencode.example/inference/go/openai/v1/chat/completions"
+        ).mock(
             return_value=httpx.Response(
                 200,
                 json=_chat_completion_payload(
@@ -485,7 +487,7 @@ async def test_concurrent_attempts_respect_token_and_usd_caps_fail_closed(
     db_session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     # 1. Concurrent token cap: each prompt estimates ~76 tokens (240 chars // 4 + 16 = 76).
-    # With max_daily_tokens=160, at most 2 concurrent calls (152 <= 160) can reserve; 3rd blocks.
+    # With max_daily_tokens=160, at most 2 concurrent calls (154 <= 160) can reserve; 3rd blocks.
     user_tok = await _create_user(db_session_factory, email="conc-tok@local")
     tok_settings = Settings(
         _env_file=None,
@@ -495,6 +497,7 @@ async def test_concurrent_attempts_respect_token_and_usd_caps_fail_closed(
         llm_max_retries=0,
         max_daily_requests=50,
         max_daily_tokens=160,
+        llm_extract_claims_tokens=1,
     )
     tok_ledger = LlmBudgetLedger(db_session_factory, tok_settings)
     valid_json = json.dumps({"claims": []})
@@ -537,7 +540,7 @@ async def test_concurrent_attempts_respect_token_and_usd_caps_fail_closed(
     assert route.call_count == 2
 
     # 2. Concurrent USD cap: each reserved input costs $0.76 (76 tokens @ $10,000/1M);
-    # with daily_usd_cap=$1.60, at most 2 concurrent calls can reserve ($1.52 <= $1.60).
+    # with daily_usd_cap=$1.60, at most 2 concurrent calls can reserve ($1.54 <= $1.60).
     user_usd = await _create_user(db_session_factory, email="conc-usd@local")
     usd_settings = Settings(
         _env_file=None,
@@ -548,6 +551,7 @@ async def test_concurrent_attempts_respect_token_and_usd_caps_fail_closed(
         max_daily_requests=50,
         max_daily_tokens=100_000,
         daily_usd_cap=Decimal("1.60"),
+        llm_extract_claims_tokens=1,
         monthly_usd_cap=Decimal("50.00"),
         llm_model_pricing_json='{"pricey-test":{"input_per_1m":"10000","output_per_1m":"10000"}}',
     )

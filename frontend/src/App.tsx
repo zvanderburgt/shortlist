@@ -400,12 +400,69 @@ export function App() {
                       {r.latency_ms ?? "—"} ms
                     </p>
                   </div>
+                  <RunDetails run={r} />
                 </article>
               ))}
             </section>
           )}
         </fieldset>
       </main>
+    </div>
+  );
+}
+
+export function RunDetails({ run }: { run: Usage["recent_runs"][number] }) {
+  const d = run.diagnostics;
+  if (!d && !run.prompt_version) return null;
+  return (
+    <div className="run-details">
+      {d && (
+        <>
+          <p>
+            Thinking requested ·{" "}
+            {d.thinking === "default" ? "Provider default" : d.thinking} ·{" "}
+            {d.reservation_only ? "Budget reservation" : "Output limit"}{" "}
+            {d.output_limit.toLocaleString()} tokens
+          </p>
+          {run.status !== "pending" && (
+            <p>
+              {d.reasoning_tokens != null && d.visible_tokens != null ? (
+                <>
+                  {d.reasoning_tokens.toLocaleString()} reasoning ·{" "}
+                  {d.visible_tokens.toLocaleString()} visible (estimated)
+                </>
+              ) : (
+                "Token breakdown unavailable"
+              )}
+              {d.first_text_ms != null && (
+                <> · First text {d.first_text_ms} ms</>
+              )}
+              {d.finish_reason && <> · Finish {d.finish_reason}</>}
+              {d.claims_extracted != null && (
+                <>
+                  {" "}
+                  · {d.claims_extracted}{" "}
+                  {d.claims_extracted === 1 ? "claim" : "claims"} extracted
+                </>
+              )}
+            </p>
+          )}
+        </>
+      )}
+      {run.prompt_template ? (
+        <details>
+          <summary>View prompt · {run.prompt_version}</summary>
+          <p>
+            Base template only. Personal data, provider responses and repair
+            messages are omitted.
+          </p>
+          <pre>{run.prompt_template}</pre>
+        </details>
+      ) : (
+        run.prompt_version && (
+          <p>Prompt {run.prompt_version} · Template unavailable</p>
+        )
+      )}
     </div>
   );
 }

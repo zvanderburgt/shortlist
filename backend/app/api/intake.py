@@ -260,7 +260,7 @@ async def extract_claims_from_confirmed_document(
         await db.commit()
         await db.refresh(doc)
 
-    prompt = load_prompt("extract_claims", "v1")
+    prompt = load_prompt("extract_claims", "v2")
     messages = prompt.render_messages(redacted_text=doc.redacted_text)
     await db.commit()  # Release the connection while waiting for the model.
 
@@ -283,6 +283,12 @@ async def extract_claims_from_confirmed_document(
             detail=str(exc),
         ) from exc
     except (StructuredOutputError, LLMRequestError) as exc:
+        if exc.error_code == "incomplete_stream":
+            raise HTTPException(
+                502,
+                "OpenCode Go ended the stream without a complete answer and token count. "
+                "Your preview is saved. Try another Fast model or set LLM_GO_STREAM_CLAIMS=false.",
+            ) from None
         if exc.error_code == "output_limit":
             raise HTTPException(
                 502,

@@ -269,8 +269,9 @@ Custom and local endpoints skip public enrichment.
 Provider prices are base estimates. Cache discounts, context tiers, time
 multipliers and account-specific charges can change the bill. Reasoning shares
 the completion allowance with visible text and can increase output cost.
-Shortlist reserves up to 2,048 output tokens per test and 8,192 for explicit
-thinking on workspace calls. If a check fails, review the cap, try lower
+Shortlist reserves an output allowance before each attempt and accounts for
+reported usage afterward. Chat Completions requests send that limit. ChatGPT
+plan routes use the allowance for budget checks only. If a check fails, review the cap, try lower
 effort or choose a model supporting structured JSON. The gateway uses
 [OpenRouter reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
@@ -462,10 +463,47 @@ under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 It filters populated places by size with broader Ontario coverage, deduplicates
 labels and rounds coordinates. This data retains its separate license.
 
+### Generation settings and diagnostics
+
+Existing deployments inherit these defaults. Optional overrides go in `.env`.
+
+| Task | Output tokens | Setting |
+| --- | ---: | --- |
+| Connection test | 512 | `LLM_CONNECTION_TEST_TOKENS` |
+| Test with explicit reasoning effort | 2,048 | `LLM_REASONING_TEST_TOKENS` |
+| Resume claims | 16,384 | `LLM_EXTRACT_CLAIMS_TOKENS` |
+| Job description | 4,096 | `LLM_EXTRACT_JD_TOKENS` |
+| Resume tailoring | 16,384 | `LLM_TAILOR_RESUME_TOKENS` |
+
+Repairs share the original task's limit and require their own budget check.
+A small remaining daily budget may block a request even if the eventual answer
+would have been short. Choose limits your model supports. For Go DeepSeek V4.1
+Flash, provider-default probes and job extraction request thinking off.
+Explicit thinking choices remain available. Ranking is local.
+
+**Ops → Recent runs → View prompt** displays the matching versioned template
+only when its hash matches. Diagnostics keep counters and allowlisted finish
+reasons. No rendered prompts, provider text or reasoning are stored in Ops.
+Visible output is estimated by subtracting reported reasoning from total output.
+First text measures time to the first nonempty text delta when streaming on Go
+claim extraction or direct ChatGPT. Missing measurements stay unavailable.
+If a Go gateway cannot stream final usage, set `LLM_GO_STREAM_CLAIMS=false`
+and recreate the API container. Interrupted requests may have unreported usage.
+
+The v2 prompts draw on the MIT-licensed [ResumeSkills](https://github.com/paramchoudhary/resumeskills)
+approaches to bullet structure, keyword relevance and job requirements. Shortlist
+uses original instructions, retains the verified-evidence check for tailoring,
+and never asks for estimated results. No third-party skill runs at runtime.
+
+For a two-to-three-page resume, aim for one successful call in 15–45 seconds
+without repair. Check the results against the source for missing facts, invented
+metrics, duplicated bullets and incorrect employers. Live latency varies by provider and model. The offline tests exercise both prompt templates
+with synthetic input and simulate provider responses.
+
 ### Resume extraction and timeouts
 
 With OpenCode Go and DeepSeek V4.1 Flash selected for Fast, the resume preview
-defaults to **Skip DeepSeek thinking** to leave more of the 8,192 output tokens
+defaults to **Skip DeepSeek thinking** to leave more of the 16,384 output tokens
 for claims. Uncheck it to use your saved Fast setting. Other tasks keep their
 usual settings. If the model reports truncation or returns incomplete JSON at
 the cap, Ops shows `output_limit`. Shortlist keeps the preview and skips the

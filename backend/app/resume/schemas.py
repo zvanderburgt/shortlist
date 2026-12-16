@@ -296,6 +296,17 @@ class CandidateProfileResponse(BaseModel):
     updated_at: datetime
 
 
+class GenerationDiagnostics(BaseModel):
+    thinking: str
+    output_limit: int
+    reservation_only: bool
+    reasoning_tokens: int | None = None
+    visible_tokens: int | None = None
+    finish_reason: str | None = None
+    first_text_ms: int | None = None
+    claims_extracted: int | None = None
+
+
 class LlmRunItem(BaseModel):
     """Non-sensitive llm_runs ledger entry for Ops visibility."""
 
@@ -304,6 +315,8 @@ class LlmRunItem(BaseModel):
     id: uuid.UUID
     task_type: str
     slot: Literal["fast", "deep"] | None = None
+    diagnostics: GenerationDiagnostics | None = None
+    prompt_template: str | None = None
     opencode_go: bool = False
     codex_device: bool = False
     chatgpt: bool = False

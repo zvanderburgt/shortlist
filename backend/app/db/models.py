@@ -311,6 +311,7 @@ class LlmRun(Base):
     cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(10, 6), default=Decimal("0"), server_default="0", nullable=False
     )
+    diagnostics: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)

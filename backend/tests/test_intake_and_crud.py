@@ -181,7 +181,7 @@ async def test_paste_scrub_confirm_extract_and_claim_review_flow(
         assert "Maple Cloud Systems" in outbound_body
 
         extracted = extract_resp.json()
-        assert extracted["prompt_version"] == "v1"
+        assert extracted["prompt_version"] == "v2"
         assert len(extracted["prompt_hash"]) == 64
         assert len(extracted["claims"]) == 3
         assert all(c["verified_by_user"] is False for c in extracted["claims"])
@@ -469,14 +469,14 @@ async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code
 @pytest.mark.parametrize(
     "reason,content,tokens",
     [
-        (None, '{"claims":[', 8192),
-        (None, None, 8192),
+        (None, '{"claims":[', 16384),
+        (None, None, 16384),
         ("length", "", 8000),
         (
             "stop",
             '{"claims":[{"category":"skill","claim_text":"Python",'
             '"employer_or_context":"General Skills","date_range":null}]}',
-            8192,
+            16384,
         ),
     ],
 )
@@ -511,7 +511,7 @@ async def test_go_claim_output_limit_and_thinking_override(test_env, reason, con
         assert route.call_count == 1
         payload = json.loads(route.calls[0].request.content)
         assert payload["thinking"] == {"type": "disabled"}
-        assert "reasoning_effort" not in payload and payload["max_tokens"] == 8192
+        assert "reasoning_effort" not in payload and payload["max_tokens"] == 16384
         assert settings.llm_fast_thinking == "low"
         (run,) = (await client.get("/api/ops/llm-usage")).json()["recent_runs"]
         assert run["output_tokens"] == tokens
@@ -520,4 +520,74 @@ async def test_go_claim_output_limit_and_thinking_override(test_env, reason, con
         else:
             assert result.status_code == 502 and "output limit" in result.text
             assert run["error_code"] == "output_limit"
+            assert not (await client.get("/api/claims")).json()
+
+
+@pytest.mark.parametrize("finish", ["stop", "length", None])
+async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
+    factory, user, _, settings = test_env
+    settings.llm_base_url = GO_URL
+    settings.llm_fast_model = "deepseek-v4.1-flash"
+    settings.llm_extract_claims_tokens = 12000
+    claim = {
+        "claim_text": "Built async FastAPI microservices backed by PostgreSQL 16 "
+        "serving 40,000 daily jobs.",
+        "category": "metric",
+        "employer_or_context": "Maple Cloud Systems",
+        "date_range": "2022-2025",
+    }
+    chunks = [
+        {"choices": [{"delta": {"reasoning_content": "sensitive analysis"}}]},
+        {"choices": [{"delta": {"content": '{"claims":'}}]},
+        {"choices": [{"delta": {"content": json.dumps([claim]) + "}"}}]},
+    ]
+    if finish:
+        chunks += [
+            {"choices": [{"delta": {}, "finish_reason": finish}]},
+            {
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 100,
+                    "completion_tokens": 80,
+                    "completion_tokens_details": {"reasoning_tokens": 30},
+                },
+            },
+        ]
+    stream = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(GO_URL + "/chat/completions").respond(
+            200, text=stream, headers={"content-type": "text/event-stream"}
+        )
+        preview = (
+            await client.post(
+                "/api/intake/scrub-preview",
+                json={"raw_text": SYNTHETIC_RESUME_RAW, "full_name": "Taylor Chen"},
+            )
+        ).json()
+        result = await client.post(
+            "/api/intake/extract-claims",
+            json={
+                "source_doc_id": preview["source_doc_id"],
+                "redacted_sha256": preview["redacted_sha256"],
+                "confirm_redaction_reviewed": True,
+                "disable_thinking": True,
+            },
+        )
+        assert route.call_count == 1
+        request = json.loads(route.calls[0].request.content)
+        assert request["max_tokens"] == 12000 and request["stream_options"]["include_usage"]
+        ops = await client.get("/api/ops/llm-usage")
+        (run,) = ops.json()["recent_runs"]
+        assert run["prompt_version"] == "v2" and "{redacted_text}" in run["prompt_template"]
+        assert "sensitive analysis" not in ops.text and "Maple Cloud" not in ops.text
+        d = run["diagnostics"]
+        assert d["thinking"] == "disabled" and d["output_limit"] == 12000
+        if finish:
+            assert d["first_text_ms"] >= 0 and d["finish_reason"] == finish
+            assert d["reasoning_tokens"] == 30 and d["visible_tokens"] == 50
+        if finish == "stop":
+            assert result.status_code == 201 and d["claims_extracted"] == 1
+        else:
+            assert result.status_code == 502 and d["claims_extracted"] is None
+            assert run["error_code"] == ("output_limit" if finish else "incomplete_stream")
             assert not (await client.get("/api/claims")).json()

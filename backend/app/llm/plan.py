@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 import httpx
 from fastapi import HTTPException
@@ -115,7 +116,8 @@ async def events(response):
             lines = []
 
 
-async def stream(client, token, payload):
+async def stream(client, token, payload, started=None):
+    first = None
     headers = {"Authorization": "Bearer " + token, "Accept": "text/event-stream"}
     async with client.stream(
         "POST", RESOURCE + "/responses", headers=headers, json=payload, follow_redirects=False
@@ -128,6 +130,8 @@ async def stream(client, token, payload):
                 kind = event.get("type")
                 result = obj(event.get("response"))
                 if kind == "response.output_text.delta":
+                    if first is None and event["delta"] and started is not None:
+                        first = int((time.monotonic() - started) * 1000)
                     chunks.append(event["delta"])
                 elif kind in ("response.failed", "response.incomplete", "error"):
                     raise failure(
@@ -153,7 +157,10 @@ async def stream(client, token, payload):
                     ):
                         return {
                             "usage": result["usage"],
-                            "choices": [{"message": {"content": text}}],
+                            "first_text_ms": first,
+                            "choices": [
+                                {"message": {"content": text}, "finish_reason": "completed"}
+                            ],
                         }
                     break
         except (TypeError, KeyError, ValueError, RecursionError):

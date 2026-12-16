@@ -113,7 +113,7 @@ async def test_review_and_immutable_exports(setup, test_env):
     draft = response.json()
     assert draft["version_num"] == 1 and draft["profile_version"] == 2
     assert draft["rendered_html"] is None and draft["rendered_markdown"] is None
-    assert draft["prompt_hash"] == load_prompt("tailor_resume").prompt_hash
+    assert draft["prompt_hash"] == load_prompt("tailor_resume", "v2").prompt_hash
     async with factory() as db:
         run = (await db.scalars(select(LlmRun))).one()
         assert run.prompt_hash == draft["prompt_hash"] and run.task_type == "tailor_resume"

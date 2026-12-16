@@ -80,6 +80,23 @@ class Settings(BaseSettings):
     llm_custom_headers_json: str = Field(default="{}", repr=False)
     claim_extraction_timeout_seconds: float = Field(default=240.0, gt=0)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    llm_go_stream_claims: bool = True
+    llm_reasoning_test_tokens: int = Field(default=2048, ge=1, le=131072)
+    llm_connection_test_tokens: int = Field(default=512, ge=1, le=131072)
+    llm_extract_claims_tokens: int = Field(default=16384, ge=1, le=131072)
+    llm_extract_jd_tokens: int = Field(default=4096, ge=1, le=131072)
+    llm_tailor_resume_tokens: int = Field(default=16384, ge=1, le=131072)
+
+    def output_limit(self, task: str, mode: str = "default") -> int:
+        if task == "connection_test" and mode not in {"default", "none", "disabled"}:
+            return self.llm_reasoning_test_tokens
+        return {
+            "connection_test": self.llm_connection_test_tokens,
+            "extract_claims": self.llm_extract_claims_tokens,
+            "extract_jd": self.llm_extract_jd_tokens,
+            "tailor_resume": self.llm_tailor_resume_tokens,
+        }.get(task.removesuffix(":repair"), 8192)
+
     llm_max_retries: int = Field(default=2, ge=0, le=5)
     llm_model_pricing_json: str = "{}"
     llm_default_input_usd_per_1m: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))

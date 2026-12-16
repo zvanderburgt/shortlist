@@ -159,6 +159,7 @@ class LlmBudgetLedger:
         prompt_hash: str | None,
         estimated_input_tokens: int,
         estimated_output_tokens: int = 0,
+        diagnostics: dict | None = None,
         slot: str = "fast",
     ) -> uuid.UUID:
         """Atomically verify all daily/monthly caps and reserve a pending llm_runs row.
@@ -231,6 +232,7 @@ class LlmBudgetLedger:
                     raise BudgetExceededError(cap_type, detail)
 
                 pending_run = LlmRun(
+                    diagnostics=diagnostics,
                     provider_id=route_id,
                     user_id=user_id,
                     task_type=task_type,
@@ -259,6 +261,7 @@ class LlmBudgetLedger:
         cost_usd: Decimal,
         latency_ms: int,
         error_code: str | None = None,
+        diagnostics: dict | None = None,
     ) -> None:
         """Update a reserved llm_runs row with final usage, cost, latency, and status."""
         async with self._session_factory() as session:
@@ -266,6 +269,8 @@ class LlmBudgetLedger:
             if run is None:
                 logger.warning("llm_run_missing_on_finalize", run_id=str(run_id))
                 return
+            if diagnostics:
+                run.diagnostics = {**(run.diagnostics or {}), **diagnostics}
             run.status = status
             run.input_tokens = max(0, input_tokens)
             run.output_tokens = max(0, output_tokens)
