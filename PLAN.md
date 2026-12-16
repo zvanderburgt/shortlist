@@ -27,7 +27,7 @@ During onboarding, Shortlist ingests your resume into an editable, verified **So
 ### Non-Negotiable Constraints
 1. **Grounded, zero-fabrication tailoring:** Every proposed bullet cites specific `claim_id`s from the *same* employer/project context (preventing cross-role citation laundering). A deterministic Python Grounding Guard checks cited IDs, normalized numbers, and tech tokens, flags unverified claims, and pairs with a mandatory side-by-side original-vs-proposed human diff before export.
 2. **Human in the loop & ToS clean:** No auto-submitting applications, no logged-in scraping, no CAPTCHA/paywall bypassing. Respect `robots.txt`, redirect-safe SSRF rules, and per-host rate limits. LinkedIn/Indeed/Workday postings enter via first-class **manual paste-JD** intake.
-3. **Provider selection and shared limits.** Fast and Deep each support an OpenAI-compatible API key or local service, direct Sign in with ChatGPT over the Responses API, or the optional private Codex App Server. Device login and inference use the same isolated Codex runtime. All routes share request, token and USD limits.
+3. **Provider selection and shared limits.** Fast and Deep each support an OpenAI-compatible API key or local service, direct Sign in with ChatGPT over the Responses API, or the private Codex App Server. Device login and inference use the same isolated Codex runtime. All routes share request, token and USD limits.
 4. **Quiet homelab citizen:** Single-worker API (`--workers 1`), bounded overnight worker concurrency (`concurrency=1` for large ATS payloads), hard container memory/CPU caps, and cron offset from Immich maintenance windows.
 
 ### Honest Assessment of the Nine Resume Gaps
@@ -49,7 +49,7 @@ During onboarding, Shortlist ingests your resume into an editable, verified **So
 
 ### MVP ("Genuinely Useful by End of Week 2", ~12–15 hrs)
 Ruthlessly stripped to the smallest vertical slice that lets you tailor a real Ontario job application in Week 2:
-1. **Minimal Docker Compose boot:** `api` (`--workers 1`), `postgres` (`pgvector/pgvector:pg16-alpine`), and static `web` (React/TS/Vite/Tailwind), protected by a simple `.env` single-user passcode cookie (or Tailscale-only access).
+1. **Minimal Docker Compose boot:** `api` (`--workers 1`), `postgres` (`pgvector/pgvector:pg16-alpine`), the private `codex` launcher and static `web` (React/TS/Vite/Tailwind), protected by a simple `.env` single-user passcode cookie (or Tailscale-only access).
 2. **Five core tables:** `profile_claims`, `jobs`, `job_scores`, `resume_variants`, `llm_runs`.
 3. **Fast resume intake (paste-text first):** Paste resume text -> preview/confirm deterministic PII contact-header scrub -> extract editable `profile_claims` + quick preference form (target roles, Ontario/Canada-remote rules, dealbreakers). *(Binary PDF/DOCX upload moves to Phase 2 so parser quirks don't stall Week 1.)*
 4. **Tier-1 Manual Paste-JD intake:** Paste any LinkedIn, Indeed, Workday, or ATS job description -> plain-text sanitization -> synchronous Stage 1–2 explainable fit score.
@@ -120,7 +120,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 | **Queue & Scheduler** | **Redis + ARQ** (pure-asyncio queue + cron, queue-only—no AOF, no caches) | **Celery + RabbitMQ**, **Kafka**, or **Postgres `SKIP LOCKED`** | Celery/RabbitMQ (~300+ MB) and Kafka are overkill. Postgres `SKIP LOCKED` is technically sufficient at 1-user scale; **Redis + ARQ (~20–40 MB actual RSS)** is chosen explicitly as a lightweight, honest way to close the Redis + async-worker gap without bloat (documented in ADR-002). |
 | **Database & Vectors** | **PostgreSQL 16 + `pgvector` (untyped `vector`, exact scan, no HNSW)** | **SQL Server**, **SQLite**, **Postgres + Qdrant**, or **HNSW index** | SQL Server is already on the resume; SQLite lacks concurrent write ergonomics and Postgres resume signal; Qdrant adds another stateful DB. Dropping HNSW saves RAM and supports provider-agnostic embedding dimensions—exact scan over <20k rows takes `<5 ms`. |
 | **Frontend** | **React 19 + TypeScript + Vite + Tailwind CSS** (static build) | **Next.js SSR** or **Blazor WASM** | Next.js adds a persistent ~200 MB Node SSR server with zero SEO need. Static React/Vite uses ~0 MB backend RAM and leverages existing React skill. |
-| **LLM Gateway** | **Optional private Codex stdio plus two typed HTTP drivers** `openai_compat` (BYOK API keys) + `openai_siwc_responses` (official Sign in with ChatGPT OAuth -> `/v1/responses`) | **LangChain**, **LiteLLM**, or **unofficial cookie scrapers** | LangChain adds leaky bloat; LiteLLM adds heavy deps/RAM; unofficial session scrapers violate ToS. `openai_compat` covers OpenCode, OpenAI API, Anthropic/Gemini OpenAI-compat, OpenRouter, and external Ollama; `openai_siwc_responses` gives a clean, official, ToS-compliant path for ChatGPT Plus / Codex subscriptions on self-hosted OSS installs. |
+| **LLM Gateway** | **Private Codex stdio plus two typed HTTP drivers** `openai_compat` (BYOK API keys) + `openai_siwc_responses` (official Sign in with ChatGPT OAuth -> `/v1/responses`) | **LangChain**, **LiteLLM**, or **unofficial cookie scrapers** | LangChain adds leaky bloat; LiteLLM adds heavy deps/RAM; unofficial session scrapers violate ToS. `openai_compat` covers OpenCode, OpenAI API, Anthropic/Gemini OpenAI-compat, OpenRouter, and external Ollama; `openai_siwc_responses` gives a clean, official, ToS-compliant path for ChatGPT Plus / Codex subscriptions on self-hosted OSS installs. |
 | **Observability** | **Structured JSON logs (`structlog`) + Postgres `llm_runs`/`crawl_runs` + built-in Ops UI** | Always-on **Prometheus + Grafana + Loki + Jaeger** | An LGTM stack eats 1–2 GB RAM on a 16 GB host shared with Immich, and `prometheus_client` breaks across multi-worker processes and headless ARQ workers. Postgres run tables + structured logs cost ~0 extra RAM and power immediate cost/latency visibility. |
 
 ### Queue vs. Plain HTTP Boundary
@@ -235,11 +235,11 @@ Re-baselined realistically for **~6 hours/week over 8–10 weeks (~55–65 hours
 
 ### Phase 1 (Weeks 1–2, ~12–15 hrs) — True Vertical Slice (MVP)
 - **Deliverables:**
-  - Repo skeleton, `docker-compose.yml` (`api --workers 1`, `postgres`, `web`), Alembic migration for the 5 core tables (`profile_claims`, `jobs`, `job_scores`, `resume_variants`, `llm_runs`), simple `.env` passcode cookie auth.
+  - Repo skeleton, `docker-compose.yml` (`api --workers 1`, `postgres`, `codex`, `web`), Alembic migration for the 5 core tables (`profile_claims`, `jobs`, `job_scores`, `resume_variants`, `llm_runs`), simple `.env` passcode cookie auth.
   - Paste-resume-text intake -> deterministic PII scrub preview -> LLM claim extraction -> editable `profile_claims` table + basic preference form.
   - Tier-1 **Manual Paste-JD** intake (HTML stripped to plain text) -> synchronous Stage 1–2 explainable fit score.
   - Configure Fast and Deep independently in setup and Ops. Keep existing environment and encrypted single-provider settings in shared mode. Isolate keys, catalogs, thinking and rates even for identical model IDs. Validate both routes before saving.
-  - Optional private Codex App Server route for tunnel-free device sign-in and inference. Pin the runtime in a separate Compose profile, isolate credentials by Unix identity and use ephemeral tool-free threads. Never reuse its credentials for direct API calls. Check the local runtime policy and validate each result and token report before accepting it.
+  - Start the isolated Codex launcher by default on fresh installs and upgrades. Only launch the pinned runtime on demand. Choose tunnel-free device sign-in, direct browser callback or API providers independently in setup. Keep the API independent of Codex, isolate credentials by Unix identity and use ephemeral tool-free threads. Never reuse its credentials for direct API calls. Check the local runtime policy and validate each result and token report before accepting it.
   - Official ChatGPT plan OAuth with PKCE, signed identity and scope checks, encrypted rotating credentials, loopback port 1455 and SSH forwarding for remote Docker. List visible models by display name and use the slug for streaming Responses.
   - Reserve shared request, token and USD budgets for each attempt. Attribute ChatGPT runs separately from API spend. Keep retries and repairs on the selected route.
   - Claim-traced bullet diff UI (side-by-side original claim vs. proposed bullet + gap flags) + auto-escaped ATS HTML/Markdown print-to-PDF export.
@@ -308,9 +308,10 @@ Re-baselined realistically for **~6 hours/week over 8–10 weeks (~55–65 hours
 | **`postgres`** | `pgvector/pgvector:pg16-alpine` | `384 MB` | `1.0` | `shared_buffers=96MB`, `max_connections=30`, `work_mem=4MB`, `maintenance_work_mem=32MB`, no HNSW |
 | **`redis`** | `redis:7-alpine` | `96 MB` | `0.25` | `--maxmemory 64mb --maxmemory-policy noeviction --save "" --appendonly no` — ARQ queue & cron locks ONLY (`keep_result=300`) |
 | **`api`** | `python:3.12-slim` (FastAPI + uvicorn) | `256 MB` | `1.0` | Strictly `--workers 1` (prevents multi-worker OOM on PDF upload) |
+| **`codex`** | `python:3.12-slim` + pinned Codex | `384 MiB` | `1.0` | Idle launcher, private Unix socket, on-demand App Server |
 | **`worker`** | Same image as `api` (ARQ) | `256 MB` | `0.75` | Crawl `concurrency=1` (filters large ATS JSON early); overnight cron at 02:30 (offset from Immich) |
 | **`web`** | `caddy:2-alpine` | `48 MB` | `0.25` | Static React SPA + `/api` reverse proxy |
-| **Total ceiling** | | **`~1,040 MB` (~650 MB typical)** | | Leaves >14 GB untouched for Immich, Home Assistant, Hermes, and Cockpit |
+| **Total ceiling** | | **1,072 MiB in Phase 1** | | 1,424 MiB including the planned Redis and worker containers. Actual usage depends on workload. |
 
 ### Networking, TLS & Access
 - **Locked personal setup (Tailscale):** Expose `web` exclusively on your Tailscale network via `tailscale serve` (automatic HTTPS on `https://<host>.<tailnet>.ts.net`) or your Proxmox reverse proxy bound to the Tailscale IP—accessible on both desktop and phone with **zero public internet exposure** of your resume or OAuth credentials.

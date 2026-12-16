@@ -109,8 +109,10 @@ export function ChatGPT({
         {session.account} · <ManageUsage />
       </p>
       <p>
-        Sign-in and disconnect take effect immediately. Model choices apply
-        after testing.
+        Direct sign-in returns to this computer on port 1455. If Shortlist runs
+        on another computer, use an SSH tunnel or choose ChatGPT via Codex for
+        device code sign-in. Connecting and disconnecting take effect
+        immediately.
       </p>
       <details>
         <summary>Remote Docker sign-in</summary>

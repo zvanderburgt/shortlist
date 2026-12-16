@@ -35,13 +35,18 @@ export interface ConnectionInfo extends ProviderInfo {
   monthly_usd_cap: string;
 }
 const presets = {
-  ChatGPT: "chatgpt",
   "Codex · Device code": "codex",
+  ChatGPT: "chatgpt",
   OpenAI: "https://api.openai.com/v1",
   "OpenCode Console": "https://opencode.ai/inference/openai/v1",
   OpenRouter: "https://openrouter.ai/api/v1",
   Local: "http://ollama:11434/v1",
   Custom: "",
+};
+const providerLabels: Record<string, string> = {
+  "Codex · Device code": "ChatGPT via Codex · Device code",
+  ChatGPT: "ChatGPT direct · Browser callback",
+  OpenAI: "OpenAI API · API key",
 };
 const limits = {
   max_daily_requests: "Requests per day",
@@ -231,7 +236,9 @@ function ProviderPanel({
             }}
           >
             {Object.keys(presets).map((k) => (
-              <option key={k}>{k}</option>
+              <option key={k} value={k}>
+                {providerLabels[k] ?? k}
+              </option>
             ))}
           </select>
         </label>
@@ -497,10 +504,15 @@ export function Connection({
       <section className="card stack">
         <h1>{cancel ? "Model connection" : "Connect your models"}</h1>
         <p>
-          Choose Codex · Device code for tunnel-free ChatGPT access, ChatGPT for
-          direct browser sign-in, or an API provider. The server stores saved
-          credentials encrypted. Testing sends a short JSON check without your
-          profile or resume.
+          Fast extracts resume details and job requirements. Deep tailors your
+          resume. Use one provider for both, or uncheck the box to mix
+          providers.
+        </p>
+        <p>
+          Using ChatGPT on a remote server? Choose{" "}
+          <strong>ChatGPT via Codex</strong> to sign in with a device code. No
+          SSH tunnel is needed. <strong>ChatGPT direct</strong> uses a browser
+          callback. OpenAI API keys are billed separately.
         </p>
         {initial.problem && <div className="info">{initial.problem}</div>}
         <form
@@ -597,7 +609,8 @@ export function Connection({
                 ? "Your daily request cap is zero. Enter a positive cap to enable testing. "
                 : ""}
               All limits must be positive. Tests count against the limits shown
-              and may use ChatGPT credits or incur API charges.
+              and may use ChatGPT credits or incur API charges. Tests send a
+              short JSON check without your profile or resume.
             </p>
             <label className="check">
               <input

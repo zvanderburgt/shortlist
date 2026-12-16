@@ -125,7 +125,7 @@ def issue(cfg: Settings) -> str | None:
         if problem := endpoint_issue(route.llm_base_url, route.llm_keyless_local):
             return problem
         if not route.llm_keyless_local and not key_valid(route.llm_api_key):
-            return "Enter a provider key or choose a keyless local service."
+            return "Choose ChatGPT sign-in, a provider key or a keyless local service."
     if any(not m.strip() or len(m) > 128 for m in (cfg.llm_fast_model, cfg.llm_deep_model)):
         return "Choose both model IDs."
     if any(getattr(cfg, k) <= 0 for k in CAPS):

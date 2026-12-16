@@ -274,3 +274,16 @@ async def test_device_rejects_unsafe_or_failed_turn(workspace, test_env, runtime
     assert CODE not in exc.value.detail
     if error in ("policy", "version"):
         assert not any(m == "turn/start" for _, m, _ in runtime.calls)
+
+
+async def test_api_only_without_codex(workspace, monkeypatch):
+    new, cfg = workspace
+    monkeypatch.setattr(codex, "SOCKET", cfg.provider_key_dir / "missing.sock")
+    async with new() as client, respx.mock() as router:
+        unavailable = await client.get(PATH)
+        assert unavailable.json() == {"connected": False, "message": codex.UNAVAILABLE}
+        assert "profile" not in unavailable.text.lower()
+        api = router.post(URL + "/chat/completions").mock(return_value=response({"ok": True}))
+        saved = await client.post("/api/connection", json=BODY)
+        assert saved.json()["ready"] and api.call_count == 2
+        assert (await client.get("/api/connection")).json()["ready"]

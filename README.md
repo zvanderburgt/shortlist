@@ -12,6 +12,7 @@ Designed to run quietly on a modest Proxmox homelab server alongside existing se
 Browser (Tailscale / LAN)
   └─► web (Caddy 2, 48 MB cap) ──► static React + TS + Tailwind SPA
         └─► /api/* ──► api (FastAPI, --workers 1, 256 MB cap)
+                         ├─► codex (private Unix socket, 384 MiB cap)
                          └─► postgres (pgvector/pgvector:pg16, 384 MB cap)
 ```
 
@@ -32,12 +33,22 @@ From this checkout, run one command.
 ./start.sh
 ```
 
-Open http://127.0.0.1:8080. The script builds the three services, runs the
+Open http://127.0.0.1:8080. The script starts all four services, runs the
 migrations through the API entrypoint and waits for healthy containers. On a
 fresh checkout it creates a private `.env` with a random PostgreSQL password,
 an empty model key and `MAX_DAILY_REQUESTS=0`. This allows local onboarding
 without provider charges. It preserves an existing `.env`. Keep this file with
 your private backups. A populated database volume retains its original password.
+
+On Linux amd64 and arm64, the default stack includes the private Codex
+launcher. The first build downloads the pinned runtime. The launcher waits
+for a request on a private socket. Startup never signs you in or runs a
+model. With the generated `.env` in place, `docker compose up` starts the same
+services. No provider settings or Compose profile edits are required.
+
+The API and web app do not depend on Codex. To run only the web app, API
+and database with an existing `.env`, use `docker compose up --build -d web`.
+API keys, local models and direct ChatGPT sign-in still work in this mode.
 
 ### Connect Fast and Deep
 
@@ -45,13 +56,13 @@ Fast extracts resume claims and jobs. Deep tailors resumes. Keep **Use the same
 provider and credentials** checked for one connection with two model choices.
 Uncheck it for independent connections, including two API keys on the same
 endpoint. For example, choose DeepSeek V4.1 Flash on an API provider for Fast
-and ChatGPT for Deep, then select Astra if your account lists it. You can also
-reverse those choices or use ChatGPT for both. Retries and JSON repairs stay
+and ChatGPT via Codex for Deep, then select Astra if your account lists it.
+You can reverse those choices or use ChatGPT for both. Retries and JSON repairs stay
 on the original route. Changing the billing route requires an explicit save.
 
-#### Tunnel-free ChatGPT through Codex (optional)
+#### Tunnel-free ChatGPT through Codex
 
-For a private self-hosted installation, select **Codex · Device code**.
+For a private self-hosted installation, select **ChatGPT via Codex · Device code**.
 The [official Codex App Server](https://learn.chatgpt.com/docs/app-server)
 manages both device authorization and inference. It needs an eligible ChatGPT
 account with Codex access. Availability, models and limits depend on your
@@ -59,35 +70,17 @@ account and workspace. Keep this single-user workspace private. Anyone who can
 enter the workspace can use connected accounts. Do not expose it as a public
 or hosted service.
 
-**Enable the runtime on the Docker host** (Linux amd64 or arm64).
-
-1. In the original checkout, add this line to the existing private `.env`
-   **before** running `./upgrade.sh`. If the variable already exists, add
-   `codex` to its comma-separated list. Keep the setting for future restarts
-   and upgrades. A shell-only override lasts for one invocation.
-
-   ```dotenv
-   COMPOSE_PROFILES=codex
-   ```
-
-2. Run `./upgrade.sh` from the running checkout as described below. When
-   already on the latest revision, the helper exits early, so run `./start.sh`
-   to apply the profile. On a new installation, run `./start.sh` once to
-   generate `.env`, add the setting and run `./start.sh` again.
-3. Check `docker compose ps` for a healthy `codex` service. It needs outbound
-   HTTPS. It publishes no port. Use your usual private Shortlist address.
-   The existing direct ChatGPT option still reserves host loopback port 1455.
-   Device authorization needs no browser callback, forwarding or SSH tunnel.
+The `codex` service needs outbound HTTPS and publishes no port. Device
+authorization works without a browser callback or SSH tunnel. Compose still
+reserves host loopback port 1455 for the separate direct sign-in option.
 
 **Sign in and choose models**
 
 1. Enable [device code login](https://learn.chatgpt.com/docs/auth) in
    ChatGPT **Settings → Security**. For a managed workspace, an administrator
    may need to enable it in workspace permissions. In onboarding or **Ops →
-   Model connection**, choose **Codex · Device code** for both slots or
-   uncheck the shared provider option and
-   choose it for either slot. For example, keep an API key for DeepSeek Fast
-   and choose Codex for Deep.
+   Model connection**, choose **ChatGPT via Codex · Device code** for both slots or
+   uncheck the shared provider option and choose it for either slot.
 2. Click **Get device code**. Open the verification link or scan the locally
    rendered QR, then enter the temporary code on OpenAI's page. The QR contains
    only the fixed verification URL. Never share the code. Shortlist checks for
@@ -101,12 +94,9 @@ or hosted service.
    A rejected model or unavailable runtime stops the operation.
 4. **Log out of Codex** signs out that registration immediately. Shared mode
    uses Fast's registration. Independent Deep uses its own. Switching providers
-   leaves the registration available until logout. Log out before disabling
-   the profile. To remove the optional container, run
-   `docker compose stop codex` and `docker compose rm -f codex`, then remove
-   the profile setting. Keep the volumes.
+   leaves the registration available until logout.
 
-**Isolation and resource costs.** The optional service pins
+**Isolation and resource costs.** The service pins
 [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4)
 with per-architecture SHA-256 checks. A small launcher starts a process on
 demand over a private Unix socket. Its container has a separate network,
@@ -130,8 +120,9 @@ usage. Device codes stay in memory during verification.
 
 Shortlist uses [OpenAI's official open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source)
 for private self-hosting. Eligibility and available models depend on the
-account and workspace. Select **ChatGPT** for plan usage, including eligible
-Plus accounts. **OpenAI** uses separately billed API keys.
+account and workspace. Select **ChatGPT direct · Browser callback** to use
+your eligible ChatGPT plan, including Plus. **OpenAI API · API key** uses
+separate API billing.
 
 1. For Docker on the browser computer, leave port 1455 free before starting
    Compose. For a remote Docker host, run this on the **browser computer**
@@ -172,7 +163,7 @@ secret or third-party client ID is needed.
 
 #### API and local setup
 
-1. Choose OpenCode Console, OpenAI, OpenRouter, Local or Custom. Paste the
+1. Choose OpenCode Console, OpenAI API, OpenRouter, Local or Custom. Paste the
    provider key or finish typing and leave the key field. Shortlist lists
    models automatically. **Ops → Model connection** reopens the list using
    the saved key on the server. **Refresh models** retries discovery.
@@ -282,8 +273,12 @@ helper=$(mktemp) &&
   sh "$helper"
 ```
 
-For subsequent upgrades run `./upgrade.sh`. To enable tunnel-free login, persist
-`COMPOSE_PROFILES=codex` in `.env` first as described above. The helper checks the running
+For subsequent upgrades run `./upgrade.sh`. The upgrade starts the Codex
+launcher automatically and preserves existing connections and credentials.
+Older installations can leave `COMPOSE_PROFILES=codex` in `.env` unchanged.
+Choose or switch providers in **Ops → Model connection**.
+
+The helper checks the running
 PostgreSQL container, checkout and named data volume. It saves a private
 directory under `~/.local/share/shortlist-backups` (override with
 `SHORTLIST_BACKUPS`) containing the revision, project, original `.env`,

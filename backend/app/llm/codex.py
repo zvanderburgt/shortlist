@@ -12,7 +12,7 @@ from app.llm.plan import PlanError
 
 SOCKET = Path("/run/shortlist/codex.sock")
 VERSION = "0.177.4"
-UNAVAILABLE = "Private Codex runtime unavailable. Enable the codex Compose profile and retry."
+UNAVAILABLE = "Codex is unavailable. Check the codex service or choose another provider."
 UNSAFE = "Codex isolation could not be verified. Check the pinned runtime and policy."
 RECONNECT = "Sign in again with the private Codex device provider."
 DISABLED = """shell_tool unified_exec apps plugins multi_agent_v2 shell_snapshot sleep_tool

@@ -61,7 +61,6 @@ services:
       start_period: 15s
 
   codex:
-    profiles: ["codex"]
     networks: [codex_egress]
     build: ./codex
     restart: unless-stopped

@@ -350,6 +350,13 @@ it("loads only auth, health and connection until explicit test and save", async 
   const submit = await button("Test & save");
   expect(submit.disabled).toBe(true);
   expect(screen.queryByRole("navigation")).toBeNull();
+  for (const name of [
+    "ChatGPT via Codex · Device code",
+    "ChatGPT direct · Browser callback",
+    "OpenAI API · API key",
+  ]) {
+    expect(screen.getByRole("option", { name })).toBeTruthy();
+  }
   expect(
     calls.every((c) => ["/healthz", "/me", "/connection"].includes(c.path)),
   ).toBe(true);
@@ -665,7 +672,15 @@ it("shows the local device QR and clears the temporary code on cancel and comple
     await screen.findByLabelText("Provider"),
     "Codex · Device code",
   );
-  await user.click(await button("Get device code"));
+  const start = await button("Get device code");
+  await waitFor(() => expect(start.disabled).toBe(false));
+  expect(
+    calls.filter((c) => c.path.startsWith(path)).map((c) => [c.path, c.body]),
+  ).toEqual([[path, undefined]]);
+  expect(calls.some((c) => c.path.startsWith("/connection/models"))).toBe(
+    false,
+  );
+  await user.click(start);
   await screen.findByText("ABCD-1234");
   const qr = screen.getByTitle(
     "OpenAI device verification link",

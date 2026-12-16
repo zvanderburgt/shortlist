@@ -29,6 +29,7 @@ class UpgradeTest(unittest.TestCase):
             GIT_AUTHOR_EMAIL="test@local",
             GIT_COMMITTER_EMAIL="test@local",
         )
+        self.env.pop("COMPOSE_PROFILES", None)
         self.git("init", "-b", "main")
         (self.source / ".gitignore").write_text(".env\n")
         (self.source / "docker-compose.yml").write_text("old")
@@ -36,7 +37,7 @@ class UpgradeTest(unittest.TestCase):
         self.git("commit", "-m", "old deployment")
         self.git("clone", str(self.source), str(self.checkout))
         (self.checkout / ".env").write_text("KEEP=unchanged\n")
-        for name in ["start.sh", "upgrade.sh", "docker-compose.yml"]:
+        for name in ["start.sh", "upgrade.sh", "docker-compose.yml", ".env.example"]:
             shutil.copy2(ROOT / name, self.source / name)
         self.git("add", ".")
         self.git("commit", "-m", "upgrade")
@@ -88,9 +89,33 @@ esac
             capture_output=True,
         )
 
+    def assert_default_codex(self, directory):
+        compose = (directory / "docker-compose.yml").read_text()
+        self.assertIn("  codex:\n", compose)
+        self.assertNotIn("profiles:", compose)
+
+    def test_fresh_start(self):
+        result = subprocess.run(
+            ["./start.sh"],
+            cwd=self.source,
+            env=self.env | {"COMPOSE_PROJECT_NAME": "hermes"},
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_default_codex(self.source)
+        env = (self.source / ".env").read_text()
+        self.assertNotIn("COMPOSE_PROFILES", env)
+        self.assertIn("LLM_API_KEY=\n", env)
+        self.assertIn("MAX_DAILY_REQUESTS=0\n", env)
+        self.assertEqual(
+            (self.root / "log").read_text().strip(), "compose up --build --detach --wait"
+        )
+
     def test_upgrade(self):
         result = self.upgrade()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_default_codex(self.checkout)
         log = (self.root / "log").read_text()
         self.assertLess(log.index("pg_dump"), log.index("compose up"))
         self.assertEqual((self.checkout / ".env").read_text(), "KEEP=unchanged\n")
@@ -100,13 +125,13 @@ esac
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
         self.assertIn("Already at", self.upgrade().stdout)
 
-    def test_persistent_codex_profile(self):
+    def test_legacy_codex_profile(self):
         env = self.checkout / ".env"
         env.write_text("KEEP=unchanged\nCOMPOSE_PROFILES=codex\n")
         result = self.upgrade()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("COMPOSE_PROFILES=codex", env.read_text())
-        self.assertIn('profiles: ["codex"]', (self.checkout / "docker-compose.yml").read_text())
+        self.assert_default_codex(self.checkout)
         self.assertIn("compose up --build --detach --wait", (self.root / "log").read_text())
 
     def test_key_backup(self):
@@ -127,9 +152,7 @@ esac
             self.assertEqual((self.checkout / "docker-compose.yml").read_text(), "old")
         (self.checkout / "docker-compose.yml").write_text("local changes")
         self.assertNotEqual(self.upgrade().returncode, 0)
-        self.assertEqual(
-            (self.checkout / "docker-compose.yml").read_text(), "local changes"
-        )
+        self.assertEqual((self.checkout / "docker-compose.yml").read_text(), "local changes")
         self.assertNotIn("compose up", (self.root / "log").read_text())
 
 
