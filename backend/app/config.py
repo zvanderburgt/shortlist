@@ -78,6 +78,7 @@ class Settings(BaseSettings):
     llm_fast_model: str = "gpt-4o-mini"
     llm_deep_model: str = "gpt-4o"
     llm_custom_headers_json: str = Field(default="{}", repr=False)
+    claim_extraction_timeout_seconds: float = Field(default=240.0, gt=0)
     llm_timeout_seconds: float = Field(default=60.0, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
     llm_model_pricing_json: str = "{}"

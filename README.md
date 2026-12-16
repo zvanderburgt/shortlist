@@ -429,7 +429,19 @@ combined. In particular, check for restarts under Caddy's 48 MiB cap.
   accounting, Docker boot, Proxmox, Tailscale and physical devices remain
   live checks. No provider was charged.
 
-### Location and salary scoring
+### Roles, location and salary scoring
+
+The local role list includes healthcare, trades, education, logistics, finance,
+software and other fields. Enter any custom title. Related titles are optional
+and do not imply qualifications or licences.
+
+**Use my location** requests one browser location fix after a click. It
+requires a secure browser context (normally HTTPS or localhost). Shortlist
+downloads the city list and compares distances in the browser. The app sends
+only the selected town when you save. Check the suggestion before saving.
+The nearest listed city must be within 50 km and the reported accuracy must
+be 50 km or better. Over HTTP, select a city under **Preferred locations**
+and click its **Use** button under Hometown, or type a town manually.
 
 Search or enter custom roles and locations, then press Enter or choose an
 option. Adjacent suggestions count only when added. Annual CAD salary accepts
@@ -449,6 +461,21 @@ your hometown. The catalog adapts [GeoNames](https://www.geonames.org/export/)
 under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 It filters populated places by size with broader Ontario coverage, deduplicates
 labels and rounds coordinates. This data retains its separate license.
+
+### Resume extraction and timeouts
+
+The UI starts extraction with a confirmed preview and checks the status
+every 1.5 seconds. Repeated starts for the same in-flight request share the
+run. The single API worker keeps progress in memory. Restarting the API
+interrupts pending work. Saved previews and completed drafts survive.
+If you lose the page, check **Review claims** before retrying from **Saved resumes**.
+
+The Fast model gets up to 240 seconds per generation for extraction, including
+a separate deadline for any JSON repair. Override with
+`CLAIM_EXTRACTION_TIMEOUT_SECONDS`. Other tasks keep `LLM_TIMEOUT_SECONDS`.
+Shortlist does not automatically resend an extraction after a model timeout.
+Check **Ops** for the recorded failure and consider lowering Fast thinking.
+The synchronous endpoint below remains available to API clients.
 
 ## Demo: Privacy-Safe Resume Claim Intake API (Session 2)
 

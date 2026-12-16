@@ -203,12 +203,15 @@ class OpenAICompatClient:
         model_id: str,
         slot: Literal["fast", "deep"],
         conversation: str,
+        timeout_seconds: float | None,
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
         prompt_version: str | None,
         prompt_hash: str | None,
     ) -> tuple[AttemptOutcome, int]:
         cfg = self._settings.for_slot(slot)
+        if timeout_seconds is not None:
+            cfg = cfg.model_copy(update={"llm_timeout_seconds": timeout_seconds})
         mode = cfg.llm_deep_thinking if slot == "deep" else cfg.llm_fast_thinking
         grant = None
         if cfg.plan_slot:
@@ -255,7 +258,8 @@ class OpenAICompatClient:
                                 cfg, user_id, model_id, mode, messages, response_schema
                             )
                         else:
-                            body = await plan.stream(client, token, payload)
+                            async with asyncio.timeout(timeout_seconds):
+                                body = await plan.stream(client, token, payload)
                     except plan.PlanError as exc:
                         in_tok, out_tok = _extract_usage_tokens({"usage": exc.usage})
                         await self._ledger.finalize_attempt(
@@ -274,7 +278,8 @@ class OpenAICompatClient:
                         raise
                     latency_ms = int((time.monotonic() - started) * 1000)
                 else:
-                    response = await client.post(url, headers=headers, json=payload)
+                    async with asyncio.timeout(timeout_seconds):
+                        response = await client.post(url, headers=headers, json=payload)
                     latency_ms = int((time.monotonic() - started) * 1000)
 
                 if cfg.plan_slot or response.status_code == 200:
@@ -350,7 +355,11 @@ class OpenAICompatClient:
                     status_code=response.status_code,
                 )
 
-                if response.status_code in _RETRYABLE_STATUS_CODES and attempt < max_attempts - 1:
+                if (
+                    response.status_code in _RETRYABLE_STATUS_CODES
+                    and attempt < max_attempts - 1
+                    and not (response.status_code == 504 and timeout_seconds is not None)
+                ):
                     delay = _compute_backoff_seconds(attempt, response.headers.get("Retry-After"))
                     await self._sleep(delay)
                     continue
@@ -363,7 +372,7 @@ class OpenAICompatClient:
                     error_code=error_code,
                 )
 
-            except httpx.TimeoutException as exc:
+            except (httpx.TimeoutException, TimeoutError) as exc:
                 latency_ms = int((time.monotonic() - started) * 1000)
                 await self._ledger.finalize_attempt(
                     run_id,
@@ -382,7 +391,8 @@ class OpenAICompatClient:
                     model_id=model_id,
                     attempt=attempts_made,
                 )
-                if attempt < max_attempts - 1:
+                # Do not repeat a long extraction that the provider may already have billed.
+                if timeout_seconds is None and attempt < max_attempts - 1:
                     await self._sleep(_compute_backoff_seconds(attempt, None))
                     continue
                 raise LLMRequestError(
@@ -468,6 +478,7 @@ class OpenAICompatClient:
         slot: Literal["fast", "deep"] = "fast",
         prompt_version: str | None = None,
         prompt_hash: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> StructuredCompletionResult[T]:
         """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
         configured_model = (
@@ -480,7 +491,10 @@ class OpenAICompatClient:
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(
             trust_env=not bool(self._settings.for_slot(slot).plan_slot),
-            timeout=httpx.Timeout(self._settings.llm_timeout_seconds),
+            timeout=httpx.Timeout(
+                self._settings.llm_timeout_seconds,
+                read=timeout_seconds or self._settings.llm_timeout_seconds,
+            ),
         )
 
         total_attempts = 0
@@ -502,6 +516,7 @@ class OpenAICompatClient:
                     model_id=model_id,
                     slot=slot,
                     conversation=conversation,
+                    timeout_seconds=timeout_seconds,
                     messages=current_messages,
                     response_schema=response_schema,
                     prompt_version=prompt_version,

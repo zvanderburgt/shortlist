@@ -35,6 +35,7 @@ def failure(status: int, error=None, usage=None):
         403: "This account, workspace or policy does not permit this request.",
         429: "Plan or app limit reached. Review usage in ChatGPT settings.",
         503: "Plan service unavailable. Try later.",
+        504: "The model timed out. Try a lower thinking level or another model.",
     }
     return PlanError(
         428 if status == 401 else status if status in hints else 502,

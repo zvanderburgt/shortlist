@@ -82,6 +82,8 @@ async def test_local_preferences_not_sent(test_env):
     factory, user, _, cfg = test_env
     async with _make_client_for_user(factory, user, cfg) as client, respx.mock() as router:
         assert "Kitchener, ON" in (await client.get("/api/profile/locations")).json()
+        centres = (await client.get("/api/profile/locations/centres")).json()
+        assert len(centres["Kitchener, ON"]) == 2
         saved = await client.put(
             "/api/profile",
             json={

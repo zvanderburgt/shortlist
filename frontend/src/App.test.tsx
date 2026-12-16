@@ -82,7 +82,8 @@ const data: Record<string, unknown> = {
     redacted_sha256: "edited",
   },
   "/intake/documents/doc/confirm": { confirmed_at: "today" },
-  "/intake/extract-claims": { claims: [{ ...claim, verified_by_user: false }] },
+  "/intake/extractions": { id: "run" },
+  "/intake/extractions/run": { pending: false },
   "/claims/C1/verify": claim,
   "/jobs/j/variants": [],
   "/jobs/j/tailor": draft,
@@ -130,6 +131,100 @@ afterEach(() => {
 });
 
 describe("Profile and claims", () => {
+  it("finds roles outside tech and offers adjacent choices from both targets", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const roles = await screen.findByRole("combobox", { name: "Target roles" });
+    await user.click(roles);
+    expect(screen.getByRole("option", { name: "Electrician" })).toBeTruthy();
+    await user.type(roles, "registered nur{ArrowDown}{Enter}");
+    await user.type(roles, "electrician{Enter}");
+    await user.click(await button("Registered Practical Nurse"));
+    await user.click(await button("Industrial Electrician"));
+    await user.click(await button(/Save & continue/));
+    expect(
+      calls.find((c) => c.path === "/profile" && c.body)?.body,
+    ).toMatchObject({
+      preferences: { target_roles: ["Registered Nurse", "Electrician"] },
+      expanded_roles: {
+        adjacent: ["Registered Practical Nurse", "Industrial Electrician"],
+      },
+    });
+  });
+
+  it("matches coordinates on-device only after a click and saves just the town", async () => {
+    const user = userEvent.setup();
+    const position = vi.fn((success) =>
+      success({
+        coords: { latitude: 43.656123, longitude: -79.387456, accuracy: 10 },
+      }),
+    );
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal(
+      "navigator",
+      Object.assign(Object.create(window.navigator), {
+        geolocation: { getCurrentPosition: position },
+      }),
+    );
+    responses["/profile/locations/centres"] = {
+      "Waterloo, ON": [43.46, -80.52],
+      "Toronto, ON": [43.65, -79.38],
+    };
+    render(<App />);
+    const locate = await button("Use my location");
+    expect(position).not.toHaveBeenCalled();
+    await user.click(locate);
+    await screen.findByText(/Nearest listed city/);
+    await user.click(await button(/Save & continue/));
+    expect(
+      calls.find((c) => c.path === "/profile" && c.body)?.body,
+    ).toMatchObject({ preferences: { hometown: "Toronto, ON" } });
+    expect(JSON.stringify(calls)).not.toContain("43.656123");
+  });
+
+  it("offers preferred cities on HTTP without requesting device location", async () => {
+    vi.stubGlobal("isSecureContext", false);
+    responses["/profile"] = {
+      ...profile,
+      preferences: {
+        ...profile.preferences,
+        target_locations: ["Waterloo, ON"],
+      },
+    };
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(await button("Use my location"));
+    await screen.findByText(/needs HTTPS/);
+    await user.click(await button("Use Waterloo, ON"));
+    expect(screen.getByLabelText<HTMLInputElement>("Hometown").value).toBe(
+      "Waterloo, ON",
+    );
+    expect(calls.some((c) => c.path.includes("centres"))).toBe(false);
+  });
+
+  it("keeps the saved preview editable after a timed-out extraction", async () => {
+    const user = userEvent.setup();
+    responses["/intake/extractions/run"] = Response.json(
+      { detail: "Fast model timed out." },
+      { status: 504 },
+    );
+    render(<App />);
+    await user.click(await button(/Save & continue/));
+    await user.type(screen.getByLabelText("Full name"), "Alex");
+    await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
+    await user.click(await button("Preview redactions"));
+    await user.type(await screen.findByLabelText("Redacted text"), ".");
+    await user.click(screen.getByLabelText(/I reviewed/));
+    await user.click(await button("Extract claims"));
+    await screen.findByText(/Fast model timed out/);
+    expect(
+      screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,
+    ).toBe("Built APIs.");
+    expect((await button("Extract claims")).disabled).toBe(true);
+    expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
+      1,
+    );
+  });
   it("requires fresh consent after each edit and sends the saved hash before verifying", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -152,8 +247,9 @@ describe("Profile and claims", () => {
       ".",
     );
     expect(extract.disabled).toBe(true);
-    expect(calls.some((c) => c.path.endsWith("extract-claims"))).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("extractions"))).toBe(false);
     await user.click(consent);
+    responses["/claims"] = [{ ...claim, verified_by_user: false }];
     await user.click(extract);
     await user.click(await button("Verify claim"));
     expect(await button("Unverify")).toBeTruthy();
@@ -162,7 +258,7 @@ describe("Profile and claims", () => {
       "scrub-preview",
       "redaction",
       "confirm",
-      "extract-claims",
+      "extractions",
     ]);
     expect(intake.at(-1)?.body).toEqual({
       source_doc_id: "doc",

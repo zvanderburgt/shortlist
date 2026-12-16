@@ -18,6 +18,7 @@ from app.api.claims import router as claims_router
 from app.api.connection import router as connection_router
 from app.api.device import Logins
 from app.api.device import router as device_router
+from app.api.intake import Extractions
 from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
 from app.api.ops import router as ops_router
@@ -76,6 +77,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await _app.state.extractions.close()
         await _app.state.devices.close()
         _app.state.signin.close()
         await dispose_engine()
@@ -135,6 +137,7 @@ def create_app() -> FastAPI:
             auth_mode=cfg.auth_mode,
         )
 
+    application.state.extractions = Extractions()
     application.state.devices = Logins()
     application.include_router(device_router)
     application.state.signin = SignIn()

@@ -1,66 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { Plus, Search, X } from "lucide-react";
 
-const families = [
-  [
-    "Full-Stack Developer",
-    "Backend Developer",
-    "Frontend Developer",
-    "Software Engineer",
-    "API Developer",
-  ],
-  [
-    "Backend Developer",
-    "Platform Engineer",
-    "Integration Engineer",
-    "Cloud Engineer",
-    "DevOps Engineer",
-    "Site Reliability Engineer",
-  ],
-  [
-    "Data Analyst",
-    "Business Analyst",
-    "Data Engineer",
-    "Analytics Engineer",
-    "Data Scientist",
-  ],
-  [
-    "AI Application Developer",
-    "Machine Learning Engineer",
-    "Data Scientist",
-    "Backend Developer",
-  ],
-  [
-    "Frontend Developer",
-    "UX Designer",
-    "Product Designer",
-    "UI Developer",
-    "Mobile Developer",
-  ],
-  ["Product Manager", "Project Manager", "Business Analyst", "Product Owner"],
-  ["QA Engineer", "Test Automation Engineer", "Software Engineer"],
-];
-export const roles = [...new Set(families.flat())];
-const fold = (s: string) =>
-  s
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .replace(/[^\p{L}\p{N}+#]/gu, "");
-export function suggestions(targets: string[], chosen: string[]) {
-  const exclude = new Set([...targets, ...chosen].map(fold));
-  const matches = families.filter((group) =>
-    targets.some((t) =>
-      group.some((r) => {
-        const stem = fold(r).replace(/developer$|engineer$/, "");
-        return fold(t).includes(stem);
-      }),
-    ),
-  );
-  return [...new Set(matches.flat())]
-    .filter((r) => !exclude.has(fold(r)))
-    .slice(0, 6);
-}
+import { fold, roles, roleAliases } from "./roles";
 
 export function Choices({
   label,
@@ -82,8 +23,20 @@ export function Choices({
     [open, show] = useState(false);
   const selected = new Set(values.map(fold));
   const q = query.trim();
+  const queryKey = fold(q);
+  const alias = options === roles ? roleAliases.get(queryKey) : undefined;
   const matches = options
-    .filter((v) => !selected.has(fold(v)) && fold(v).includes(fold(q)))
+    .filter(
+      (v) =>
+        !selected.has(fold(v)) &&
+        (fold(v).includes(queryKey) || fold(v) === alias),
+    )
+    .sort(
+      (a, b) =>
+        Number(fold(b) === alias) - Number(fold(a) === alias) ||
+        Number(fold(b).startsWith(queryKey)) -
+          Number(fold(a).startsWith(queryKey)),
+    )
     .slice(0, 7);
   const custom =
     q && !selected.has(fold(q)) && !matches.some((v) => fold(v) === fold(q));

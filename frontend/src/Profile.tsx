@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   ArrowRight,
   Check,
@@ -21,7 +21,8 @@ import {
   Profile,
   Run,
 } from "./api";
-import { Choices, roles, suggestions } from "./Choices";
+import { Choices } from "./Choices";
+import { roles, suggestions } from "./roles";
 import { Trail } from "./Trail";
 
 type Props = {
@@ -49,6 +50,132 @@ const levels = [
   "principal",
   "executive",
 ];
+function Hometown({
+  initial,
+  locations,
+  cities,
+}: {
+  initial: string;
+  locations: string[];
+  cities: string[];
+}) {
+  const [town, setTown] = useState(initial);
+  const [message, report] = useState("");
+  const [finding, busy] = useState(false);
+  const attempt = useRef(0);
+  function choose(value: string) {
+    attempt.current++;
+    busy(false);
+    setTown(value);
+    report("");
+  }
+  function locate() {
+    if (window.isSecureContext === false || !navigator.geolocation) {
+      report(
+        "Device location needs HTTPS or localhost. Select a preferred city or enter your hometown.",
+      );
+      return;
+    }
+    const id = ++attempt.current;
+    busy(true);
+    report("Finding the nearest Canadian city…");
+    navigator.geolocation.getCurrentPosition(
+      async ({ coords }) => {
+        if (id !== attempt.current) return;
+        try {
+          const centres = await api<Record<string, [number, number]>>(
+            "/profile/locations/centres",
+          );
+          if (id !== attempt.current) return;
+          const rad = Math.PI / 180;
+          let best = 50,
+            city = "";
+          for (const [label, [lat, lon]] of Object.entries(centres)) {
+            const h =
+              Math.sin(((lat - coords.latitude) * rad) / 2) ** 2 +
+              Math.cos(lat * rad) *
+                Math.cos(coords.latitude * rad) *
+                Math.sin(((lon - coords.longitude) * rad) / 2) ** 2;
+            const km = 12742 * Math.asin(Math.sqrt(h));
+            if (km < best) {
+              city = label;
+              best = km;
+            }
+          }
+          if (city && coords.accuracy <= 50000) {
+            setTown(city);
+            report("Nearest listed city. Check the match before saving.");
+          } else
+            report(
+              "No reliable nearby match. Select a city or enter your hometown.",
+            );
+        } catch {
+          if (id === attempt.current)
+            report("City list unavailable. Enter your hometown manually.");
+        } finally {
+          if (id === attempt.current) busy(false);
+        }
+      },
+      (error) => {
+        if (id !== attempt.current) return;
+        busy(false);
+        report(
+          error.code === 1
+            ? "Location permission denied. Select a city or enter your hometown."
+            : "Location unavailable. Try again or enter your hometown.",
+        );
+      },
+      { timeout: 10000, maximumAge: 300000 },
+    );
+  }
+  return (
+    <div className="picker">
+      <label>
+        Hometown
+        <input
+          name="hometown"
+          maxLength={150}
+          list="canadian-cities"
+          placeholder="Kitchener, ON"
+          value={town}
+          onChange={(e) => choose(e.target.value)}
+        />
+      </label>
+      <datalist id="canadian-cities">
+        {cities.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+      <div className="chips">
+        <button
+          type="button"
+          className="secondary"
+          disabled={finding}
+          onClick={locate}
+        >
+          Use my location
+        </button>
+        {locations
+          .filter((city) => cities.includes(city))
+          .map((city) => (
+            <button
+              key={city}
+              type="button"
+              className="secondary"
+              onClick={() => choose(city)}
+            >
+              Use {city}
+            </button>
+          ))}
+      </div>
+      <small role="status">
+        {message ||
+          "Shortlist matches your location in this browser. Only the city is saved."}
+      </small>
+    </div>
+  );
+}
+
 function Preferences({
   cities,
   profile,
@@ -110,7 +237,7 @@ function Preferences({
           values={targets}
           options={roles}
           change={setTargets}
-          placeholder="Search or type a custom role"
+          placeholder="Try nurse, electrician or any job title"
         />
         <Choices
           label="Preferred locations"
@@ -150,21 +277,11 @@ function Preferences({
         </div>
       )}
       <div className="columns">
-        <label>
-          Hometown
-          <input
-            name="hometown"
-            maxLength={150}
-            list="canadian-cities"
-            placeholder="Kitchener, ON"
-            defaultValue={p.hometown ?? ""}
-          />
-        </label>
-        <datalist id="canadian-cities">
-          {cities.map((c) => (
-            <option key={c} value={c} />
-          ))}
-        </datalist>
+        <Hometown
+          initial={p.hometown ?? ""}
+          cities={cities}
+          locations={locations}
+        />
         <div className="columns">
           <label>
             Soft radius
@@ -296,6 +413,7 @@ function Intake({
   run,
   done,
 }: Omit<Props, "next"> & { done: () => void }) {
+  const [elapsed, setElapsed] = useState<number>();
   const [draft, set] = useState<Preview>(),
     [confirmed, confirm] = useState(false);
   const [name, setName] = useState(""),
@@ -457,6 +575,12 @@ function Intake({
             />
             I reviewed the redacted text and approve sending it to the model.
           </label>
+          {elapsed !== undefined && (
+            <p role="status">
+              Waiting for the Fast model · {elapsed}s. Your preview is saved. A
+              full resume can take several minutes.
+            </p>
+          )}
           <div className="spread">
             <button
               className="secondary"
@@ -487,13 +611,36 @@ function Intake({
                     "/intake/documents/" + latest.source_doc_id + "/confirm",
                     body,
                   );
-                  const result = await api<{ claims: Claim[] }>(
-                    "/intake/extract-claims",
+                  const { id } = await api<{ id: string }>(
+                    "/intake/extractions",
                     { ...body, source_doc_id: latest.source_doc_id },
                   );
-                  patch({ claims: [...result.claims, ...data.claims] });
-                  change();
-                  done();
+                  const started = Date.now();
+                  setElapsed(0);
+                  try {
+                    let failures = 0;
+                    while (true) {
+                      try {
+                        const result = await api<{ pending: boolean }>(
+                          "/intake/extractions/" + id,
+                        );
+                        if (!result.pending) break;
+                        failures = 0;
+                      } catch (error) {
+                        if (error instanceof ApiError || ++failures >= 3)
+                          throw error;
+                      }
+                      await new Promise((resolve) =>
+                        window.setTimeout(resolve, 1500),
+                      );
+                      setElapsed(Math.floor((Date.now() - started) / 1000));
+                    }
+                    patch({ claims: await api<Claim[]>("/claims") });
+                    change();
+                    done();
+                  } finally {
+                    setElapsed(undefined);
+                  }
                 })
               }
             >

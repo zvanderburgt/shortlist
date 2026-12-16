@@ -106,3 +106,9 @@ async def update_profile(
 async def locations() -> list[str]:
     """No search queries or hometowns are transmitted to a geocoding service."""
     return list(CITIES)
+
+
+@router.get("/locations/centres")
+async def city_centres() -> dict[str, list[float]]:
+    """The browser matches a position locally. No coordinates are uploaded."""
+    return CITIES

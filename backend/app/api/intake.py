@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import uuid
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import delete, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import get_llm_client
+from app.api.deps import get_db_session_factory, get_llm_client
 from app.auth.deps import get_current_user
 from app.config import Settings
 from app.db.models import ProfileClaim, SourceDocument, User
@@ -259,6 +261,7 @@ async def extract_claims_from_confirmed_document(
 
     prompt = load_prompt("extract_claims", "v1")
     messages = prompt.render_messages(redacted_text=doc.redacted_text)
+    await db.commit()  # Release the connection while waiting for the model.
 
     try:
         completion = await llm_client.complete_structured(
@@ -270,6 +273,7 @@ async def extract_claims_from_confirmed_document(
             model=settings.llm_fast_model,
             prompt_version=prompt.version,
             prompt_hash=prompt.prompt_hash,
+            timeout_seconds=settings.claim_extraction_timeout_seconds,
         )
     except BudgetExceededError as exc:
         raise HTTPException(
@@ -277,10 +281,20 @@ async def extract_claims_from_confirmed_document(
             detail=str(exc),
         ) from exc
     except (StructuredOutputError, LLMRequestError) as exc:
+        if exc.error_code in {"timeout", "http_504"}:
+            raise HTTPException(
+                504,
+                "The Fast model timed out. Your reviewed resume is saved. "
+                "Try a lower thinking level or another Fast model, then review and retry.",
+            ) from None
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"LLM claim extraction failed ({exc.error_code}).",
         ) from exc
+
+    await db.refresh(doc, with_for_update=True)
+    if doc.redacted_sha256.lower() != body.redacted_sha256.lower() or not doc.confirmed_at:
+        raise HTTPException(409, "Resume changed during extraction. Review it and try again.")
 
     if body.replace_unverified_from_source:
         await db.execute(
@@ -306,8 +320,6 @@ async def extract_claims_from_confirmed_document(
         created_claims.append(claim)
 
     await db.commit()
-    for claim in created_claims:
-        await db.refresh(claim)
 
     logger.info(
         "resume_claims_extracted",
@@ -334,3 +346,85 @@ async def extract_claims_from_confirmed_document(
             latency_ms=completion.latency_ms,
         ),
     )
+
+
+class ExtractionRun(NamedTuple):
+    id: uuid.UUID
+    request: ExtractClaimsRequest
+    task: asyncio.Task[tuple[int, str] | None]
+
+
+class Extractions:
+    """One in-flight resume per user on the single API worker. Drafts live in SQL."""
+
+    def __init__(self):
+        self.runs: dict[uuid.UUID, ExtractionRun] = {}
+
+    async def close(self):
+        tasks = [run.task for run in self.runs.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self.runs.clear()
+
+
+@router.post("/extractions", status_code=202)
+async def begin_extraction(
+    request: Request,
+    body: ExtractClaimsRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
+    settings: Settings = Depends(configured),
+    llm_client: OpenAICompatClient = Depends(get_llm_client),
+):
+    owner = user.id
+    doc = await _get_owned_source_doc(db, user_id=owner, source_doc_id=body.source_doc_id)
+    if (
+        not body.confirm_redaction_reviewed
+        or not doc.confirmed_at
+        or doc.redacted_sha256 != body.redacted_sha256
+    ):
+        raise HTTPException(409, "Review and confirm the latest resume before extraction.")
+    runs = request.app.state.extractions.runs
+    current = runs.get(owner)
+    if current and not current.task.done():
+        if current.request == body:
+            return {"id": current.id}
+        raise HTTPException(409, "Another resume is being processed. Check Claims before retrying.")
+
+    async def extract():
+        try:
+            async with factory() as session:
+                principal = await session.get(User, owner)
+                if not principal:
+                    return 404, "Workspace unavailable."
+                await extract_claims_from_confirmed_document(
+                    body, principal, session, settings, llm_client
+                )
+            return None
+        except HTTPException as exc:
+            return exc.status_code, exc.detail
+        except Exception as exc:
+            logger.error("extraction_failed", error_type=type(exc).__name__)
+            return 500, "Extraction interrupted. Check your saved claims before retrying."
+
+    run_id = uuid.uuid4()
+    runs[owner] = ExtractionRun(run_id, body, asyncio.create_task(extract()))
+    return {"id": run_id}
+
+
+@router.get("/extractions/{run_id}")
+async def extraction_status(
+    run_id: uuid.UUID, request: Request, user: User = Depends(get_current_user)
+):
+    current = request.app.state.extractions.runs.get(user.id)
+    if not current or current.id != run_id:
+        raise HTTPException(404, "Extraction status expired. Check saved claims before retrying.")
+    task = current.task
+    if not task.done():
+        return {"pending": True}
+    error = task.result()
+    if error:
+        raise HTTPException(*error)
+    return {"pending": False}

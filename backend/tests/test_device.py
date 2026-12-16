@@ -303,3 +303,23 @@ async def test_device_error_is_actionable_and_private(workspace, runtime, caplog
         status = await client.get(PATH)
         assert "outbound HTTPS" in status.text
         assert CODE not in result.text + status.text + caplog.text
+
+
+async def test_slow_codex_turn_is_a_timeout_not_a_service_failure(
+    workspace, test_env, runtime, monkeypatch
+):
+    _, cfg = workspace
+    _, user, _, _ = test_env
+    codex.marker(cfg, user.id, "fast").touch()
+    cfg.plan_slot = "fast"
+    cfg.llm_timeout_seconds = 0.1
+    started = asyncio.Event()
+
+    async def wait_for_model(*args):
+        started.set()
+        await asyncio.sleep(3)
+
+    monkeypatch.setattr(codex, "run_turn", wait_for_model)
+    with pytest.raises(TimeoutError):
+        await codex.complete(cfg, user.id, "fast", "default", [], Probe)
+    assert started.is_set()

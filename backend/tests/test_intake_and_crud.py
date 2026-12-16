@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import httpx
@@ -24,7 +25,6 @@ Full-Stack Developer — Maple Cloud Systems (2022-2025)
 SKILLS
 Python, FastAPI, PostgreSQL, TypeScript, React, Docker
 """
-
 
 
 async def test_paste_scrub_confirm_extract_and_claim_review_flow(
@@ -317,3 +317,111 @@ async def test_extract_claims_budget_exceeded_returns_429(
             )
             assert resp.status_code == 429
             assert route.call_count == 0
+
+
+async def test_polled_extraction_slow_success_duplicate_and_stale_preview(test_env):
+    factory, user, _, settings = test_env
+    settings.llm_timeout_seconds = 0.01
+    settings.claim_extraction_timeout_seconds = 5
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed(request):
+        assert request.extensions["timeout"]["read"] == 5
+        assert b"taylor.chen@" not in request.content
+        started.set()
+        await release.wait()
+        result = {
+            "claims": [
+                {
+                    "category": "skill",
+                    "employer_or_context": "General Skills",
+                    "date_range": None,
+                    "claim_text": "Python",
+                }
+            ]
+        }
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(result)}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            },
+        )
+
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(settings.llm_base_url + "/chat/completions").mock(side_effect=delayed)
+        path = "/api/intake/extractions"
+        preview = (
+            await client.post(
+                "/api/intake/scrub-preview",
+                json={"raw_text": SYNTHETIC_RESUME_RAW, "full_name": "Taylor Chen"},
+            )
+        ).json()
+        doc = "/api/intake/documents/" + preview["source_doc_id"]
+        confirm = {
+            "redacted_sha256": preview["redacted_sha256"],
+            "confirm_redaction_reviewed": True,
+        }
+        body = confirm | {"source_doc_id": preview["source_doc_id"]}
+        assert (await client.post(path, json=body)).status_code == 409
+        await client.post(doc + "/confirm", json=confirm)
+
+        async def begin():
+            response = await client.post(path, json=body)
+            assert response.status_code == 202
+            await asyncio.wait_for(started.wait(), 2)
+            return path + "/" + response.json()["id"]
+
+        async def finish():
+            release.set()
+            await asyncio.wait_for(client._transport.app.state.extractions.runs[user.id].task, 2)
+
+        status = await begin()
+        assert (await client.get(status)).json() == {"pending": True}
+        assert await begin() == status
+        await finish()
+        assert route.call_count == 1
+        assert (await client.get(status)).json() == {"pending": False}
+        claims = (await client.get("/api/claims")).json()
+        assert len(claims) == 1 and not claims[0]["verified_by_user"]
+        started.clear()
+        release.clear()
+        status = await begin()
+        await client.patch(doc + "/redaction", json={"redacted_text": "Different text"})
+        await finish()
+        assert (await client.get(status)).status_code == 409
+        assert (await client.get("/api/claims")).json() == claims
+
+
+async def test_extraction_timeout_is_actionable_and_does_not_repeat(test_env):
+    factory, user, _, settings = test_env
+    settings.llm_max_retries = 2
+    settings.claim_extraction_timeout_seconds = 0.05
+
+    async def slow(request):
+        await asyncio.sleep(5)
+
+    async with (
+        _make_client_for_user(factory, user, settings) as client,
+        respx.mock(assert_all_called=False) as router,
+    ):
+        router.post(settings.llm_base_url + "/chat/completions").mock(side_effect=slow)
+        preview = (
+            await client.post(
+                "/api/intake/scrub-preview",
+                json={"raw_text": SYNTHETIC_RESUME_RAW, "full_name": "Taylor Chen"},
+            )
+        ).json()
+        doc = "/api/intake/documents/" + preview["source_doc_id"]
+        body = {
+            "source_doc_id": preview["source_doc_id"],
+            "redacted_sha256": preview["redacted_sha256"],
+            "confirm_redaction_reviewed": True,
+        }
+        result = await asyncio.wait_for(client.post("/api/intake/extract-claims", json=body), 2)
+        assert result.status_code == 504 and "Fast model timed out" in result.text
+        assert (await client.get(doc)).json()["redacted_text"] == preview["redacted_text"]
+        assert not (await client.get("/api/claims")).json()
+        usage = (await client.get("/api/ops/llm-usage")).json()
+        assert usage["daily_requests"] == 1 and usage["recent_runs"][0]["status"] == "timeout"
