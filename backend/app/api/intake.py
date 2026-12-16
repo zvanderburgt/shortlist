@@ -21,6 +21,7 @@ from app.db.session import get_db
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMRequestError, StructuredOutputError
 from app.llm.openai_compat import OpenAICompatClient
+from app.llm.pricing import is_go
 from app.prompts.loader import load_prompt
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import (
@@ -281,11 +282,18 @@ async def extract_claims_from_confirmed_document(
             detail=str(exc),
         ) from exc
     except (StructuredOutputError, LLMRequestError) as exc:
-        if exc.error_code in {"timeout", "http_504"}:
+        if exc.error_code in {"timeout", "http_408", "http_504"}:
+            provider = "OpenCode Go" if is_go(settings.llm_base_url) else "the Fast provider"
+            if exc.error_code == "timeout":
+                reason = f"The Fast model timed out while Shortlist waited for {provider}."
+            else:
+                code = exc.error_code.removeprefix("http_")
+                reason = f"The request to {provider} returned HTTP {code} from upstream."
             raise HTTPException(
                 504,
-                "The Fast model timed out. Your reviewed resume is saved. "
-                "Try a lower thinking level or another Fast model, then review and retry.",
+                f"{reason} Your reviewed resume is saved. "
+                "Try a lower thinking level or another Fast model in Ops → Model connection, "
+                "then review and retry.",
             ) from None
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,

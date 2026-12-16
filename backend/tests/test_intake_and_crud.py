@@ -6,11 +6,13 @@ import asyncio
 import json
 
 import httpx
+import pytest
 import respx
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.db.models import User
+from app.llm.pricing import GO_URL
 from tests.conftest import _make_client_for_user
 
 SYNTHETIC_RESUME_RAW = """Taylor Chen
@@ -321,6 +323,9 @@ async def test_extract_claims_budget_exceeded_returns_429(
 
 async def test_polled_extraction_slow_success_duplicate_and_stale_preview(test_env):
     factory, user, _, settings = test_env
+    settings.llm_base_url = GO_URL
+    settings.llm_fast_model = "deepseek-v4.1-flash"
+    settings.llm_fast_thinking = "low"
     settings.llm_timeout_seconds = 0.01
     settings.claim_extraction_timeout_seconds = 5
     started = asyncio.Event()
@@ -328,6 +333,10 @@ async def test_polled_extraction_slow_success_duplicate_and_stale_preview(test_e
 
     async def delayed(request):
         assert request.extensions["timeout"]["read"] == 5
+        assert request.headers["x-opencode-session"]
+        assert request.headers["user-agent"].startswith("Shortlist/")
+        assert json.loads(request.content)["reasoning_effort"] == "low"
+        await asyncio.sleep(0.03)
         assert b"taylor.chen@" not in request.content
         started.set()
         await release.wait()
@@ -425,3 +434,33 @@ async def test_extraction_timeout_is_actionable_and_does_not_repeat(test_env):
         assert not (await client.get("/api/claims")).json()
         usage = (await client.get("/api/ops/llm-usage")).json()
         assert usage["daily_requests"] == 1 and usage["recent_runs"][0]["status"] == "timeout"
+
+
+@pytest.mark.parametrize("code", [408, 504])
+async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code):
+    factory, user, _, settings = test_env
+    settings.llm_base_url = GO_URL
+    settings.llm_max_retries = 2
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(GO_URL + "/chat/completions").respond(
+            code, text="private upstream error"
+        )
+        preview = (
+            await client.post(
+                "/api/intake/scrub-preview",
+                json={"raw_text": SYNTHETIC_RESUME_RAW, "full_name": "Taylor Chen"},
+            )
+        ).json()
+        result = await client.post(
+            "/api/intake/extract-claims",
+            json={
+                "source_doc_id": preview["source_doc_id"],
+                "redacted_sha256": preview["redacted_sha256"],
+                "confirm_redaction_reviewed": True,
+            },
+        )
+        assert result.status_code == 504 and route.call_count == 1
+        assert f"OpenCode Go returned HTTP {code}" in result.text
+        assert "private upstream error" not in result.text
+        run = (await client.get("/api/ops/llm-usage")).json()["recent_runs"][0]
+        assert run["opencode_go"] and run["error_code"] == f"http_{code}"
