@@ -19,7 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
 from app.llm import codex, plan
-from app.llm.catalog import provider
+from app.llm.catalog import provider, supports_claim_thinking_toggle
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
@@ -71,6 +71,8 @@ def _extract_message_content(body: dict[str, Any]) -> str:
     first = choices[0]
     if not isinstance(first, dict):
         raise StructuredOutputError("Invalid LLM choice payload", error_code="invalid_choice")
+    if first.get("finish_reason") in ("length", "max_tokens"):
+        raise StructuredOutputError("Model reached output limit", error_code="output_limit")
     message = first.get("message")
     if not isinstance(message, dict):
         raise StructuredOutputError("LLM choice missing message", error_code="missing_message")
@@ -104,6 +106,7 @@ class AttemptOutcome:
     """Result of one HTTP attempt (already recorded in llm_runs)."""
 
     raw_content: str
+    at_limit: bool
     input_tokens: int
     output_tokens: int
     cost_usd: Decimal
@@ -187,7 +190,10 @@ class OpenAICompatClient:
         if task_type == "connection_test":
             estimate_out = 2048 if mode == "default" or thinking else 256
             estimated_tokens += len(json.dumps(payload["response_format"]))
-        elif thinking:
+        elif thinking or (
+            task_type in ("extract_claims", "extract_claims:repair")
+            and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
+        ):
             estimate_out = 8192
         if estimate_out:
             limit = "max_completion_tokens" if vendor == "openai" or modern else "max_tokens"
@@ -203,6 +209,7 @@ class OpenAICompatClient:
         model_id: str,
         slot: Literal["fast", "deep"],
         conversation: str,
+        disable_thinking: bool,
         timeout_seconds: float | None,
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
@@ -213,6 +220,14 @@ class OpenAICompatClient:
         if timeout_seconds is not None:
             cfg = cfg.model_copy(update={"llm_timeout_seconds": timeout_seconds})
         mode = cfg.llm_deep_thinking if slot == "deep" else cfg.llm_fast_thinking
+        if (
+            disable_thinking
+            and slot == "fast"
+            and not cfg.plan_slot
+            and task_type in ("extract_claims", "extract_claims:repair")
+            and supports_claim_thinking_toggle(cfg.llm_base_url, model_id)
+        ):
+            mode = "disabled"
         grant = None
         if cfg.plan_slot:
             if not cfg.codex_device:
@@ -307,9 +322,14 @@ class OpenAICompatClient:
 
                     in_tok, out_tok = _extract_usage_tokens(body)
                     cost = compute_cost_usd(model_id, in_tok, out_tok, cfg)
+                    at_limit = not cfg.plan_slot and estimate_out > 0 and out_tok >= estimate_out
                     try:
                         raw_content = _extract_message_content(body)
                     except StructuredOutputError as exc:
+                        if at_limit and exc.error_code == "empty_content":
+                            exc = StructuredOutputError(
+                                "Model reached output limit", error_code="output_limit"
+                            )
                         await self._ledger.finalize_attempt(
                             run_id,
                             status="validation_error",
@@ -320,12 +340,13 @@ class OpenAICompatClient:
                             error_code=exc.error_code,
                         )
                         finalized = True
-                        raise
+                        raise exc
                     # Caller finalizes as succeeded or validation_error after Pydantic validation
                     finalized = True
                     return (
                         AttemptOutcome(
                             raw_content=raw_content,
+                            at_limit=at_limit,
                             input_tokens=in_tok,
                             output_tokens=out_tok,
                             cost_usd=cost,
@@ -478,6 +499,7 @@ class OpenAICompatClient:
         slot: Literal["fast", "deep"] = "fast",
         prompt_version: str | None = None,
         prompt_hash: str | None = None,
+        disable_thinking: bool = False,
         timeout_seconds: float | None = None,
     ) -> StructuredCompletionResult[T]:
         """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
@@ -516,6 +538,7 @@ class OpenAICompatClient:
                     model_id=model_id,
                     slot=slot,
                     conversation=conversation,
+                    disable_thinking=disable_thinking,
                     timeout_seconds=timeout_seconds,
                     messages=current_messages,
                     response_schema=response_schema,
@@ -565,6 +588,9 @@ class OpenAICompatClient:
                         latency_ms=total_latency_ms,
                     )
 
+                # Some gateways omit finish_reason even when the completion was cut off.
+                if outcome.at_limit and error_code == "invalid_json":
+                    error_code = "output_limit"
                 await self._ledger.finalize_attempt(
                     outcome.run_id,
                     status="validation_error",
@@ -583,6 +609,8 @@ class OpenAICompatClient:
                     pass_idx=pass_idx,
                 )
 
+                if error_code == "output_limit":
+                    raise StructuredOutputError("Model reached output limit", error_code=error_code)
                 if pass_idx == 0 and task_type != "connection_test":
                     repair_used = True
                     current_messages = [

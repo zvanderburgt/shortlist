@@ -120,7 +120,15 @@ export function App() {
           api<string[]>("/profile/locations"),
         ],
       );
-      setData({ profile, claims, docs, jobs, usage, locations });
+      setData({
+        profile,
+        claims,
+        docs,
+        jobs,
+        usage,
+        locations,
+        canSkipClaimThinking: status.can_skip_claim_thinking,
+      });
       setLocked(false);
     });
   }

@@ -21,6 +21,7 @@ interface ProviderInfo {
   llm_keyless_local: boolean;
 }
 export interface ConnectionInfo extends ProviderInfo {
+  can_skip_claim_thinking?: boolean;
   providers?: Record<string, ProviderInfo>;
   fast_id?: string;
   deep_id?: string;

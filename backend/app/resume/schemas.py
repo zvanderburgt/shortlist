@@ -100,6 +100,7 @@ class ExtractClaimsRequest(BaseModel):
     redacted_sha256: str = Field(min_length=64, max_length=64)
     confirm_redaction_reviewed: bool
     replace_unverified_from_source: bool = False
+    disable_thinking: bool = False
 
 
 class ExtractedClaimItem(BaseModel):

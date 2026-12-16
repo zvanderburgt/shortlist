@@ -32,6 +32,10 @@ def base(url: str) -> str:
     return url.rstrip("/").removesuffix("/chat/completions").rstrip("/")
 
 
+def supports_claim_thinking_toggle(url: str, model: str) -> bool:
+    return provider(url) == "opencode-go" and model == "deepseek-v4.1-flash"
+
+
 def provider(url: str) -> str:
     return PROVIDERS.get(base(url), "custom")
 

@@ -464,6 +464,14 @@ labels and rounds coordinates. This data retains its separate license.
 
 ### Resume extraction and timeouts
 
+With OpenCode Go and DeepSeek V4.1 Flash selected for Fast, the resume preview
+defaults to **Skip DeepSeek thinking** to leave more of the 8,192 output tokens
+for claims. Uncheck it to use your saved Fast setting. Other tasks keep their
+usual settings. If the model reports truncation or returns incomplete JSON at
+the cap, Ops shows `output_limit`. Shortlist keeps the preview and skips the
+automatic repair. Review the text and retry with thinking off or another Fast model.
+
+
 The UI starts extraction with a confirmed preview and checks the status
 every 1.5 seconds. Repeated starts for the same in-flight request share the
 run. The single API worker keeps progress in memory. Restarting the API

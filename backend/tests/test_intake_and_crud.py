@@ -464,3 +464,60 @@ async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code
         assert "private upstream error" not in result.text
         run = (await client.get("/api/ops/llm-usage")).json()["recent_runs"][0]
         assert run["opencode_go"] and run["error_code"] == f"http_{code}"
+
+
+@pytest.mark.parametrize(
+    "reason,content,tokens",
+    [
+        (None, '{"claims":[', 8192),
+        (None, None, 8192),
+        ("length", "", 8000),
+        (
+            "stop",
+            '{"claims":[{"category":"skill","claim_text":"Python",'
+            '"employer_or_context":"General Skills","date_range":null}]}',
+            8192,
+        ),
+    ],
+)
+async def test_go_claim_output_limit_and_thinking_override(test_env, reason, content, tokens):
+    factory, user, _, settings = test_env
+    settings.llm_base_url = GO_URL
+    settings.llm_fast_model = "deepseek-v4.1-flash"
+    settings.llm_fast_thinking = "low"
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(GO_URL + "/chat/completions").respond(
+            200,
+            json={
+                "choices": [{"message": {"content": content}, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 3293, "completion_tokens": tokens},
+            },
+        )
+        preview = (
+            await client.post(
+                "/api/intake/scrub-preview",
+                json={"raw_text": SYNTHETIC_RESUME_RAW, "full_name": "Taylor Chen"},
+            )
+        ).json()
+        result = await client.post(
+            "/api/intake/extract-claims",
+            json={
+                "source_doc_id": preview["source_doc_id"],
+                "redacted_sha256": preview["redacted_sha256"],
+                "confirm_redaction_reviewed": True,
+                "disable_thinking": True,
+            },
+        )
+        assert route.call_count == 1
+        payload = json.loads(route.calls[0].request.content)
+        assert payload["thinking"] == {"type": "disabled"}
+        assert "reasoning_effort" not in payload and payload["max_tokens"] == 8192
+        assert settings.llm_fast_thinking == "low"
+        (run,) = (await client.get("/api/ops/llm-usage")).json()["recent_runs"]
+        assert run["output_tokens"] == tokens
+        if reason == "stop":
+            assert result.status_code == 201
+        else:
+            assert result.status_code == 502 and "output limit" in result.text
+            assert run["error_code"] == "output_limit"
+            assert not (await client.get("/api/claims")).json()

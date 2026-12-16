@@ -204,6 +204,7 @@ describe("Profile and claims", () => {
 
   it("keeps the saved preview editable after a timed-out extraction", async () => {
     const user = userEvent.setup();
+    responses["/connection"] = { ready: true, can_skip_claim_thinking: true };
     responses["/intake/extractions/run"] = Response.json(
       { detail: "Fast model timed out." },
       { status: 504 },
@@ -217,6 +218,13 @@ describe("Profile and claims", () => {
     await user.click(screen.getByLabelText(/I reviewed/));
     await user.click(await button("Extract claims"));
     await screen.findByText(/Fast model timed out/);
+    expect(
+      screen.getByLabelText<HTMLInputElement>(/Skip DeepSeek thinking/).checked,
+    ).toBe(true);
+    expect(
+      calls.find((c) => c.path === "/intake/extractions")?.body
+        ?.disable_thinking,
+    ).toBe(true);
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,
     ).toBe("Built APIs.");

@@ -413,6 +413,7 @@ function Intake({
   run,
   done,
 }: Omit<Props, "next"> & { done: () => void }) {
+  const [skipThinking, setSkipThinking] = useState(true);
   const [elapsed, setElapsed] = useState<number>();
   const [draft, set] = useState<Preview>(),
     [confirmed, confirm] = useState(false);
@@ -567,6 +568,17 @@ function Intake({
               )}
             </div>
           </details>
+          {data.canSkipClaimThinking && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={skipThinking}
+                onChange={(e) => setSkipThinking(e.target.checked)}
+              />
+              Skip DeepSeek thinking for claim extraction to leave more room for
+              claims. Your saved Fast setting stays the same.
+            </label>
+          )}
           <label className="check">
             <input
               type="checkbox"
@@ -613,7 +625,13 @@ function Intake({
                   );
                   const { id } = await api<{ id: string }>(
                     "/intake/extractions",
-                    { ...body, source_doc_id: latest.source_doc_id },
+                    {
+                      ...body,
+                      source_doc_id: latest.source_doc_id,
+                      ...(data.canSkipClaimThinking && skipThinking
+                        ? { disable_thinking: true }
+                        : {}),
+                    },
                   );
                   const started = Date.now();
                   setElapsed(0);

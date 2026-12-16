@@ -134,6 +134,7 @@ export interface Usage {
   }[];
 }
 export interface Data {
+  canSkipClaimThinking?: boolean;
   locations: string[];
   profile: Profile;
   docs: DocumentInfo[];

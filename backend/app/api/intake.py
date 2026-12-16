@@ -275,6 +275,7 @@ async def extract_claims_from_confirmed_document(
             prompt_version=prompt.version,
             prompt_hash=prompt.prompt_hash,
             timeout_seconds=settings.claim_extraction_timeout_seconds,
+            disable_thinking=body.disable_thinking,
         )
     except BudgetExceededError as exc:
         raise HTTPException(
@@ -282,6 +283,13 @@ async def extract_claims_from_confirmed_document(
             detail=str(exc),
         ) from exc
     except (StructuredOutputError, LLMRequestError) as exc:
+        if exc.error_code == "output_limit":
+            raise HTTPException(
+                502,
+                "The Fast model reached its output limit before returning complete claims. "
+                "Your preview is saved. No partial claims were added. Try skipping thinking "
+                "if available, or select another Fast model in Ops → Model connection.",
+            ) from None
         if exc.error_code in {"timeout", "http_408", "http_504"}:
             provider = "OpenCode Go" if is_go(settings.llm_base_url) else "the Fast provider"
             if exc.error_code == "timeout":
