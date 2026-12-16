@@ -141,7 +141,11 @@ separate API billing.
    same address and port throughout sign-in. The reverse proxy must
    preserve the original Host and must not log request bodies. Keep port 1455 private. On the browser
    computer, make sure no unrelated service is listening on that port.
-2. Choose **Continue with ChatGPT**, approve access and keep the original
+2. The **ChatGPT return URL** box appears below **Continue with ChatGPT**
+   before sign-in. If it is missing, hard-refresh the page after upgrading.
+   If the old interface persists, run `./start.sh` from the upgraded checkout
+   to rebuild the services, then reload. Start a fresh sign-in after a reload.
+   Choose **Continue with ChatGPT**, approve access and keep the original
    setup tab open. [OpenAI's redirect](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)
    goes to the browser computer. Local installations and existing SSH
    forwards can complete automatically. On a remote installation the

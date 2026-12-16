@@ -7,6 +7,9 @@
 
 	handle {
 		root * /srv
+		# Revalidate the app shell after upgrades, including SPA routes.
+		@shell not path /assets/*
+		header @shell Cache-Control "no-store"
 		try_files {path} /index.html
 		file_server
 	}

@@ -424,6 +424,12 @@ async def test_untrusted_http_gets_no_paste_option(workspace, host):
         try:
             start = await client.post(PATH + "/start", json={}, headers=headers)
             assert start.status_code == 200 and "manual_proof" not in start.json()
+            assert "Tailscale IP" in start.json()["manual_problem"]
+            mismatch = await client.post(
+                PATH + "/start", json={}, headers=headers | {"Host": "proxy.internal"}
+            )
+            assert "manual_proof" not in mismatch.json()
+            assert "proxy" in mismatch.json()["manual_problem"]
             assert (
                 await client.post(PATH + "/callback", json={}, headers=headers)
             ).status_code == 403

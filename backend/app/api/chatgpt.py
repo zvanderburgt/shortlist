@@ -284,7 +284,22 @@ def registration(
 
 @router.post("/{slot}/start")
 async def start(request: Request, grant: Grant = Depends(registration)):
-    return await request.app.state.signin.start(grant, private_origin(request))
+    origin = private_origin(request)
+    result = await request.app.state.signin.start(grant, origin)
+    if not origin:
+        browser = request.headers.get("origin")
+        host = request.headers.get("host")
+        if not browser or browser == "null":
+            message = "The browser origin is missing. Open Shortlist directly in a new tab."
+        elif browser not in (f"http://{host}", f"https://{host}"):
+            message = "The proxy must preserve the original Shortlist hostname and port."
+        else:
+            message = (
+                "Open Shortlist directly using its Tailscale IP, full .ts.net name, "
+                "private HTTPS address or localhost. Start a new sign-in there."
+            )
+        result["manual_problem"] = "Pasting is disabled. " + message
+    return result
 
 
 @router.post("/{slot}/callback")

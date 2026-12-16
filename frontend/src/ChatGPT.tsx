@@ -34,7 +34,8 @@ export function ChatGPT({
   const [error, report] = useState("");
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState("");
-  const proof = useRef("");
+  const [proof, setProof] = useState("");
+  const [problem, setProblem] = useState("");
   const callback = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const latest = useRef(0);
@@ -51,8 +52,10 @@ export function ChatGPT({
     setSession(value);
     change(value.connected && !value.pending);
     if (!value.pending) {
-      proof.current = "";
+      if (callback.current) callback.current.value = "";
+      setProof("");
       setLink("");
+      setProblem("");
     }
     if (value.welcome) dialog.current?.showModal();
   }
@@ -77,7 +80,7 @@ export function ChatGPT({
   }, [path, busy]);
   async function deliver() {
     const input = callback.current;
-    if (!input || !proof.current || busy) return;
+    if (!input || !proof || busy) return;
     const url = input.value.trim();
     input.value = "";
     if (!url) return;
@@ -91,8 +94,8 @@ export function ChatGPT({
     setBusy(true);
     report("");
     try {
-      await api(path + "/callback", { url, proof: proof.current });
-      proof.current = "";
+      await api(path + "/callback", { url, proof });
+      setProof("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) lock();
       else
@@ -104,7 +107,9 @@ export function ChatGPT({
     }
   }
   async function action(start: boolean) {
-    proof.current = "";
+    setProof("");
+    setProblem("");
+    setLink("");
     if (callback.current) callback.current.value = "";
     latest.current++;
     report("");
@@ -114,11 +119,18 @@ export function ChatGPT({
     if (tab) tab.opener = null;
     try {
       if (start) {
-        const { authorization_url, manual_proof } = await api<{
+        const { authorization_url, manual_proof, manual_problem } = await api<{
           authorization_url: string;
           manual_proof?: string;
+          manual_problem?: string;
         }>(path + "/start", {});
-        proof.current = manual_proof ?? "";
+        setProof(manual_proof ?? "");
+        setProblem(
+          manual_problem ??
+            (manual_proof
+              ? ""
+              : "The server did not enable pasting. Check that the API was upgraded and open Shortlist using its Tailscale IP."),
+        );
         setLink(authorization_url);
         if (tab) tab.location.replace(authorization_url);
       } else {
@@ -174,55 +186,60 @@ export function ChatGPT({
           </button>
         )}
       </div>
-      {session.pending && (
-        <p role="status">
-          Waiting for sign-in…{" "}
-          {link && (
-            <a href={link} target="_blank" rel="noreferrer">
-              Open sign-in
-            </a>
-          )}
-        </p>
-      )}
-      {session.pending &&
-        (proof.current ? (
-          <div className="stack">
-            <label>
-              ChatGPT return URL
-              <input
-                ref={callback}
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="Paste the full localhost callback URL"
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void deliver();
-                  }
-                }}
-              />
-            </label>
+      {(!session.connected || session.pending || link) && (
+        <div className="stack">
+          <label>
+            ChatGPT return URL
+            <input
+              ref={callback}
+              type="password"
+              disabled={busy || !proof}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={
+                proof
+                  ? "Paste the full localhost callback URL"
+                  : "Start sign-in in this tab to enable pasting"
+              }
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  void deliver();
+                }
+              }}
+            />
+          </label>
+          {proof ? (
             <small>
-              Only paste the URL from the sign-in you just started. Keep it
-              private. If you refreshed this tab or five minutes have passed,
-              choose Continue with ChatGPT again and use the new address.
+              Paste the complete address from the localhost tab, even if that
+              page failed to load. Keep the address private.
             </small>
+          ) : problem ? (
+            <p className="warning" role="alert">
+              {problem}
+            </p>
+          ) : session.pending && !busy && !link ? (
+            <p role="status">
+              This tab has no active return link. Choose Continue with ChatGPT
+              here to start again.
+            </p>
+          ) : null}
+          <div className="spread">
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !proof}
               onClick={() => void deliver()}
             >
               Finish sign-in
             </button>
+            {link && (
+              <a href={link} target="_blank" rel="noreferrer">
+                Open sign-in
+              </a>
+            )}
           </div>
-        ) : (
-          <p>
-            Start a new sign-in using your Tailscale IP or full .ts.net name,
-            private HTTPS, or localhost. Keep the original tab open. Your
-            reverse proxy must preserve the original Host and port.
-          </p>
-        ))}
+        </div>
+      )}
       {(error || session.message) && (
         <p role="alert">{error || session.message}</p>
       )}

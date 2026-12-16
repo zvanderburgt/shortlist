@@ -512,6 +512,28 @@ it("uses Go subscription discovery and shows usage without API rates", async () 
   });
 });
 
+it("shows the paste field with the server explanation when manual return is disabled", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("open", () => ({ location: { replace: vi.fn() } }));
+  const path = "/connection/chatgpt/fast";
+  responses["/connection"] = firstRun;
+  responses[path] = { connected: false, pending: true };
+  responses[path + "/start"] = {
+    authorization_url: "https://auth.openai.com/mock",
+    manual_problem: "Pasting is disabled. Check the proxy.",
+  };
+  render(<App />);
+  await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
+  await screen.findByText(/This tab has no active return link/);
+  await user.click(await button("Continue with ChatGPT"));
+  await screen.findByText(/Check the proxy/);
+  expect(
+    screen.getByLabelText<HTMLInputElement>("ChatGPT return URL").disabled,
+  ).toBe(true);
+  expect((await button("Finish sign-in")).disabled).toBe(true);
+  expect(calls.some((c) => c.path.endsWith("/callback"))).toBe(false);
+});
+
 it("returns the private callback only to the initiating slot", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("open", () => ({ location: { replace: vi.fn() } }));
@@ -526,9 +548,13 @@ it("returns the private callback only to the initiating slot", async () => {
   responses["/connection/models"] = { models: [] };
   render(<App />);
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
+  expect(
+    screen.getByLabelText<HTMLInputElement>("ChatGPT return URL").disabled,
+  ).toBe(true);
   responses[path] = { pending: true };
   await user.click(await button("Continue with ChatGPT"));
   const field = await screen.findByLabelText("ChatGPT return URL");
+  await waitFor(() => expect((field as HTMLInputElement).disabled).toBe(false));
   expect(field.getAttribute("type")).toBe("password");
   expect(field.getAttribute("name")).toBeNull();
   await user.click(field);
