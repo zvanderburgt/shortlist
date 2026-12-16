@@ -100,7 +100,10 @@ export function Sources({ run }: { run: Run }) {
           <Rss size={20} />
           <h2>Job sources</h2>
         </div>
-        <p>Employer boards need no API key. Changes save automatically.</p>
+        <p>
+          Employer boards and remote feeds need no API key. Changes save
+          automatically.
+        </p>
         <div className="columns">
           {[...Object.values(hosts), "We Work Remotely", "Remotive"].map(
             (source) => (
@@ -111,9 +114,6 @@ export function Sources({ run }: { run: Run }) {
                   onChange={() => toggle(source)}
                 />
                 {source}
-                {["Remotive", "We Work Remotely"].includes(source)
-                  ? " (planned)"
-                  : ""}
               </label>
             ),
           )}

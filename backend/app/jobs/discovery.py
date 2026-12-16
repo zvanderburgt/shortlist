@@ -6,11 +6,13 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import DiscoveryRun, Listing, User
 from app.jobs.boards import BoardError, Boards, provider, public_client
+from app.jobs.feeds import FEEDS
+from app.jobs.matching import bucket, similar
 from app.jobs.sources import CATALOG, Preferences
 
 HEALTH_KEY = "shortlist:worker:health"
@@ -36,7 +38,10 @@ async def queue_run(db: AsyncSession, owner: User, trigger: str, now: datetime) 
 def selected(prefs: Preferences):
     boards = {} if prefs.followed_only else {b.url: b for b in CATALOG}
     boards.update({b.url: b for b in prefs.followed})
-    return [board for board in boards.values() if provider(board) not in prefs.disabled]
+    choices = list(boards.values())
+    if not prefs.followed_only:
+        choices.extend(FEEDS)
+    return [board for board in choices if provider(board) not in prefs.disabled]
 
 
 async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]]:
@@ -144,8 +149,10 @@ async def check_sources(ctx, run_id: str):
                 if run.status != "running" or run.attempts != attempt:
                     return
                 if "error" not in result:
-                    added, count = await store_board(db, owner, board, jobs)
-                    result.update(new=added, seen=count, skipped=skipped)
+                    added, count, expired = await store_board(
+                        db, owner, board, jobs, complete=not skipped
+                    )
+                    result.update(new=added, seen=count, skipped=skipped, expired=expired)
                     report["new"] += added
                     report["seen"] += count
                 report["results"].append(result)
@@ -156,7 +163,9 @@ async def check_sources(ctx, run_id: str):
                     run.status = "queued"
                     run.attempts -= 1
             if "error" not in result:
-                reader.validators[owner, board.url, board.name] = tags if jobs != {} else {}
+                reader.validators[owner, board.url, board.name] = (
+                    tags if not skipped and jobs != {} else {}
+                )
             if resume:
                 return
     async with factory.begin() as db:
@@ -178,40 +187,110 @@ async def check_sources(ctx, run_id: str):
             run.finished_at = datetime.now(UTC)
 
 
-async def store_board(db, owner, board, jobs):
+async def store_board(db, owner, board, jobs, *, complete=True):
+    """One transaction per source, including its run checkpoint and missing counters."""
     now = datetime.now(UTC)
     scope = (Listing.user_id == owner, Listing.board_url == board.url)
     if jobs is None:
-        # A 304 confirms the last response only, not stale listings from earlier crawls.
-        latest = await db.scalar(
-            select(Listing.last_seen_at)
-            .where(*scope)
-            .order_by(Listing.last_seen_at.desc())
-            .limit(1)
+        # Conditional requests are used only after a complete nonempty snapshot.
+        seen = await db.execute(
+            update(Listing).where(*scope, Listing.misses == 0).values(last_seen_at=now)
         )
-        if latest is None:
-            return 0, 0
-        result = await db.execute(
-            update(Listing).where(*scope, Listing.last_seen_at == latest).values(last_seen_at=now)
+        expired = await age(db, (*scope, Listing.misses > 0))
+        return 0, seen.rowcount, expired
+
+    known = (
+        await db.execute(
+            select(Listing.external_id, Listing.id, Listing.group_id, Listing.match_key).where(
+                *scope
+            )
         )
-        return 0, result.rowcount
-    existing = dict((await db.execute(select(Listing.external_id, Listing.id).where(*scope))).all())
+    ).all()
+    existing = {row.external_id: row.id for row in known}
+    occupied = {row.group_id for row in known}
+    keys = {key: bucket(job) for key, job in jobs.items()}
+    # Session 3 rows receive their first comparison on their next successful sighting.
+    ungrouped = {row.external_id for row in known if row.match_key is None}
+    fresh = [key for key in jobs if key not in existing or key in ungrouped]
+    exact = {}
+    candidates = {}
+    if fresh:
+        query = select(Listing).where(
+            Listing.user_id == owner,
+            Listing.board_url != board.url,
+            or_(
+                Listing.canonical_url_hash.in_([jobs[k].identity() for k in fresh]),
+                (
+                    Listing.match_key.in_([keys[k] for k in fresh])
+                    & (Listing.last_seen_at >= now - timedelta(days=30))
+                ),
+            ),
+        )
+        for other in await db.scalars(query.order_by(Listing.first_seen_at, Listing.id)):
+            exact.setdefault(other.canonical_url_hash, []).append(other)
+            candidates.setdefault(other.match_key, []).append(other)
+
     added = 0
     changes = []
     for key, job in jobs.items():
+        identity = job.identity()
         values = dict(
             posting=job.model_dump(mode="json", exclude_none=True),
-            canonical_url_hash=job.identity(),
+            canonical_url_hash=identity,
             last_seen_at=now,
+            misses=0,
+            match_key=keys[key],
             search_text=" ".join(
                 [job.title, job.company, job.location or "", job.work_mode or ""]
             ).casefold(),
         )
-        if key in existing:
+        if key in existing and key not in ungrouped:
             changes.append(dict(id=existing[key], **values))
-        else:
-            db.add(Listing(user_id=owner, board_url=board.url, external_id=key, **values))
-            added += 1
+            continue
+        # Never group two distinct IDs from the same board, even via a third source.
+        match = next(
+            (other for other in exact.get(identity, []) if other.group_id not in occupied), None
+        )
+        if match is None:
+            match = next(
+                (
+                    other
+                    for other in candidates.get(keys[key], [])
+                    if other.group_id not in occupied
+                    and similar(job.description, other.posting["description"])
+                ),
+                None,
+            )
+        if key in existing:
+            if match:
+                values["group_id"] = match.group_id
+                occupied.add(match.group_id)
+            changes.append(dict(id=existing[key], **values))
+            continue
+        uid = uuid.uuid4()
+        group = match.group_id if match else uid
+        occupied.add(group)
+        db.add(
+            Listing(
+                id=uid,
+                group_id=group,
+                user_id=owner,
+                board_url=board.url,
+                external_id=key,
+                **values,
+            )
+        )
+        added += int(match is None)
     if changes:
         await db.execute(update(Listing), changes)
-    return added, len(jobs)
+    expired = await age(db, (*scope, Listing.external_id.not_in(list(jobs)))) if complete else 0
+    return added, len(jobs), expired
+
+
+async def age(db, scope):
+    # Update older misses first so one run advances each record exactly once.
+    result = await db.execute(update(Listing).where(*scope, Listing.misses == 2).values(misses=3))
+    await db.execute(
+        update(Listing).where(*scope, Listing.misses < 2).values(misses=Listing.misses + 1)
+    )
+    return result.rowcount

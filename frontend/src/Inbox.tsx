@@ -1,3 +1,4 @@
+import { Adzuna } from "./Adzuna";
 import { useEffect, useState } from "react";
 import { api, date } from "./api";
 
@@ -11,7 +12,13 @@ export type Posting = {
 };
 type Page = {
   more: boolean;
-  items: { id: string; source: string; last_seen: string; posting: Posting }[];
+  items: {
+    id: string;
+    source: string;
+    links?: { source: string; url: string }[];
+    last_seen: string;
+    posting: Posting;
+  }[];
 };
 
 export function Inbox({ score }: { score: (p: Posting) => void }) {
@@ -59,6 +66,7 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
         and saves it in Ranked jobs. Check the original listing for
         availability.
       </p>
+      <Adzuna score={score} />
       <label>
         Search by title, company, location or work mode
         <input
@@ -82,10 +90,10 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
             : "No unranked postings yet."}
         </p>
       ) : null}
-      {data?.items.map(({ id, posting: p, source, last_seen }) => (
+      {data?.items.map(({ id, posting: p, source, links, last_seen }) => (
         <details className="inset" key={id}>
           <summary>
-            <strong>{p.title}</strong> ·{" "}
+            <strong>{p.title}</strong> · {source} ·{" "}
             {[p.company, p.location, p.work_mode].filter(Boolean).join(" · ")}
           </summary>
           <div className="stack">
@@ -94,9 +102,16 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
             </small>
             <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
             <div className="spread">
-              <a href={p.url} target="_blank" rel="noopener noreferrer">
-                Original listing ↗
-              </a>
+              {(links ?? [{ source, url: p.url }]).map((link) => (
+                <a
+                  key={link.url}
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  View on {link.source} ↗
+                </a>
+              ))}
               <button onClick={() => score(p)}>Score with Fast</button>
             </div>
           </div>

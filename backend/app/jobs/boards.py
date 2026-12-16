@@ -12,6 +12,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
+from app.jobs.feeds import Feed, parse_feed
 from app.jobs.schemas import ManualJob
 from app.jobs.sources import HOSTS, Board
 
@@ -28,7 +29,9 @@ class BoardError(Exception):
     """Only fixed, safe reason codes are exposed in run history."""
 
 
-def provider(board: Board):
+def provider(board: Board | Feed):
+    if isinstance(board, Feed):
+        return board.name
     return HOSTS[urlsplit(board.url).hostname]
 
 
@@ -142,7 +145,11 @@ class Boards:
             return body, tags
 
     async def fetch(self, client, owner, board):
-        url = ENDPOINTS[provider(board)].format(board.url.rsplit("/", 1)[1])
+        url = (
+            board.url
+            if isinstance(board, Feed)
+            else ENDPOINTS[provider(board)].format(board.url.rsplit("/", 1)[1])
+        )
         host = urlsplit(url).hostname
         if host not in self.rules or self.rules[host][0] < time.monotonic():
             body, _ = await self.read(client, f"https://{host}/robots.txt", 1, robots=True)
@@ -159,7 +166,9 @@ class Boards:
         )
         if body is None:
             return None, 0, tags
-        jobs, skipped = parse(board, json.loads(body))
+        jobs, skipped = (
+            parse_feed(board, body) if isinstance(board, Feed) else parse(board, json.loads(body))
+        )
         return jobs, skipped, tags
 
 

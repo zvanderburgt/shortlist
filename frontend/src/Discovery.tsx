@@ -24,6 +24,7 @@ type Activity = {
             new: number;
             seen: number;
             skipped: number;
+            expired?: number;
             error?: string;
           }[];
         }
@@ -39,9 +40,9 @@ type Activity = {
 };
 
 const errors: Record<string, string> = {
-  all_failed: "All boards failed. Expand the results for details.",
+  all_failed: "All sources failed. Expand the results for details.",
   no_enabled_sources:
-    "Enable an employer board source and follow a company if using followed-only mode.",
+    "Enable a source and follow a company if using followed-only mode.",
   worker_interrupted:
     "The worker stopped twice. Check worker health and try again.",
   invalid_settings: "Review your saved sources and try again.",
@@ -137,8 +138,9 @@ export function Discovery({
         </button>
       </div>
       <p>
-        Search public employer boards without using model credits. Browse
-        results in Jobs → Discovered jobs. Remote feeds are coming next.
+        Search public boards and remote feeds without using model credits.
+        Browse results in Jobs → Discovered jobs. Listings leave the inbox after
+        three complete searches miss them.
       </p>
       {failed ? (
         <div role="alert" className="warning">
@@ -222,7 +224,7 @@ export function Discovery({
       </form>
       <h3>Recent runs</h3>
       {activity?.runs.length === 0 && (
-        <p>Choose Run now to search your saved boards.</p>
+        <p>Choose Run now to search your saved sources.</p>
       )}
       {activity?.runs.map((r) => (
         <div key={r.id} className="inset">
@@ -240,17 +242,21 @@ export function Discovery({
             <details>
               <summary>
                 {r.report.new} new · {r.report.seen} found ·{" "}
-                {r.report.results.length}/{r.report.boards} boards
+                {r.report.results.length}/{r.report.boards} sources
               </summary>
               {r.report.results.map((b, i) => (
                 <p key={i}>
-                  {b.company} · {b.source} ·{" "}
+                  {b.company === b.source
+                    ? b.source
+                    : b.company + " · " + b.source}{" "}
+                  ·{" "}
                   {b.error
                     ? b.error.replaceAll("_", " ")
                     : b.new +
                       " new of " +
                       b.seen +
-                      (b.skipped ? " · " + b.skipped + " skipped" : "")}
+                      (b.skipped ? " · " + b.skipped + " skipped" : "") +
+                      (b.expired ? " · " + b.expired + " expired" : "")}
                 </p>
               ))}
             </details>

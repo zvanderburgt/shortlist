@@ -88,7 +88,8 @@ class ManualJob(Facts):
             query = sorted(
                 (k, v)
                 for k, v in parse_qsl(parts.query, keep_blank_values=True)
-                if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid"}
+                if not k.lower().startswith("utm_")
+                and k.lower() not in {"gclid", "fbclid", "ref", "gh_src"}
             )
             key = urlunsplit(
                 parts._replace(fragment="", query=urlencode(query), path=parts.path.rstrip("/"))

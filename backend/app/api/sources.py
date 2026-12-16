@@ -7,14 +7,16 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import DiscoveryRun, Job, Listing, User
 from app.db.session import get_db
+from app.jobs import adzuna
 from app.jobs.discovery import HEALTH_KEY, queue_run
+from app.jobs.feeds import FEEDS
 from app.jobs.sources import CATALOG, HOSTS, Preferences, Sources
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
@@ -124,18 +126,45 @@ async def listings(
 ):
     """Page unranked postings without loading all descriptions on workspace startup."""
     ranked = (
-        select(Job.id)
-        .where(Job.user_id == user.id, Job.canonical_url_hash == Listing.canonical_url_hash)
-        .exists()
+        select(Listing.group_id)
+        .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
+        .where(Job.user_id == user.id, Listing.user_id == user.id)
     )
-    query = select(Listing).where(Listing.user_id == user.id, ~ranked)
+    query = select(
+        Listing.id,
+        func.row_number()
+        .over(
+            partition_by=Listing.group_id,
+            order_by=(Listing.misses, Listing.first_seen_at, Listing.id),
+        )
+        .label("position"),
+    ).where(Listing.user_id == user.id, Listing.misses < 3, Listing.group_id.not_in(ranked))
     for term in q.casefold().split()[:10]:
         query = query.where(Listing.search_text.contains(term, autoescape=True))
+    grouped = query.subquery()
     rows = list(
         await db.scalars(
-            query.order_by(Listing.first_seen_at.desc(), Listing.id).offset(offset).limit(11)
+            select(Listing)
+            .join(grouped, Listing.id == grouped.c.id)
+            .where(grouped.c.position == 1)
+            .order_by(Listing.first_seen_at.desc(), Listing.id)
+            .offset(offset)
+            .limit(11)
         )
     )
+    hosts = {**HOSTS, **{urlsplit(f.url).hostname: f.name for f in FEEDS}}
+    links = {}
+    if rows:
+        for group, board, url in await db.execute(
+            select(Listing.group_id, Listing.board_url, Listing.posting["url"].as_string()).where(
+                Listing.user_id == user.id,
+                Listing.misses < 3,
+                Listing.group_id.in_([r.group_id for r in rows]),
+            )
+        ):
+            links.setdefault(group, []).append(
+                dict(source=hosts[urlsplit(board).hostname], url=url)
+            )
     return {
         "more": len(rows) > 10,
         "items": [
@@ -143,8 +172,17 @@ async def listings(
                 "id": row.id,
                 "posting": row.posting,
                 "last_seen": row.last_seen_at,
-                "source": HOSTS[urlsplit(row.board_url).hostname],
+                "source": hosts[urlsplit(row.board_url).hostname],
+                "links": links[row.group_id],
             }
             for row in rows[:10]
         ],
     }
+
+
+@router.post("/adzuna")
+async def search_canada(body: adzuna.Search, user: User = Depends(get_current_user)):
+    try:
+        return {"items": await adzuna.search(body)}
+    except adzuna.SearchError as exc:
+        raise HTTPException(502, str(exc)) from None

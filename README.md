@@ -24,7 +24,7 @@ Browser (Tailscale / LAN)
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** Remote feeds, PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
+- **Coming in Phase 2:** PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
 
 ## Start Shortlist
 
@@ -379,7 +379,7 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
    a local header, create the export and download Markdown or print to PDF.
 5. **Sources** — Choose public sources and follow companies from the starter
    catalog or a supported board URL. Choose **Run now** to retrieve postings.
-   Expand a run to see new and total postings, skipped records and errors by board.
+   Expand a run to see new and total postings, skipped records, expired listings and errors by source.
    In **Jobs → Discovered jobs**, search by title, company, location or work mode.
    Expand a posting to read it or open the original listing. **Score with Fast**
    uses the same filters, model settings and budget as pasting a job. Scored jobs
@@ -422,16 +422,36 @@ fetching on upgrade.** The worker never sends your profile or resume to boards.
 It rejects redirects, caps each response at 5 MiB and respects robots rules
 and provider cooldowns. Check a failed board link or retry later after rate limits.
 
-The inbox keeps one listing per user, board and posting ID. Repeated runs update
-the local listing while preserving ranked snapshots. Disabled boards and unfollowed
-companies retain past results. Check the last seen time and original listing before
-applying. Cross-source matching, automatic expiry and remote feeds are planned
-for Session 4.
-
 [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed) and
-[Remotive](https://remotive.com/remote-jobs/api) require attribution. Remotive
-delays public listings by 24 hours. The planned [Adzuna](https://developer.adzuna.com/docs/terms_of_service)
-integration will use optional personal keys. No project-wide API key is distributed.
+[Remotive](https://remotive.com/remote-jobs/rss-feed) supply public RSS feeds.
+Both are enabled by default, including on existing schedules. Turn off either
+in **Sources** or select **Search only companies I follow** to skip both.
+Expand a result for links back to each provider. Remote roles may have location
+restrictions. Confirm eligibility and availability on the original site.
+
+Shortlist keeps each source record independently. New listings are grouped
+by canonical URL or by matching company, title tokens and location with at
+least 0.92 description word-frequency cosine similarity within 30 days.
+Short descriptions require matching word counts. Distinct posting IDs on one
+board stay separate. A scored group leaves the discovery inbox. Existing ranked
+snapshots stay intact. Matches are conservative and can miss reworded listings.
+
+A listing leaves the inbox after three consecutive complete searches of its
+source miss it. Errors, skipped records and disabled sources do not advance the
+counter. A posting reappears if seen again. A group remains visible while any
+source still lists it. A rolling feed can drop an open position, so disappearance
+does not prove that the employer closed it.
+
+### Optional Adzuna Canada search
+
+Open **Jobs → Discovered jobs → Search Adzuna Canada**. Enter your own
+[Adzuna credentials](https://developer.adzuna.com/), keywords and optional
+location over a private, encrypted connection. Review the
+[account terms and limits](https://developer.adzuna.com/docs/terms_of_service).
+Each explicit search makes one authenticated request for up to 20 Canadian
+results. Shortlist does not store the credentials, enqueue Adzuna searches or
+save the result list. [Adzuna returns snippets](https://developer.adzuna.com/docs/search).
+Open the original listing and paste its full description to score and save a job.
 
 Semantic matching and email are planned for Phase 2 sessions 5 and 7. Cloud
 embeddings will be opt-in and separate from the text models. Email will support
