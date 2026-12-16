@@ -24,7 +24,7 @@ Browser (Tailscale / LAN)
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
+- **Coming in Phase 2:** PDF/DOCX parsing and in-app digests and optional email via existing SMTP or Resend.
 
 ## Start Shortlist
 
@@ -383,7 +383,7 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
    In **Jobs → Discovered jobs**, search by title, company, location or work mode.
    Expand a posting to read it or open the original listing. **Score with Fast**
    uses the same filters, model settings and budget as pasting a job. Scored jobs
-   move to **Ranked jobs**. Discovery itself makes no model calls.
+   move to **Ranked jobs**. Discovery runs rules automatically. Optional Cloud matching uses a separate embedding key.
 6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
@@ -453,10 +453,54 @@ results. Shortlist does not store the credentials, enqueue Adzuna searches or
 save the result list. [Adzuna returns snippets](https://developer.adzuna.com/docs/search).
 Open the original listing and paste its full description to score and save a job.
 
-Semantic matching and email are planned for Phase 2 sessions 5 and 7. Cloud
-embeddings will be opt-in and separate from the text models. Email will support
-an existing SMTP account or [Resend SMTP](https://resend.com/docs/send-with-smtp).
-Neither is required for the current workspace.
+### Automatic ranking and semantic matching
+
+Each discovery run ranks active, unscored listings. Choose **Sources → Rank
+existing jobs** after upgrading or editing your profile to run the same ranking
+without fetching postings. Open **Jobs → Discovered jobs** and refresh once the
+run completes. Expand a result to see the estimated fit and the terms it shares
+with confirmed experience. Filters move jobs to the bottom. **Score with Fast**
+remains a separate action for extracting requirements and saving a ranked snapshot.
+
+Rules use target and adjacent title overlap (45 points), shared terms from confirmed
+details and their aliases (35), location or soft commute (12) and work mode (8).
+Unknown evidence gets partial credit. Scores are estimates. Common terms can inflate
+them, and a title or description may leave seniority, salary or eligibility unclear.
+The discovery pass does not infer required versus preferred skills or pay from prose.
+
+Under **Sources → Semantic matching**, choose an independent setting.
+
+- **Off** is the default. Rules run without embedding downloads, credentials or calls.
+- **Local** downloads the pinned [Potion Base 2M](https://huggingface.co/minishlab/potion-base-2M)
+  tokenizer and weights on first use (about 8 MB). The worker checks both hashes
+  and keeps the files in the `matching_models` volume. It computes 64-dimensional
+  vectors on CPU. No application text is sent to Hugging Face.
+- **Cloud** supports [OpenCode Go](https://opencode.ai/docs/console/go/),
+  OpenAI API and OpenRouter. Enter your own embedding key, confirm the model and
+  rate, review the preview, and consent. The initial test uses synthetic text.
+  Keys are encrypted with the server key. Switching to Off or Local removes the
+  saved embedding credential. A ChatGPT sign-in does not supply an embedding key.
+
+Local and Cloud compare up to 32 eligible groups with the highest rule scores.
+Those estimates combine 75% rules and 25% nonnegative cosine similarity. Other
+postings keep their rules estimates. Cloud sends up to 3,200 characters of target
+roles, adjacent roles and confirmed details, plus up to 1,000 characters of title
+and description per selected posting. Contact headers, drafts, location preferences
+and commute settings are excluded. Review the scrubbed profile for remaining
+personal details. Changing the preview pauses Cloud until you approve it again.
+
+PostgreSQL caches vectors by user, provider, model, dimensions and text hash.
+Cached vectors persist across mode changes. Treat backups as private. Cloud calls
+reserve request, token and estimated cost capacity against the same Ops limits as
+Fast and Deep. Go rates estimate plan consumption. The worker uses rules if the
+budget runs out, the model fails or the provider returns an incompatible vector.
+Review **Sources → Recent runs** for fallback reasons and timings.
+
+A development smoke test on 324 saved listings with a synthetic profile took
+211 ms for rules alone, 1,149 ms for Local including model download and 218 ms
+for Local with all 33 vectors cached. These single-run worker measurements exclude
+queue time and job fetching. They do not establish relevance quality or performance
+on other hardware.
 
 ### Private deployment and live checks
 

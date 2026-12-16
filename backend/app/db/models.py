@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
@@ -56,6 +57,8 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     discovery_preferences: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)
+    matching: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    embedding_secret: Mapped[str | None] = mapped_column(Text)
     next_discovery_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -378,3 +381,19 @@ class Listing(Base):
     misses: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     group_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     match_key: Mapped[str | None] = mapped_column(String(64))
+    fit: Mapped[int | None] = mapped_column(Integer)
+    fit_detail: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+
+
+class Embedding(Base):
+    """Isolate cache entries across users, models and output shapes."""
+
+    __tablename__ = "embeddings"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider: Mapped[str] = mapped_column(String(48), primary_key=True)
+    model: Mapped[str] = mapped_column(String(128), primary_key=True)
+    dimensions: Mapped[int] = mapped_column(Integer, primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    vector: Mapped[list[float]] = mapped_column(Vector().with_variant(JSON(), "sqlite"))

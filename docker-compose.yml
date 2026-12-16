@@ -81,6 +81,18 @@ services:
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shortlist:shortlist_dev_change_me@postgres:5432/shortlist}
       REDIS_URL: redis://redis:6379/0
+      PROVIDER_KEY_DIR: /var/lib/shortlist
+      APP_MASTER_KEY: ${APP_MASTER_KEY:-}
+      MAX_DAILY_TOKENS: ${MAX_DAILY_TOKENS:-500000}
+      MAX_DAILY_REQUESTS: ${MAX_DAILY_REQUESTS:-300}
+      DAILY_USD_CAP: ${DAILY_USD_CAP:-2.00}
+      MONTHLY_USD_CAP: ${MONTHLY_USD_CAP:-25.00}
+      MATCH_MODEL_DIR: /var/lib/matching
+      OPENBLAS_NUM_THREADS: "1"
+      TOKENIZERS_PARALLELISM: "false"
+    volumes:
+      - shortlist_keys:/var/lib/shortlist:ro
+      - matching_models:/var/lib/matching
     depends_on:
       api:
         condition: service_healthy
@@ -89,7 +101,11 @@ services:
     mem_limit: 256m
     cpus: 0.5
     healthcheck:
-      test: ["CMD", "arq", "app.worker.WorkerSettings", "--check"]
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import os, redis, sys; sys.exit(0 if redis.Redis.from_url(os.environ['REDIS_URL']).exists('shortlist:worker:health') else 1)"
       interval: 20s
       timeout: 8s
       retries: 4
@@ -140,6 +156,7 @@ services:
 
 volumes:
   shortlist_pgdata:
+  matching_models:
   shortlist_keys:
   codex_socket:
   codex_state:

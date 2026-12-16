@@ -17,6 +17,17 @@ type Page = {
     source: string;
     links?: { source: string; url: string }[];
     last_seen: string;
+    fit?: number | null;
+    fit_detail?: {
+      rules: number;
+      filters: string[];
+      points: Record<string, number>;
+      matched: string[];
+      role: string;
+      mode?: string;
+      similarity?: number;
+      profile_version: number;
+    } | null;
     posting: Posting;
   }[];
 };
@@ -62,9 +73,9 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
         </button>
       </div>
       <p>
-        Run discovery in Sources to find jobs. Scoring sends the posting to Fast
-        and saves it in Ranked jobs. Check the original listing for
-        availability.
+        Ordered by estimated fit. Choose Rank existing jobs in Sources after
+        profile changes. Score with Fast extracts requirements and saves a
+        detailed assessment in Ranked jobs.
       </p>
       <Adzuna score={score} />
       <label>
@@ -90,33 +101,80 @@ export function Inbox({ score }: { score: (p: Posting) => void }) {
             : "No unranked postings yet."}
         </p>
       ) : null}
-      {data?.items.map(({ id, posting: p, source, links, last_seen }) => (
-        <details className="inset" key={id}>
-          <summary>
-            <strong>{p.title}</strong> · {source} ·{" "}
-            {[p.company, p.location, p.work_mode].filter(Boolean).join(" · ")}
-          </summary>
-          <div className="stack">
-            <small>
-              {source} · Last seen {date(last_seen)}
-            </small>
-            <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
-            <div className="spread">
-              {(links ?? [{ source, url: p.url }]).map((link) => (
-                <a
-                  key={link.url}
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  View on {link.source} ↗
-                </a>
-              ))}
-              <button onClick={() => score(p)}>Score with Fast</button>
+      {data?.items.map(
+        ({
+          id,
+          posting: p,
+          source,
+          links,
+          last_seen,
+          fit,
+          fit_detail: detail,
+        }) => (
+          <details className="inset" key={id}>
+            <summary>
+              {fit != null && (
+                <span className="tag">
+                  {fit < 0 ? "Filtered" : fit + " / 100"}
+                </span>
+              )}{" "}
+              <strong>{p.title}</strong> · {source} ·{" "}
+              {[p.company, p.location, p.work_mode].filter(Boolean).join(" · ")}
+            </summary>
+            <div className="stack">
+              {detail && (
+                <div className="info">
+                  <strong>
+                    Estimated fit · Profile v{detail.profile_version}
+                  </strong>
+                  {detail.filters.length > 0 && (
+                    <p>
+                      Filtered ·{" "}
+                      {detail.filters
+                        .map((f) => f.replaceAll("_", " "))
+                        .join(", ")}
+                    </p>
+                  )}
+                  <p>
+                    Rules {detail.rules}/100 · Role {detail.points.role}/45 ·
+                    Confirmed terms {detail.points.evidence}/35 · Location{" "}
+                    {detail.points.location}/12 · Work mode {detail.points.mode}
+                    /8
+                  </p>
+                  {detail.role && <p>Closest role · {detail.role}</p>}
+                  <p>
+                    Shared terms · {detail.matched.join(", ") || "None found"}
+                  </p>
+                  {detail.similarity != null && (
+                    <p>
+                      {detail.mode} similarity ·{" "}
+                      {Math.round(detail.similarity * 100)}% · 75% rules + 25%
+                      similarity
+                    </p>
+                  )}
+                </div>
+              )}
+              <small>
+                {source} · Last seen {date(last_seen)}
+              </small>
+              <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
+              <div className="spread">
+                {(links ?? [{ source, url: p.url }]).map((link) => (
+                  <a
+                    key={link.url}
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    View on {link.source} ↗
+                  </a>
+                ))}
+                <button onClick={() => score(p)}>Score with Fast</button>
+              </div>
             </div>
-          </div>
-        </details>
-      ))}
+          </details>
+        ),
+      )}
       {(offset > 0 || data?.more) && (
         <div className="spread">
           <button

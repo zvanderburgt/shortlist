@@ -1,3 +1,4 @@
+import { Matching } from "./Matching";
 import { useEffect, useState } from "react";
 import { Clock } from "lucide-react";
 import { api, date, Run } from "./api";
@@ -8,13 +9,22 @@ type Activity = {
   next_at: string | null;
   runs: Array<{
     id: string;
-    trigger: "scheduled" | "manual";
+    trigger: "scheduled" | "manual" | "ranking";
     queued_at: string;
     status: "queued" | "running" | "completed" | "failed";
     attempts: number;
     report:
       | {
           kind: "discovery";
+          ranking?: {
+            count?: number;
+            mode?: string;
+            compared?: number;
+            computed?: number;
+            elapsed_ms?: number;
+            rules_ms?: number;
+            fallback?: string;
+          };
           new: number;
           seen: number;
           boards: number;
@@ -39,6 +49,15 @@ type Activity = {
   }>;
 };
 
+const fallback: Record<string, string> = {
+  budget: "Embedding budget reached. Used rules.",
+  embedding_unavailable:
+    "Embedding unavailable. Used rules. Check the model and connection.",
+  missing_profile: "Add target roles or confirm experience. Used rules.",
+  review_profile:
+    "Profile changed. Approve your updated text in Semantic matching. Used rules.",
+  ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
+};
 const errors: Record<string, string> = {
   all_failed: "All sources failed. Expand the results for details.",
   no_enabled_sources:
@@ -138,10 +157,25 @@ export function Discovery({
         </button>
       </div>
       <p>
-        Search public boards and remote feeds without using model credits.
-        Browse results in Jobs → Discovered jobs. Listings leave the inbox after
-        three complete searches miss them.
+        Discovery ranks jobs automatically. Only optional Cloud matching uses
+        embedding credits. Browse results in Jobs → Discovered jobs. Listings
+        leave the inbox after three complete searches miss them.
       </p>
+      <Matching run={run} />
+      <div className="end">
+        <button
+          className="secondary"
+          disabled={active && !failed}
+          onClick={() =>
+            run("Queueing ranking", async () => {
+              await api("/sources/rank", undefined, "POST");
+              refresh((v) => v + 1);
+            })
+          }
+        >
+          Rank existing jobs
+        </button>
+      </div>
       {failed ? (
         <div role="alert" className="warning">
           Couldn’t refresh run history.{" "}
@@ -230,7 +264,12 @@ export function Discovery({
         <div key={r.id} className="inset">
           <div className="spread">
             <strong>
-              {r.trigger === "manual" ? "Manual" : "Scheduled"} · {r.status}
+              {r.trigger === "ranking"
+                ? "Ranking"
+                : r.trigger === "manual"
+                  ? "Manual"
+                  : "Scheduled"}{" "}
+              · {r.status}
             </strong>
             {date(r.queued_at)}
           </div>
@@ -238,7 +277,27 @@ export function Discovery({
           {r.error_code && (
             <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
           )}
-          {r.report?.kind === "discovery" ? (
+          {r.report?.kind === "discovery" && r.report.ranking && (
+            <>
+              {r.report.ranking.count !== undefined && (
+                <p>
+                  {r.report.ranking.count} ranked ·{" "}
+                  {r.report.ranking.mode === "off"
+                    ? "rules only"
+                    : r.report.ranking.mode +
+                      " · " +
+                      r.report.ranking.compared +
+                      " compared"}{" "}
+                  · {r.report.ranking.elapsed_ms} ms total ·{" "}
+                  {r.report.ranking.rules_ms} ms rules
+                </p>
+              )}
+              {r.report.ranking.fallback && (
+                <p className="warning">{fallback[r.report.ranking.fallback]}</p>
+              )}
+            </>
+          )}
+          {r.trigger === "ranking" ? null : r.report?.kind === "discovery" ? (
             <details>
               <summary>
                 {r.report.new} new · {r.report.seen} found ·{" "}

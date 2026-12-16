@@ -15,7 +15,7 @@ COPY alembic ./alembic
 RUN pip install --no-cache-dir . \
     && addgroup --system shortlist \
     && adduser --system --ingroup shortlist --no-create-home shortlist \
-    && install -d -m 0700 -o shortlist -g shortlist /var/lib/shortlist \
+    && install -d -m 0700 -o shortlist -g shortlist /var/lib/shortlist /var/lib/matching \
     && chown -R shortlist:shortlist /app
 
 USER shortlist

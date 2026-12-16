@@ -179,16 +179,23 @@ def problem_for(user: User, cfg: Settings) -> str | None:
     return REJECTED if user.rejected_provider == fingerprint(cfg) else issue(cfg)
 
 
+def account_settings(user: User, base: Settings) -> Settings:
+    """Load saved limits without requiring chat provider sockets in the worker."""
+    if not user.provider_ciphertext:
+        return base
+    data = json.loads(cipher(base).decrypt(user.provider_ciphertext.encode()))
+    if data.pop("owner") != str(user.id):
+        raise ValueError
+    return Settings.model_validate({**base.model_dump(), **data})
+
+
 def resolve(user: User, base: Settings) -> tuple[Settings, str | None]:
     if not user.provider_ciphertext:
         if base.llm_keyless_local:
             base = base.model_copy(update={"llm_api_key": "", "llm_custom_headers_json": "{}"})
         return base, problem_for(user, base)
     try:
-        data = json.loads(cipher(base).decrypt(user.provider_ciphertext.encode()))
-        if data.pop("owner") != str(user.id):
-            raise ValueError
-        cfg = Settings.model_validate({**base.model_dump(), **data})
+        cfg = account_settings(user, base)
         return cfg, problem_for(user, cfg)
     except (InvalidToken, ValueError, KeyError, OSError, ValidationError):
         return base.model_copy(update={"llm_api_key": "", "llm_custom_headers_json": "{}"}), (

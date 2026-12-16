@@ -13,6 +13,7 @@ from app.db.models import DiscoveryRun, Listing, User
 from app.jobs.boards import BoardError, Boards, provider, public_client
 from app.jobs.feeds import FEEDS
 from app.jobs.matching import bucket, similar
+from app.jobs.ranking import rank
 from app.jobs.sources import CATALOG, Preferences
 
 HEALTH_KEY = "shortlist:worker:health"
@@ -104,6 +105,7 @@ async def check_sources(ctx, run_id: str):
         attempt = run.attempts
         prefs = await db.scalar(select(User.discovery_preferences).where(User.id == run.user_id))
         owner = run.user_id
+        rerank = run.trigger == "ranking"
         previous = run.report
     try:
         settings = Preferences.model_validate(prefs or {})
@@ -117,7 +119,7 @@ async def check_sources(ctx, run_id: str):
             )
         return
 
-    boards = selected(settings)
+    boards = [] if rerank else selected(settings)
     report = (
         previous
         if previous and previous.get("version") == settings.version
@@ -158,7 +160,7 @@ async def check_sources(ctx, run_id: str):
                 report["results"].append(result)
                 run.report = report
                 # Yield long lists back to ARQ before the worker timeout.
-                resume = time.monotonic() >= deadline and len(report["results"]) < len(boards)
+                resume = time.monotonic() >= deadline
                 if resume:
                     run.status = "queued"
                     run.attempts -= 1
@@ -168,12 +170,19 @@ async def check_sources(ctx, run_id: str):
                 )
             if resume:
                 return
+    # Rank saved listings even if a remote source is temporarily unavailable.
+    try:
+        report["ranking"] = await rank(factory, owner, ctx.get("settings"))
+    except Exception:
+        report["ranking"] = {"fallback": "ranking_failed"}
     async with factory.begin() as db:
         run = await db.get(DiscoveryRun, uid, with_for_update=True)
         if run and run.status == "running" and run.attempts == attempt:
             run.report = report
             failed = sum("error" in item for item in report["results"])
-            if not boards:
+            if rerank:
+                run.error_code = None
+            elif not boards:
                 run.error_code = "no_enabled_sources"
             elif failed == len(boards):
                 run.error_code = "all_failed"
@@ -181,7 +190,9 @@ async def check_sources(ctx, run_id: str):
                 "failed"
                 if run.error_code
                 else "partial"
-                if failed or any(r.get("skipped") for r in report["results"])
+                if failed
+                or report["ranking"].get("fallback")
+                or any(r.get("skipped") for r in report["results"])
                 else "completed"
             )
             run.finished_at = datetime.now(UTC)
