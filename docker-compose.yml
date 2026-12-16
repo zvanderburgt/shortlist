@@ -29,7 +29,7 @@ services:
 
   api:
     group_add: ["10001"]
-    build:
+    build: &backend
       context: ./backend
       dockerfile: Dockerfile
     restart: unless-stopped
@@ -38,6 +38,7 @@ services:
     environment:
       PROVIDER_KEY_DIR: /var/lib/shortlist
       SIWC_CONTAINER: "true"
+      REDIS_URL: redis://redis:6379/0
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shortlist:shortlist_dev_change_me@postgres:5432/shortlist}
     volumes:
       - shortlist_keys:/var/lib/shortlist
@@ -58,6 +59,40 @@ services:
       interval: 15s
       timeout: 5s
       retries: 5
+      start_period: 15s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+    mem_limit: 96m
+    cpus: 0.25
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  worker:
+    build: *backend
+    command: ["python", "-m", "app.worker"]
+    init: true
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shortlist:shortlist_dev_change_me@postgres:5432/shortlist}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    mem_limit: 256m
+    cpus: 0.5
+    healthcheck:
+      test: ["CMD", "arq", "app.worker.WorkerSettings", "--check"]
+      interval: 20s
+      timeout: 8s
+      retries: 4
       start_period: 15s
 
   codex:

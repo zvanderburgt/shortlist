@@ -1,0 +1,99 @@
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+
+from sqlalchemy import select
+
+from app.db.models import DiscoveryRun, User
+from app.jobs.discovery import check_sources, dispatch, pending, source_plan
+from app.jobs.sources import CATALOG, Preferences, Schedule
+from tests.conftest import _make_client_for_user
+
+
+def test_local_schedule_dst():
+    spring = datetime(2026, 3, 8, 6, tzinfo=UTC)
+    assert Schedule().next_after(spring) is None
+    assert Schedule(enabled=True).next_after(spring) == datetime(2026, 3, 8, 7, 30, tzinfo=UTC)
+    fall = datetime(2026, 11, 1, 5, 30, tzinfo=UTC)
+    schedule = Schedule(enabled=True, at="01:30")
+    assert schedule.next_after(fall - timedelta(minutes=1)) == fall
+    assert schedule.next_after(fall) == fall + timedelta(hours=25)
+
+
+def test_source_selection():
+    prefs = Preferences(followed=CATALOG[:1], disabled=["Remotive"])
+    assert source_plan(prefs)["boards"] == len(CATALOG)
+    assert source_plan(prefs)["feeds"] == 1
+    prefs.followed_only = True
+    assert source_plan(prefs)["boards"] == 1
+    assert source_plan(prefs)["feeds"] == 0
+
+
+async def test_manual_and_scheduled_runs(test_env, monkeypatch):
+    factory, owner, other, settings = test_env
+    monkeypatch.setattr("app.api.sources.worker_status", AsyncMock(return_value="offline"))
+    url = "/api/sources"
+    runs = url + "/runs"
+    ctx = {"factory": factory, "redis": AsyncMock()}
+    async with (
+        _make_client_for_user(factory, owner, settings) as client,
+        _make_client_for_user(factory, other, settings) as second,
+    ):
+        for bad in [{"timezone": "invalid/timezone"}, {"at": "25:00"}]:
+            assert (await client.put(url, json={"schedule": bad})).status_code == 422
+        prefs = (await client.put(url, json={"schedule": {"enabled": True}})).json()["preferences"]
+        assert (await client.get(runs)).json()["next_at"]
+        first = await client.post(runs)
+        assert first.status_code == 202
+        uid = first.json()["id"]
+        assert (await client.post(runs)).json()["id"] == uid
+        assert (await second.get(runs)).json()["runs"] == []
+        await dispatch(ctx)
+        ctx["redis"].enqueue_job.assert_awaited_once_with(
+            "check_sources", uid, _job_id=f"check:{uid}:0"
+        )
+        await check_sources(ctx, uid)
+        await check_sources(ctx, uid)
+        row = (await client.get(runs)).json()["runs"][0]
+        assert row["status"] == "completed" and row["attempts"] == 1
+        assert row["report"]["boards"] == len(CATALOG)
+        prefs = (await client.put(url, json=prefs | {"followed_only": True})).json()["preferences"]
+        async with factory.begin() as db:
+            user = await db.get(User, owner.id)
+            user.next_discovery_at = datetime.now(UTC) - timedelta(days=4)
+        await dispatch(ctx)
+        await dispatch(ctx)
+        result = (await client.get(runs)).json()
+        assert len(result["runs"]) == 2
+        scheduled = result["runs"][0]
+        assert scheduled["trigger"] == "scheduled"
+        assert datetime.fromisoformat(result["next_at"]).replace(tzinfo=UTC) > datetime.now(UTC)
+        await check_sources(ctx, scheduled["id"])
+        assert (await client.get(runs)).json()["runs"][0]["error_code"] == "no_enabled_sources"
+        assert (await client.put(url, json=prefs | {"schedule": {"enabled": False}})).is_success
+        assert (await client.get(runs)).json()["next_at"] is None
+
+
+async def test_abandoned_attempt_is_retried_once(test_env):
+    factory, owner, _, _ = test_env
+    now = datetime.now(UTC)
+    async with factory.begin() as db:
+        run = DiscoveryRun(
+            user_id=owner.id,
+            status="running",
+            trigger="manual",
+            queued_at=now,
+            started_at=now,
+            attempts=1,
+        )
+        db.add(run)
+    async with factory.begin() as db:
+        assert not await pending(db, now)
+        assert await pending(db, now + timedelta(minutes=3)) == [(run.id, 1)]
+        retry = await db.scalar(select(DiscoveryRun))
+        retry.status = "running"
+        retry.attempts = 2
+        retry.started_at = now + timedelta(minutes=3)
+    async with factory.begin() as db:
+        assert not await pending(db, now + timedelta(minutes=6))
+        row = await db.get(DiscoveryRun, run.id)
+        assert row.status == "failed" and row.error_code == "worker_interrupted"

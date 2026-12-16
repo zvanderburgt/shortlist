@@ -1,3 +1,4 @@
+import { Discovery, Schedule } from "./Discovery";
 import { useEffect, useState } from "react";
 import { Building2, Rss, Plus } from "lucide-react";
 import { api, Run } from "./api";
@@ -8,6 +9,7 @@ type Preferences = {
   disabled: string[];
   followed: Board[];
   followed_only: boolean;
+  schedule: Schedule;
 };
 type SourcesData = {
   preferences: Preferences;
@@ -88,10 +90,11 @@ export function Sources({ run }: { run: Run }) {
   }
   return (
     <div className="stack">
-      <div className="info">
-        Choose sources now. Automatic discovery is coming in a later update. You
-        can still paste postings in Jobs.
-      </div>
+      <Discovery
+        schedule={p.schedule}
+        save={(schedule) => save({ schedule })}
+        run={run}
+      />
       <section className="card stack">
         <div className="title">
           <Rss size={20} />

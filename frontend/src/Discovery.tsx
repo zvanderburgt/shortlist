@@ -1,0 +1,228 @@
+import { useEffect, useState } from "react";
+import { Clock } from "lucide-react";
+import { api, date, Run } from "./api";
+
+export type Schedule = { enabled: boolean; at: string; timezone: string };
+type Activity = {
+  worker: "online" | "offline" | "queue_unavailable";
+  next_at: string | null;
+  runs: Array<{
+    id: string;
+    trigger: "scheduled" | "manual";
+    queued_at: string;
+    status: "queued" | "running" | "completed" | "failed";
+    attempts: number;
+    report: { boards: number; feeds: number; sources: string[] } | null;
+    error_code: string | null;
+  }>;
+};
+
+const errors: Record<string, string> = {
+  no_enabled_sources:
+    "Enable a source and, if filtering by followed companies, follow a company on that source.",
+  worker_interrupted:
+    "The worker stopped twice. Check worker health and try again.",
+  invalid_settings: "Review your saved sources and try again.",
+};
+const zones = Intl.supportedValuesOf?.("timeZone") ?? [
+  Intl.DateTimeFormat().resolvedOptions().timeZone,
+];
+function nextTime(value: string, timezone: string) {
+  try {
+    return (
+      new Date(value).toLocaleString(undefined, {
+        timeZone: timezone,
+        dateStyle: "medium",
+        timeStyle: "short",
+      }) +
+      " · " +
+      timezone
+    );
+  } catch {
+    return new Date(value).toUTCString();
+  }
+}
+
+export function Discovery({
+  schedule,
+  save,
+  run,
+}: {
+  schedule: Schedule;
+  save: (s: Schedule) => void;
+  run: Run;
+}) {
+  const [draft, edit] = useState(schedule);
+  const [activity, set] = useState<Activity>();
+  const [failed, fail] = useState(false);
+  const [revision, refresh] = useState(0);
+  const changed =
+    draft.enabled !== schedule.enabled ||
+    draft.at !== schedule.at ||
+    draft.timezone !== schedule.timezone;
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number;
+    async function poll() {
+      let delay = 20000;
+      try {
+        const result = await api<Activity>(
+          "/sources/runs",
+          undefined,
+          "GET",
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        set(result);
+        fail(false);
+        if (
+          result.runs.some(
+            (r) => r.status === "queued" || r.status === "running",
+          )
+        )
+          delay = 2000;
+      } catch {
+        if (!controller.signal.aborted) fail(true);
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(poll, delay);
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [revision, schedule.enabled, schedule.at, schedule.timezone]);
+  const active = activity?.runs.some(
+    (r) => r.status === "queued" || r.status === "running",
+  );
+  return (
+    <section className="card stack">
+      <div className="spread">
+        <div className="title">
+          <Clock size={20} />
+          <h2>Source checks</h2>
+        </div>
+        <button
+          disabled={active && !failed}
+          onClick={() =>
+            run("Queueing source check", async () => {
+              await api("/sources/runs", undefined, "POST");
+              refresh((v) => v + 1);
+            })
+          }
+        >
+          {active && !failed ? "Check in progress" : "Run now"}
+        </button>
+      </div>
+      <p>
+        Check which boards and feeds your saved settings include. This version
+        doesn’t contact job sites, import jobs or use model credits.
+      </p>
+      {failed ? (
+        <div role="alert" className="warning">
+          Couldn’t refresh run history.{" "}
+          <button className="secondary" onClick={() => refresh((v) => v + 1)}>
+            Retry
+          </button>
+        </div>
+      ) : (
+        activity && (
+          <div
+            className={activity.worker === "online" ? "info" : "warning"}
+            role="status"
+          >
+            {activity.worker === "online"
+              ? "Worker online"
+              : activity.worker === "offline"
+                ? "Worker offline"
+                : "Queue unavailable"}
+            {activity.worker !== "online" &&
+              " · Queued checks will resume when the worker reconnects."}
+            {activity.next_at && (
+              <> · Next check {nextTime(activity.next_at, schedule.timezone)}</>
+            )}
+          </div>
+        )
+      )}
+      <form
+        className="inset stack"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save(draft);
+        }}
+      >
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={draft.enabled}
+            onChange={(e) => edit({ ...draft, enabled: e.target.checked })}
+          />
+          Daily schedule
+        </label>
+        {draft.enabled && (
+          <div className="columns">
+            <label>
+              Run at
+              <input
+                required
+                type="time"
+                value={draft.at}
+                onChange={(e) => edit({ ...draft, at: e.target.value })}
+              />
+            </label>
+            <label>
+              Time zone
+              <select
+                value={draft.timezone}
+                onChange={(e) => edit({ ...draft, timezone: e.target.value })}
+              >
+                {[...new Set(["UTC", schedule.timezone, ...zones])].map(
+                  (zone) => (
+                    <option key={zone}>{zone}</option>
+                  ),
+                )}
+              </select>
+            </label>
+          </div>
+        )}
+        {changed && (
+          <div className="end">
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => edit(schedule)}
+            >
+              Cancel
+            </button>
+            <button>Save schedule</button>
+          </div>
+        )}
+      </form>
+      <h3>Recent runs</h3>
+      {activity?.runs.length === 0 && (
+        <p>No checks yet. Choose Run now to test the worker.</p>
+      )}
+      {activity?.runs.map((r) => (
+        <div key={r.id} className="inset">
+          <div className="spread">
+            <strong>
+              {r.trigger === "manual" ? "Manual" : "Scheduled"} · {r.status}
+            </strong>
+            {date(r.queued_at)}
+          </div>
+          {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
+          {r.error_code ? (
+            <p>{errors[r.error_code] ?? "Check failed. Try again."}</p>
+          ) : (
+            r.report && (
+              <p>
+                {r.report.boards} boards · {r.report.feeds} feeds ·{" "}
+                {r.report.sources.join(", ")}
+              </p>
+            )
+          )}
+        </div>
+      ))}
+    </section>
+  );
+}

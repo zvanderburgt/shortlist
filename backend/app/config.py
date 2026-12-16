@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # Database
+    redis_url: str = Field(default="redis://localhost:6379/0", repr=False)
     database_url: str = Field(
         default="postgresql+asyncpg://shortlist:shortlist_dev_change_me@localhost:5432/shortlist",
         repr=False,

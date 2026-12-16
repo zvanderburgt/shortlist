@@ -2,18 +2,20 @@
 
 **Self-hosted, low-footprint job-search copilot** with verified source-of-truth resume claims, explainable fit scoring, and claim-traced resume tailoring.
 
-Designed to run quietly on a modest Proxmox homelab server alongside existing services (under `~600 MB` RAM in Phase 1, `<= 1 GB` RAM with the Phase 2 overnight worker), accessed privately over Tailscale.
+Designed to run quietly on a modest Proxmox homelab server alongside existing services, accessed privately over Tailscale.
 
 > **Full architecture, roadmap, data model, and tradeoffs:** see [`PLAN.md`](./PLAN.md).
 
-## Phase 1 Architecture
+## Architecture
 
 ```text
 Browser (Tailscale / LAN)
   └─► web (Caddy 2, 48 MB cap) ──► static React + TS + Tailwind SPA
         └─► /api/* ──► api (FastAPI, --workers 1, 256 MB cap)
                          ├─► codex (private Unix socket, 384 MiB cap)
-                         └─► postgres (pgvector/pgvector:pg16, 384 MB cap)
+                         ├─► postgres (pgvector/pgvector:pg16, 384 MB cap) ◄─┐
+                         └─► redis (96 MiB cap, internal only) ◄────────────┤
+                                                  worker (ARQ, 256 MiB cap) ┘
 ```
 
 - **Backend (`backend/`):** Python 3.12+, FastAPI, async SQLAlchemy 2, Alembic, Pydantic v2, `structlog` (with secret/PII log scrubbing).
@@ -22,7 +24,7 @@ Browser (Tailscale / LAN)
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** Redis + ARQ overnight discovery worker, PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
+- **Coming in Phase 2:** Live public board retrieval, PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
 
 ## Start Shortlist
 
@@ -376,13 +378,36 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
    If supporting evidence changes, generate a new draft. Optionally select
    a local header, create the export and download Markdown or print to PDF.
 5. **Sources** — Choose public sources and follow companies from the starter
-   catalog or a supported board URL. These preferences are saved now. Automated
-   retrieval arrives with the worker and adapters in later Phase 2 sessions.
+   catalog or a supported board URL. Choose **Run now** to check how many
+   boards and feeds are included. The worker currently validates your selection
+   locally. Live retrieval arrives with the source adapters. Keep pasting jobs
+   in Jobs for now.
 6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
 
-### Discovery setup
+### Running source checks
+
+Upgrade with `./upgrade.sh` as usual. Compose starts Redis and a single ARQ
+worker automatically. No new keys or published ports are required. The worker
+is capped at half a CPU and 256 MiB, Redis at a quarter CPU and 96 MiB.
+All six service memory limits total 1,424 MiB. Actual usage varies and can
+be checked with `docker stats --no-stream`.
+
+In **Sources**, enable **Daily schedule**, pick a local time and time zone,
+then choose **Save schedule**. Scheduling starts off. The suggested time is
+02:30 in America/Toronto. A missing hour in spring shifts the check forward
+by the clock change. A repeated hour in autumn runs once at its first occurrence.
+The next check uses the selected zone. Recent runs use your browser’s time zone.
+
+PostgreSQL stores schedules and run history. Sources shows the latest 20 runs.
+The worker checks for due and queued work every ten seconds. Overlapping requests
+share one run and missed days trigger one catch-up check. Redis holds transient
+delivery data. If the worker is offline, requests stay queued in PostgreSQL.
+An interrupted attempt retries once after two minutes. Check
+`docker compose logs --tail=50 worker redis` if checks stay queued.
+
+## Discovery setup
 
 The starter catalog lives in `backend/app/jobs/employers.json`. To contribute,
 add the public employer name and canonical HTTPS board URL, in alphabetical

@@ -12,6 +12,7 @@ it("saves a company follow, pauses its source and supports unfollowing", async (
   const board = { name: "Pine", url: "https://jobs.lever.co/pine" };
   let preferences = {
     version: 0,
+    schedule: { enabled: false, at: "02:30", timezone: "America/Toronto" },
     disabled: [],
     followed: [],
     followed_only: false,
@@ -19,6 +20,8 @@ it("saves a company follow, pauses its source and supports unfollowing", async (
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url, init) => {
+      if (url === "/api/sources/runs")
+        return Response.json({ worker: "online", runs: [] });
       expect(url).toBe("/api/sources");
       if (init.method === "PUT")
         preferences = {
@@ -43,4 +46,58 @@ it("saves a company follow, pauses its source and supports unfollowing", async (
   await user.click(screen.getByRole("button", { name: "Unfollow Pine" }));
   await screen.findByRole("button", { name: "Follow Pine" });
   expect(preferences.followed).toEqual([]);
+});
+
+it("saves a local schedule, queues a check and shows its result", async () => {
+  const user = userEvent.setup();
+  let preferences = {
+    version: 0,
+    disabled: [],
+    followed: [],
+    followed_only: false,
+    schedule: { enabled: false, at: "02:30", timezone: "America/Toronto" },
+  };
+  let queued = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url, init) => {
+      if (url === "/api/sources/runs") {
+        if (init.method === "POST") {
+          queued = true;
+          return Response.json({ id: "one" });
+        }
+        return Response.json({
+          worker: "online",
+          next_at: preferences.schedule.enabled ? "2026-11-01T07:30:00Z" : null,
+          runs: queued
+            ? [
+                {
+                  id: "one",
+                  queued_at: "2026-10-31T07:30:00Z",
+                  trigger: "manual",
+                  status: "completed",
+                  report: { boards: 4, feeds: 2, sources: ["Lever"] },
+                },
+              ]
+            : [],
+        });
+      }
+      if (init.method === "PUT") preferences = JSON.parse(init.body);
+      return Response.json({ preferences, catalog: [], hosts: {} });
+    }),
+  );
+  render(<Sources run={(_, fn) => void fn()} />);
+  await screen.findByText("Worker online");
+  await user.click(screen.getByLabelText("Daily schedule"));
+  await user.selectOptions(screen.getByLabelText("Time zone"), "UTC");
+  await user.click(screen.getByRole("button", { name: "Save schedule" }));
+  await screen.findByText(/Next check.*UTC/);
+  expect(preferences.schedule).toEqual({
+    enabled: true,
+    at: "02:30",
+    timezone: "UTC",
+  });
+  await user.click(screen.getByRole("button", { name: "Run now" }));
+  await screen.findByText("Manual · completed");
+  expect(screen.getByText(/4 boards · 2 feeds/)).toBeTruthy();
 });
