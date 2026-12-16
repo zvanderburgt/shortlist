@@ -67,12 +67,14 @@ async def callback(state):
     return result
 
 
-async def test_loopback_and_split_plan(workspace, test_env, caplog):
+@pytest.mark.parametrize("manual", [False, True])
+async def test_loopback_and_split_plan(workspace, test_env, caplog, manual):
     new, cfg = workspace
     _, user, _, _ = test_env
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     async with new() as client, respx.mock() as router:
-        start = await client.post(PATH + "/start", json={})
+        headers = {"Origin": "https://test"} if manual else {}
+        start = await client.post(PATH + "/start", json={}, headers=headers)
         params = parse_qs(urlsplit(start.json()["authorization_url"]).query)
         assert params["client_id"] == [siwc.DYNAMIC]
         assert params["redirect_uri"] == [siwc.REDIRECT]
@@ -93,7 +95,31 @@ async def test_loopback_and_split_plan(workspace, test_env, caplog):
         jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private.public_key()))
         router.get(siwc.JWKS).respond(200, json={"keys": [jwk | {"kid": "mock"}]})
         exchange = router.post(siwc.TOKEN).respond(200, json=tokens() | {"id_token": identity})
-        assert b"200 OK" in await callback(params["state"][0])
+        if manual:
+            url = (
+                f"{siwc.REDIRECT}?state={params['state'][0]}&code=secretcode&client_id={CLIENT}"
+                "&iss=https%3A%2F%2Fauth.openai.com&scope=openid+email"
+            )
+            body = {"url": url, "proof": start.json()["manual_proof"]}
+            path = PATH + "/callback"
+            for change in [
+                {"proof": "x" * 43},
+                {"url": url + "&code=other"},
+                {"url": url.replace("auth.openai.com", "invalid.example")},
+                {"url": url.replace("state=", "state=x")},
+            ]:
+                rejected = await client.post(path, json=body | change, headers=headers)
+                assert rejected.status_code in (400, 403) and "secretcode" not in rejected.text
+            assert (await client.post(path, json=body)).status_code == 403
+            other = path.replace("/deep/", "/fast/")
+            assert (await client.post(other, json=body, headers=headers)).status_code == 403
+            assert not exchange.called
+            assert (await client.post(path, json=body, headers=headers)).status_code == 200
+            assert (await client.post(path, json=body, headers=headers)).status_code == 409
+            assert exchange.call_count == 1 and body["proof"] not in caplog.text
+        else:
+            assert "manual_proof" not in start.json()
+            assert b"200 OK" in await callback(params["state"][0])
         form = parse_qs(exchange.calls.last.request.content.decode())
         assert form["client_id"] == [CLIENT] and "client_secret" not in form
         verifier = form["code_verifier"][0]

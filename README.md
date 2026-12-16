@@ -73,6 +73,9 @@ or hosted service.
 The `codex` service needs outbound HTTPS and publishes no port. Device
 authorization works without a browser callback or SSH tunnel. Compose still
 reserves host loopback port 1455 for the separate direct sign-in option.
+If no code appears, run `./upgrade.sh` to rebuild the launcher with readable
+startup files, check `docker compose ps codex` and confirm the service can
+reach `auth.openai.com` over HTTPS.
 
 **Sign in and choose models**
 
@@ -124,23 +127,21 @@ account and workspace. Select **ChatGPT direct · Browser callback** to use
 your eligible ChatGPT plan, including Plus. **OpenAI API · API key** uses
 separate API billing.
 
-1. For Docker on the browser computer, leave port 1455 free before starting
-   Compose. For a remote Docker host, run this on the **browser computer**
-   and leave it open through sign-in. Substitute your SSH destination.
-
-   ```sh
-   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:1455:127.0.0.1:1455 user@server
-   ```
-
-   Compose publishes the callback only on host loopback. Keep port 1455
-   private. The browser returns to `http://127.0.0.1:1455/auth/callback`.
-   The tunnel forwards that request to Shortlist. Use the usual private web
-   address for the app. Native installs bind directly to loopback.
-2. Choose **Continue with ChatGPT**, approve plan access in the browser,
-   then return to Shortlist. Each attempt lasts five minutes. Finish one
-   sign-in before starting another. The shared connection uses Fast's
-   registration. Independent Deep has its own registration. Reconnecting
-   uses that registration's original account and workspace.
+1. Open Shortlist on its private HTTPS address. The reverse proxy must
+   preserve the original Host. Keep port 1455 private. On the browser
+   computer, make sure no unrelated service is listening on that port.
+2. Choose **Continue with ChatGPT**, approve access and keep the original
+   setup tab open. [OpenAI's redirect](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)
+   goes to the browser computer. Local installations and existing SSH
+   forwards can complete automatically. On a remote installation the
+   localhost page may fail to load. Copy its entire address into **ChatGPT
+   return URL** in the original Shortlist tab and click **Finish sign-in**
+   within five minutes. This manual delivery option is provided by Shortlist.
+   Never send the address to anyone or paste it into a chat. Start over if
+   you closed or refreshed setup, shared the address or started another attempt.
+   Shortlist validates the pending registration and exchanges the one-time
+   code using PKCE. It never visits the pasted URL. Shared mode uses Fast's
+   registration. Independent Deep has its own registration.
 3. Pick from the account's [visible models](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
    Shortlist shows display names and sends the corresponding slugs. It sends
    a fresh input array to `/v1/responses` with `store: false` and `stream: true`,
@@ -163,7 +164,7 @@ secret or third-party client ID is needed.
 
 #### API and local setup
 
-1. Choose OpenCode Console, OpenAI API, OpenRouter, Local or Custom. Paste the
+1. Choose OpenCode Go, OpenCode Console, OpenAI API, OpenRouter, Local or Custom. Paste the
    provider key or finish typing and leave the key field. Shortlist lists
    models automatically. **Ops → Model connection** reopens the list using
    the saved key on the server. **Refresh models** retries discovery.
@@ -172,7 +173,8 @@ secret or third-party client ID is needed.
    you can use the same model with low effort for extraction and high effort
    for writing when it supports both. **Provider default** omits the thinking
    parameter. If no levels are verified, only the default is offered.
-3. Review the price source and both base rates in **USD per million tokens**.
+3. For Go, check the subscription usage percentages and choose from the list.
+   For API billing, review the price source and both base rates in **USD per million tokens**.
    Only shared connections share one price for the same ID. Edit a rate if your contract
    differs. When listing fails or a private model is missing, enter its exact
    ID and prices manually. Enter zero only for a known free rate.
@@ -193,12 +195,25 @@ The server rejects redirects and limits provider metadata to 4 MB and 1,000
 returned models. A provider rejection during use (401, 403 or 404) returns
 you to setup.
 
-For OpenCode we recommend [Console](https://opencode.ai/docs/console/api/inference/) for
-general chat at `https://opencode.ai/inference/openai/v1`.
-[Go](https://opencode.ai/docs/console/go/) at
-`https://opencode.ai/inference/go/openai/v1` is intended for coding agents and
-requires special headers. Shortlist offers Custom for compatible endpoints.
-The server appends `/chat/completions` and requires JSON schema support.
+**OpenCode billing**
+
+- **OpenCode Go · Subscription** sends chat requests to
+  `https://opencode.ai/inference/go/openai/v1`. Paste a key from the subscribed
+  workspace. Discovery and **Test & save** check `/inference/go/v1/usage`
+  and the authenticated Go catalog. The meters show the percentage used.
+  Shortlist checks the model and effort before testing, counts requests and
+  tokens, and records no estimated API USD for Go.
+- **OpenCode Console · Pay as you go** uses
+  `https://opencode.ai/inference/openai/v1` with separate API pricing.
+  Existing settings stay on their saved route. To switch, select Go and
+  re-enter the key. Shortlist never retries Go requests against Console.
+
+Turn off **Use balance** in [Go settings](https://opencode.ai/docs/console/go/)
+to avoid provider-side overages. Shortlist's USD caps cannot prevent them.
+Go targets coding agents. Shortlist identifies itself and uses one session
+ID per conversation. Non-coding requests may be rejected. Workspace privacy
+and region settings also affect access to models such as DeepSeek V4.1 Flash.
+Both presets need chat completions with structured JSON support.
 
 [OpenCode model discovery](https://opencode.ai/docs/console/api/models)
 uses `/inference/v1/models` (Go uses `/inference/go/v1/models`). The key

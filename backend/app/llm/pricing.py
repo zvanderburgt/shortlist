@@ -19,9 +19,16 @@ BUILTIN_MODEL_PRICING_USD_PER_1M: dict[str, tuple[Decimal, Decimal]] = {
 }
 
 
+GO_URL = "https://opencode.ai/inference/go/openai/v1"
+
+
+def is_go(url: str) -> bool:
+    return url.rstrip("/").removesuffix("/chat/completions").rstrip("/") == GO_URL
+
+
 def resolve_model_rates(model_id: str, settings: Settings) -> tuple[Decimal, Decimal]:
     """Resolve (input_usd_per_1m, output_usd_per_1m) from settings override or built-in table."""
-    if settings.plan_slot:
+    if settings.plan_slot or is_go(settings.llm_base_url):
         return Decimal(0), Decimal(0)
     user_pricing = settings.llm_model_pricing
     if model_id in user_pricing:

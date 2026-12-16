@@ -94,6 +94,11 @@ esac
         self.assertIn("  codex:\n", compose)
         self.assertNotIn("profiles:", compose)
 
+    def test_codex_launcher_survives_private_checkout(self):
+        # The broker re-executes as a different UID after a umask 077 checkout.
+        dockerfile = (ROOT / "codex/Dockerfile").read_text()
+        self.assertIn("COPY --chmod=0644 broker.py policy.toml /opt/", dockerfile)
+
     def test_fresh_start(self):
         result = subprocess.run(
             ["./start.sh"],

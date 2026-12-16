@@ -25,16 +25,21 @@ async def get_llm_usage(
     """Return daily/monthly LLM usage totals against configured fail-closed caps."""
     snapshot = await ledger.get_usage_snapshot(user.id, recent_limit=limit)
     routes = {
-        provider_id(user.id, slot, plan, device): (slot, plan, device)
+        provider_id(user.id, slot, plan, device, go): (slot, plan, device, go)
         for slot in ("fast", "deep")
-        for plan, device in ((False, False), (True, False), (True, True))
+        for plan, device, go in (
+            (False, False, False),
+            (True, False, False),
+            (True, True, False),
+            (False, False, True),
+        )
     }
     runs = []
     for run in snapshot.recent_runs:
         item = LlmRunItem.model_validate(run)
         # Older rows predate slot attribution and remain ordinary API runs.
-        item.slot, item.chatgpt, item.codex_device = routes.get(
-            run.provider_id, (None, False, False)
+        item.slot, item.chatgpt, item.codex_device, item.opencode_go = routes.get(
+            run.provider_id, (None, False, False, False)
         )
         runs.append(item)
     return LlmUsageOpsResponse(

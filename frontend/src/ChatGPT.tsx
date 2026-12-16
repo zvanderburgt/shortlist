@@ -34,6 +34,8 @@ export function ChatGPT({
   const [error, report] = useState("");
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState("");
+  const proof = useRef("");
+  const callback = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const latest = useRef(0);
   function failed(e: unknown) {
@@ -48,7 +50,10 @@ export function ChatGPT({
   function update(value: Session) {
     setSession(value);
     change(value.connected && !value.pending);
-    if (!value.pending) setLink("");
+    if (!value.pending) {
+      proof.current = "";
+      setLink("");
+    }
     if (value.welcome) dialog.current?.showModal();
   }
   useEffect(() => {
@@ -70,7 +75,26 @@ export function ChatGPT({
       clearTimeout(timer);
     };
   }, [path, busy]);
+  async function deliver() {
+    const input = callback.current;
+    if (!input?.value.trim() || !proof.current || busy) return;
+    const url = input.value.trim();
+    input.value = "";
+    latest.current++;
+    setBusy(true);
+    report("");
+    try {
+      await api(path + "/callback", { url, proof: proof.current });
+      proof.current = "";
+    } catch (e) {
+      failed(e);
+    } finally {
+      setBusy(false);
+    }
+  }
   async function action(start: boolean) {
+    proof.current = "";
+    if (callback.current) callback.current.value = "";
     latest.current++;
     report("");
     setBusy(true);
@@ -79,10 +103,11 @@ export function ChatGPT({
     if (tab) tab.opener = null;
     try {
       if (start) {
-        const { authorization_url } = await api<{ authorization_url: string }>(
-          path + "/start",
-          {},
-        );
+        const { authorization_url, manual_proof } = await api<{
+          authorization_url: string;
+          manual_proof?: string;
+        }>(path + "/start", {});
+        proof.current = manual_proof ?? "";
         setLink(authorization_url);
         if (tab) tab.location.replace(authorization_url);
       } else {
@@ -110,12 +135,13 @@ export function ChatGPT({
       </p>
       <p>
         Direct sign-in returns to this computer on port 1455. If Shortlist runs
-        on another computer, use an SSH tunnel or choose ChatGPT via Codex for
-        device code sign-in. Connecting and disconnecting take effect
-        immediately.
+        on another computer, keep this tab open. After approving, copy the full
+        address from the localhost tab, even if it fails to load. Paste it here
+        within five minutes. Use your private HTTPS Shortlist address for this
+        option.
       </p>
       <details>
-        <summary>Remote Docker sign-in</summary>
+        <summary>Optional automatic return via SSH</summary>
         <p>
           On the computer running your browser, keep this SSH tunnel open during
           sign-in. Replace user@server with your SSH destination.
@@ -147,6 +173,44 @@ export function ChatGPT({
           )}
         </p>
       )}
+      {session.pending &&
+        (proof.current ? (
+          <div className="stack">
+            <label>
+              ChatGPT return URL
+              <input
+                ref={callback}
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={8192}
+                placeholder="Paste the full localhost callback URL"
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void deliver();
+                  }
+                }}
+              />
+            </label>
+            <small>
+              Only paste the URL from the sign-in you just started. Keep it
+              private. Shortlist exchanges the code on your server.
+            </small>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void deliver()}
+            >
+              Finish sign-in
+            </button>
+          </div>
+        ) : (
+          <p>
+            To paste a return URL, start a new sign-in from this tab over HTTPS
+            or localhost. Your reverse proxy must preserve the original Host.
+          </p>
+        ))}
       {(error || session.message) && (
         <p role="alert">{error || session.message}</p>
       )}

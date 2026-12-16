@@ -9,11 +9,11 @@ from decimal import Decimal, DecimalException
 import httpx
 
 from app.config import Settings
-from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M
+from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, GO_URL
 
 PROVIDERS = {
     "https://opencode.ai/inference/openai/v1": "opencode",
-    "https://opencode.ai/inference/go/openai/v1": "opencode-go",
+    GO_URL: "opencode-go",
     "https://api.openai.com/v1": "openai",
     "https://openrouter.ai/api/v1": "openrouter",
 }
@@ -197,6 +197,11 @@ async def discover(cfg: Settings) -> list[dict]:
             break
     if not entries:
         raise ValueError("No compatible models")
+    if vendor == "opencode-go":
+        return [
+            {"id": mid, "rate": None, "source": "OpenCode Go", "modes": modes(row, {}, vendor)}
+            for mid, row in entries.items()
+        ]
     enrich = vendor in {"openai", "openrouter"} or any(
         price(row, vendor) is None for row in entries.values()
     )

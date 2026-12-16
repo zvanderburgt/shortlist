@@ -1,19 +1,120 @@
 """Private, temporary loopback listener. OAuth queries never enter web access logs."""
 
 import asyncio
+import json
+import re
 import secrets
+import time
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.routing import APIRoute
 
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
-from app.llm.siwc import Grant, authorization
+from app.llm.siwc import DYNAMIC, ISSUER, REDIRECT, Grant, authorization
 from app.llm.vault import cipher
 
-router = APIRouter(prefix="/api/connection/chatgpt", tags=["connection"])
+
+class PrivateRoute(APIRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+
+        async def handle(request):
+            try:
+                response = await handler(request)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), "Cache-Control": "no-store"}
+                raise
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return handle
+
+
+router = APIRouter(prefix="/api/connection/chatgpt", tags=["connection"], route_class=PrivateRoute)
+INVALID = "Check the complete return URL and use the tab where you started sign-in."
+EXPIRED = "Sign-in expired or already completed. Check connection status or start again."
+
+
+def private_origin(request):
+    # TLS can terminate at the private reverse proxy. Require the original Host.
+    headers = request.headers
+    if (
+        len(headers.getlist("origin")) != 1
+        or len(headers.getlist("host")) != 1
+        or headers.get("sec-fetch-site", "same-origin") != "same-origin"
+    ):
+        return None
+    origin = headers["origin"]
+    host = headers["host"]
+    if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", host):
+        return None
+    if origin == "https://" + host or (
+        origin == "http://" + host
+        and re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", host)
+    ):
+        return origin
+    return None
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def callback_params(url):
+    # Match the literal redirect before decoding. Never navigate to the pasted URL.
+    if (
+        not isinstance(url, str)
+        or not url.startswith(REDIRECT + "?")
+        or not re.fullmatch(r"[!-~]{1,8192}", url)
+        or re.search(r"#|\\|%(?![0-9a-fA-F]{2})", url)
+    ):
+        raise ValueError
+    params = unique(
+        parse_qsl(
+            url[len(REDIRECT) + 1 :],
+            max_num_fields=8,
+            strict_parsing=True,
+            keep_blank_values=True,
+            errors="strict",
+        )
+    )
+    allowed = {
+        "state",
+        "code",
+        "client_id",
+        "iss",
+        "scope",
+        "error",
+        "error_description",
+        "error_uri",
+    }
+    if (
+        params.keys() - allowed
+        or params.get("iss", ISSUER) != ISSUER
+        or not params.get("state")
+        or ("code" in params) == ("error" in params)
+        or ("code" in params and ("error_description" in params or "error_uri" in params))
+        or any(not re.fullmatch(r"[ -~]{1,4096}", v) for v in params.values())
+        or any(" " in params.get(k, "") for k in ("state", "code", "client_id", "error"))
+        or (
+            "client_id" in params
+            and (
+                params["client_id"] == DYNAMIC
+                or not re.fullmatch(r"[a-zA-Z0-9._~-]{1,256}", params["client_id"])
+            )
+        )
+    ):
+        raise ValueError
+    return params
+
+
 Slot = Literal["fast", "deep"]
 
 
@@ -35,7 +136,7 @@ class SignIn:
             self.close()
         self.results.pop(name, None)
 
-    async def start(self, grant):
+    async def start(self, grant, origin=None):
         async with self.lock:
             if self.pending:
                 if self.pending[0].name != grant.name:
@@ -50,6 +151,9 @@ class SignIn:
                 raise HTTPException(
                     503, "Check the private key volume and callback port 1455."
                 ) from None
+            attempt.update(
+                deadline=time.monotonic() + 300, origin=origin, proof=secrets.token_urlsafe(32)
+            )
             self.pending = (grant, attempt)
             self.results[grant.name] = {"pending": True}
 
@@ -59,27 +163,47 @@ class SignIn:
                     self.results[grant.name] = {"message": "Sign-in timed out. Start again."}
 
             asyncio.get_running_loop().call_later(300, expire)
-            return {"authorization_url": url}
+            return {
+                "authorization_url": url,
+                **({"manual_proof": attempt["proof"]} if origin else {}),
+            }
 
-    async def callback(self, params):
+    async def callback(self, params, *, owner=None, origin=None, proof=None):
         async with self.lock:
-            if not self.pending or not secrets.compare_digest(
-                params.get("state", "").encode(), self.pending[1]["state"].encode()
-            ):
-                return False
+            if not self.pending:
+                raise HTTPException(409, EXPIRED)
             grant, attempt = self.pending
+            if time.monotonic() >= attempt["deadline"]:
+                self.close()
+                self.results[grant.name] = {"message": EXPIRED}
+                raise HTTPException(409, EXPIRED)
+            if owner is not None and (
+                owner != grant.name
+                or not origin
+                or origin != attempt["origin"]
+                or not secrets.compare_digest(proof, attempt["proof"])
+            ):
+                raise HTTPException(403, INVALID)
+            client = params.get("client_id", attempt["client_id"])
+            if (
+                not secrets.compare_digest(params["state"], attempt["state"])
+                or (attempt["client_id"] != DYNAMIC and client != attempt["client_id"])
+                or ("code" in params and client == DYNAMIC)
+            ):
+                raise HTTPException(400, INVALID)
             self.close()
+            if "error" in params:
+                self.results[grant.name] = {"message": "Sign-in declined. Start again to retry."}
+                return False
             try:
                 welcome = await grant.finish(attempt, params)
                 self.results[grant.name] = {"welcome": welcome}
                 return True
-            except HTTPException as exc:
-                self.results[grant.name] = {"message": exc.detail}
             except Exception:
                 self.results[grant.name] = {
-                    "message": "Sign-in failed. Check server storage and retry."
+                    "message": "Sign-in failed. Check account access and storage. Retry."
                 }
-            return False
+                return False
 
     async def receive(self, reader, writer):
         # Dedicated GET-only socket. No request logging, redirects or reflected input.
@@ -91,8 +215,10 @@ class SignIn:
             hosts = [h.lower() for h in headers if h.lower().startswith("host:")]
             if method != "GET" or uri.path != "/auth/callback" or hosts != ["host: 127.0.0.1:1455"]:
                 return
-            pairs = parse_qsl(uri.query, max_num_fields=24, keep_blank_values=True)
-            success = len(dict(pairs)) == len(pairs) and await self.callback(dict(pairs))
+            try:
+                success = await self.callback(callback_params("http://127.0.0.1:1455" + target))
+            except (HTTPException, ValueError):
+                success = False
             status = "200 OK" if success else "400 Bad Request"
             message = "Connected." if success else "Sign-in failed or expired."
             writer.write(
@@ -133,7 +259,35 @@ def registration(
 
 @router.post("/{slot}/start")
 async def start(request: Request, grant: Grant = Depends(registration)):
-    return await request.app.state.signin.start(grant)
+    return await request.app.state.signin.start(grant, private_origin(request))
+
+
+@router.post("/{slot}/callback")
+async def deliver(request: Request, grant: Grant = Depends(registration)):
+    origin = private_origin(request)
+    if not origin or request.scope["query_string"]:
+        raise HTTPException(403, "Use the same private HTTPS or localhost setup page.")
+    # Parse manually so validation errors cannot reflect any part of the callback.
+    try:
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 10000:
+                raise HTTPException(413, INVALID)
+            body.extend(chunk)
+        data = json.loads(body.decode("utf-8"), object_pairs_hook=unique)
+        if not isinstance(data, dict) or data.keys() != {"url", "proof"}:
+            raise ValueError
+        proof = data["proof"]
+        if not isinstance(proof, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", proof):
+            raise ValueError
+        params = callback_params(data["url"])
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, INVALID) from None
+    await request.app.state.signin.callback(params, owner=grant.name, origin=origin, proof=proof)
+    # As with automatic delivery, the existing status endpoint reports the outcome.
+    return {"received": True}
 
 
 @router.get("/{slot}")

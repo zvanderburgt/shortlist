@@ -38,6 +38,7 @@ const presets = {
   "Codex · Device code": "codex",
   ChatGPT: "chatgpt",
   OpenAI: "https://api.openai.com/v1",
+  "OpenCode Go": "https://opencode.ai/inference/go/openai/v1",
   "OpenCode Console": "https://opencode.ai/inference/openai/v1",
   OpenRouter: "https://openrouter.ai/api/v1",
   Local: "http://ollama:11434/v1",
@@ -46,6 +47,8 @@ const presets = {
 const providerLabels: Record<string, string> = {
   "Codex · Device code": "ChatGPT via Codex · Device code",
   ChatGPT: "ChatGPT direct · Browser callback",
+  "OpenCode Go": "OpenCode Go · Subscription",
+  "OpenCode Console": "OpenCode Console · Pay as you go",
   OpenAI: "OpenAI API · API key",
 };
 const limits = {
@@ -88,6 +91,9 @@ function ProviderPanel({
   const [key, setKey] = useState("");
   const device = provider === "Codex · Device code";
   const plan = device || provider === "ChatGPT";
+  const go =
+    url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "") ===
+    presets["OpenCode Go"];
   const Login = device ? Device : ChatGPT;
   const saved = {
     fast: {
@@ -157,7 +163,10 @@ function ProviderPanel({
     allow(false);
     const timer = setTimeout(async () => {
       try {
-        const result = await api<{ models: Model[] }>(
+        const result = await api<{
+          models: Model[];
+          go_usage?: Record<string, number>;
+        }>(
           "/connection/models" + (deep ? "?slot=deep" : ""),
           {
             ...(device
@@ -178,7 +187,13 @@ function ProviderPanel({
         notify(
           result.models.length +
             (result.models.length === 1 ? " model" : " models") +
-            (plan ? " available." : " available. Search by ID below."),
+            (plan || go ? " available." : " available. Search by ID below.") +
+            (result.go_usage
+              ? " Go usage · " +
+                Object.entries(result.go_usage)
+                  .map(([k, v]) => k + " " + v + "%")
+                  .join(", ")
+              : ""),
         );
         allow(false);
       } catch (e) {
@@ -191,9 +206,11 @@ function ProviderPanel({
         notify(
           e instanceof ApiError
             ? e.message
-            : plan
-              ? "Cannot load ChatGPT models. Try refreshing."
-              : "Cannot load models. Enter model IDs and rates manually.",
+            : go
+              ? "Cannot load Go models. Check your subscription and refresh."
+              : plan
+                ? "Cannot load ChatGPT models. Try refreshing."
+                : "Cannot load models. Enter model IDs and rates manually.",
         );
       } finally {
         if (!request.signal.aborted) setLooking(false);
@@ -276,10 +293,18 @@ function ProviderPanel({
         />
       ) : (
         <>
+          {go && (
+            <p>
+              Turn off <strong>Use balance</strong> in OpenCode before testing
+              to prevent pay-as-you-go charges. Shortlist tracks Go requests and
+              tokens. Its USD caps cannot cover provider overages. Go is
+              designed for coding agents and may reject job-search requests.
+            </p>
+          )}
           {provider === "OpenCode Console" && (
             <p>
-              Use a Console key and chat-compatible model IDs. For general job
-              search, choose Console instead of a coding-agent subscription.
+              Console bills API usage separately. Choose OpenCode Go to use your
+              subscription.
             </p>
           )}
           <label className="check">
@@ -388,7 +413,8 @@ function ProviderPanel({
                   : null));
           return (
             <ModelField
-              plan={plan}
+              plan={plan || go}
+              go={go}
               key={slot + url}
               slot={slot}
               selection={selected}
@@ -407,7 +433,7 @@ function ProviderPanel({
           );
         })}
       </div>
-      {!plan && (
+      {!plan && !go && (
         <small>
           Base estimates exclude cache discounts, context tiers and time
           multipliers. Reasoning can add output tokens. Enter zero only for free

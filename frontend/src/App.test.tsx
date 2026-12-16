@@ -482,6 +482,70 @@ const catalog = {
   ],
 };
 
+it("uses Go subscription discovery and shows usage without API rates", async () => {
+  responses["/connection"] = { ...firstRun, max_daily_requests: 20 };
+  responses["/connection/models"] = {
+    models: [{ id: "flash", rate: null, modes: ["low"] }],
+    go_usage: { rolling: 17 },
+  };
+  const user = userEvent.setup();
+  render(<App />);
+  await user.selectOptions(
+    await screen.findByLabelText("Provider"),
+    "OpenCode Go",
+  );
+  await user.click(screen.getByLabelText(/API key/));
+  await user.paste("synthetic");
+  await screen.findByText(/rolling 17%/);
+  expect(screen.queryByLabelText("fast In USD per million tokens")).toBeNull();
+  await user.selectOptions(screen.getByLabelText("Fast model"), "flash");
+  await user.selectOptions(screen.getByLabelText("Deep model"), "flash");
+  await user.click(screen.getByLabelText(/I agree/));
+  await user.click(await button("Test & save"));
+  const sent = calls.filter((c) => c.body);
+  expect(sent.map((c) => c.body?.llm_base_url)).toEqual(
+    Array(2).fill("https://opencode.ai/inference/go/openai/v1"),
+  );
+  expect(sent[1].body?.fast_rate).toEqual({
+    input_per_1m: "0",
+    output_per_1m: "0",
+  });
+});
+
+it("returns the private callback only to the initiating slot", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("open", () => ({ location: { replace: vi.fn() } }));
+  const path = "/connection/chatgpt/fast";
+  responses["/connection"] = firstRun;
+  responses[path] = { connected: false };
+  responses[path + "/start"] = {
+    authorization_url: "https://auth.openai.com/mock",
+    manual_proof: "mock-proof",
+  };
+  responses[path + "/callback"] = { received: true };
+  responses["/connection/models"] = { models: [] };
+  render(<App />);
+  await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
+  responses[path] = { pending: true };
+  await user.click(await button("Continue with ChatGPT"));
+  const field = await screen.findByLabelText("ChatGPT return URL");
+  await user.click(field);
+  await user.paste("synthetic-return");
+  responses[path] = { connected: true };
+  await user.click(await button("Finish sign-in"));
+  await waitFor(() =>
+    expect(screen.queryByLabelText("ChatGPT return URL")).toBeNull(),
+  );
+  const sent = calls.filter((c) =>
+    JSON.stringify(c.body)?.includes("synthetic-return"),
+  );
+  expect(sent.map((c) => c.path)).toEqual([path + "/callback"]);
+  expect(sent[0].body).toEqual({
+    url: "synthetic-return",
+    proof: "mock-proof",
+  });
+});
+
 it("lists models on paste, shares rates and submits independent fast and deep settings", async () => {
   responses["/connection"] = firstRun;
   responses["/connection/models"] = catalog;

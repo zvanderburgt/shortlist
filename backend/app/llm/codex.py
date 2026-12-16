@@ -67,7 +67,10 @@ class RPC:
         line = await self.reader.readline()
         self.received += len(line)
         if not line or self.received > 8_000_000:
-            raise PlanError(502, "Codex stream ended early or exceeded the size limit.")
+            raise PlanError(
+                502,
+                "Codex stopped responding. Rebuild the codex service and check its state volume.",
+            )
         message = json.loads(line)
         # No server request (approval, file, dynamic tool or auth challenge) is allowed.
         if "method" in message and "id" in message:
@@ -87,6 +90,12 @@ class RPC:
             if "method" in message:
                 self.pending.append(message)
                 continue
+            if "error" in message and method == "account/login/start":
+                raise PlanError(
+                    502,
+                    "Codex could not request a code. Check outbound HTTPS to "
+                    "auth.openai.com and enable device login in ChatGPT Security.",
+                )
             if message.get("id") != self.sequence or "error" in message:
                 raise PlanError(502, "Codex rejected the request. Check account and model access.")
             return message["result"]

@@ -202,6 +202,7 @@ class OpenAICompatClient:
         task_type: str,
         model_id: str,
         slot: Literal["fast", "deep"],
+        conversation: str,
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
         prompt_version: str | None,
@@ -220,6 +221,13 @@ class OpenAICompatClient:
             url, headers, payload, estimated_tokens, estimate_out = self._chat_request(
                 cfg, model_id, messages, response_schema, mode, task_type
             )
+            if provider(cfg.llm_base_url) == "opencode-go":
+                headers = {
+                    k: v
+                    for k, v in headers.items()
+                    if k.lower() not in ("user-agent", "x-opencode-session")
+                }
+                headers.update({"User-Agent": "Shortlist/0.1", "x-opencode-session": conversation})
         max_attempts = 1 + self._settings.llm_max_retries
         attempts_made = 0
 
@@ -483,6 +491,7 @@ class OpenAICompatClient:
         repair_used = False
 
         try:
+            conversation = uuid.uuid4().hex
             current_messages = list(messages)
             for pass_idx in range(2):  # Pass 0: initial call; Pass 1: at most one targeted repair
                 effective_task = task_type if pass_idx == 0 else f"{task_type}:repair"
@@ -492,6 +501,7 @@ class OpenAICompatClient:
                     task_type=effective_task,
                     model_id=model_id,
                     slot=slot,
+                    conversation=conversation,
                     messages=current_messages,
                     response_schema=response_schema,
                     prompt_version=prompt_version,

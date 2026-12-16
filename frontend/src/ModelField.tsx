@@ -13,6 +13,7 @@ export type Selection = { id: string; mode: string };
 export function ModelField({
   slot,
   plan,
+  go,
   options,
   selection,
   change,
@@ -21,6 +22,7 @@ export function ModelField({
   edit,
 }: {
   plan?: boolean;
+  go?: boolean;
   slot: "fast" | "deep";
   options: Model[];
   selection: Selection;
@@ -62,10 +64,12 @@ export function ModelField({
           value={options.some((m) => m.id === selection.id) ? selection.id : ""}
           onChange={(e) => choose(e.target.value)}
         >
-          <option value="">Choose a ChatGPT model</option>
+          <option value="">
+            {go ? "Choose a Go model" : "Choose a ChatGPT model"}
+          </option>
           {options.map((m) => (
             <option key={m.id} value={m.id}>
-              {m.display_name}
+              {m.display_name || m.id}
             </option>
           ))}
         </select>
@@ -199,7 +203,8 @@ export function ModelField({
       )}
       {plan ? (
         <small>
-          ChatGPT plan · Counts toward shared request and token limits.
+          {go ? "OpenCode Go" : "ChatGPT plan"} · Counts toward shared request
+          and token limits.
         </small>
       ) : (
         <>

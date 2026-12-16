@@ -11,5 +11,6 @@ RUN set -eu; case "$TARGETARCH" in \
 
 FROM python:3.12-slim
 COPY --from=fetch /codex /usr/local/bin/codex
-COPY broker.py policy.toml /opt/
+# Git can check out these non-secret files as 0600 during a private upgrade.
+COPY --chmod=0644 broker.py policy.toml /opt/
 CMD ["python","-I","-B","/opt/broker.py"]

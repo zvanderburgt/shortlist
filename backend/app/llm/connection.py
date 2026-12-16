@@ -218,6 +218,8 @@ def public(cfg: Settings, problem: str | None) -> dict:
         a, b = resolve_model_rates(mid, cfg)
         if cfg.plan_slot:
             source = "Codex · ChatGPT plan" if cfg.codex_device else "ChatGPT plan"
+        elif provider(cfg.llm_base_url) == "opencode-go":
+            source = "OpenCode Go"
         elif mid in cfg.llm_model_pricing:
             source = "Configured"
         elif provider(cfg.llm_base_url) == "openai" and mid in BUILTIN_MODEL_PRICING_USD_PER_1M:

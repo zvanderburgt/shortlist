@@ -193,6 +193,40 @@ def console_model(mid, inputs, outputs, *, deepseek=False):
     }
 
 
+GO_ROOT = "https://opencode.ai/inference/go/"
+USAGE = {"usage": {k: {"status": "ok", "percent": 12} for k in ("rolling", "weekly", "monthly")}}
+
+
+async def test_go_access_and_probe(workspace):
+    new, _ = workspace
+    base = GO_ROOT + "openai/v1"
+    body = BODY | {"llm_base_url": base, "llm_fast_model": FLASH, "llm_deep_model": FLASH}
+    async with new() as client, respx.mock() as router:
+        usage = router.get(GO_ROOT + "v1/usage").respond(403)
+        denied = await client.post("/api/connection", json=body)
+        assert denied.status_code == 502 and "subscription" in denied.text
+        assert usage.calls.last.request.headers["authorization"] == "Bearer " + KEY
+        limited = {"percent": 100, "status": "rate-limited"}
+        usage.respond(json={"usage": USAGE["usage"] | {"weekly": limited}})
+        blocked = await client.post("/api/connection", json=body)
+        assert blocked.status_code == 429 and "weekly" in blocked.text
+        usage.respond(json=USAGE)
+        router.get(GO_ROOT + "v1/models").respond(
+            json={"data": [console_model(FLASH, 1, 2, deepseek=True)]}
+        )
+        bad = await client.post("/api/connection", json=body | {"llm_fast_model": "absent"})
+        assert bad.status_code == 422
+        probe = router.post(base + "/chat/completions").mock(return_value=response({"ok": True}))
+        saved = await client.post("/api/connection", json=body)
+        assert saved.status_code == 200, saved.text
+        assert probe.call_count == 1
+        headers = probe.calls.last.request.headers
+        assert headers["user-agent"].startswith("Shortlist/") and headers["x-opencode-session"]
+        assert (await client.get("/api/connection")).json()["fast_source"] == "OpenCode Go"
+        ops = (await client.get("/api/ops/llm-usage")).json()
+        assert float(ops["daily_cost_usd"]) == 0 and ops["recent_runs"][0]["opencode_go"]
+
+
 @pytest.mark.parametrize("prefix", ["", "go/"])
 async def test_console_translates_text_models_and_discovery_is_read_only(workspace, prefix, caplog):
     new, cfg = workspace
@@ -210,6 +244,8 @@ async def test_console_translates_text_models_and_discovery_is_read_only(workspa
         {"id": "bad\nvalue"},
     ]
     async with new() as client, respx.mock() as router:
+        if prefix:
+            router.get(GO_ROOT + "v1/usage").respond(json=USAGE)
         route = router.get(f"https://opencode.ai/inference/{prefix}v1/models").respond(
             json={"data": data}
         )
@@ -219,13 +255,17 @@ async def test_console_translates_text_models_and_discovery_is_read_only(workspa
         assert [m["id"] for m in rows] == [ASTRA, "gpt-6.2-sol", FLASH]
         assert rows[0]["modes"] == rows[1]["modes"] == ["low", "medium", "high", "xhigh", "max"]
         assert rows[2]["modes"] == ["disabled", "enabled", "low", "high", "max"]
-        assert rows[2]["rate"] == {"input_per_1m": "0.12", "output_per_1m": "0.48"}
-        assert rows[0]["rate"]["input_per_1m"] == "8"
-        assert rows[0]["source"] == "Provider"
+        if prefix:
+            assert result.json()["go_usage"]["weekly"] == 12
+            assert all(m["rate"] is None for m in rows)
+        else:
+            assert rows[2]["rate"] == {"input_per_1m": "0.12", "output_per_1m": "0.48"}
+            assert rows[0]["rate"]["input_per_1m"] == "8"
+            assert rows[0]["source"] == "Provider"
         assert route.calls[0].request.headers["Authorization"] == "Bearer " + KEY
         assert route.calls[0].request.headers["X-Private"] == "private-header"
         assert not (await client.get("/api/connection")).json()["ready"]
-        assert len(router.calls) == 1
+        assert len(router.calls) == (2 if prefix else 1)
         assert KEY not in result.text + caplog.text
         assert "private-header" not in result.text + caplog.text
 

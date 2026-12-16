@@ -121,6 +121,7 @@ export interface Usage {
     status: string;
     task_type: string;
     slot: "fast" | "deep" | null;
+    opencode_go?: boolean;
     codex_device: boolean;
     chatgpt: boolean;
     cost_usd: string;

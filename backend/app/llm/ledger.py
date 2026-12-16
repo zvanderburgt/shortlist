@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.db.models import LlmRun, User
 from app.llm.errors import BudgetExceededError
-from app.llm.pricing import compute_cost_usd
+from app.llm.pricing import compute_cost_usd, is_go
 
 logger = structlog.get_logger(__name__)
 
@@ -45,9 +45,11 @@ class UsageSnapshot:
     recent_runs: list[LlmRun]
 
 
-def provider_id(user_id: uuid.UUID, slot: str, chatgpt: bool, device: bool = False) -> uuid.UUID:
+def provider_id(
+    user_id: uuid.UUID, slot: str, chatgpt: bool, device: bool = False, go: bool = False
+) -> uuid.UUID:
     """Stable per-user route identity, independent of key rotation and model names."""
-    kind = "device" if device else "chatgpt" if chatgpt else "api"
+    kind = "go" if go else "device" if device else "chatgpt" if chatgpt else "api"
     return uuid.uuid5(user_id, f"shortlist:{slot}:{kind}")
 
 
@@ -165,7 +167,9 @@ class LlmBudgetLedger:
         asyncio.Lock plus PostgreSQL row-level `SELECT ... FOR UPDATE` on `users`.
         """
         route = self._settings.for_slot(slot)
-        route_id = provider_id(user_id, slot, bool(route.plan_slot), route.codex_device)
+        route_id = provider_id(
+            user_id, slot, bool(route.plan_slot), route.codex_device, is_go(route.llm_base_url)
+        )
         estimated_cost = compute_cost_usd(
             model_id=model_id,
             input_tokens=estimated_input_tokens,
