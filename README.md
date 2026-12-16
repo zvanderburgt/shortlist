@@ -503,12 +503,25 @@ with synthetic input and simulate provider responses.
 ### Resume extraction and timeouts
 
 Extraction follows the saved Fast thinking setting in **Ops → Model connection**.
-The v3 prompt preserves labeled skill lists, separates career summaries from skills
+You can paste a conventional resume or a detailed career document. Both plain
+text and Markdown are supported. The v4 prompt preserves labeled skill lists,
+separates career summaries from skills
 and keeps project stacks with their work. For Markdown resumes, use a section
 such as `## Experience`, then `### Role — Employer` and `#### Project`. Shortlist
 uses unambiguous source lines to recover context. Re-extraction skips matching
 facts with the same context and dates. Existing verified facts keep their stored
 context and IDs. **Show duplicate drafts** reveals matching older copies.
+
+Under **Profile → Claims**, choose **Add job or project** to save a new entry
+without running extraction. Enter one accomplishment per line. Shortlist saves
+a separate local source and creates unverified drafts for new lines. Job entries
+require an employer. Projects can stand alone. Review contact details before
+verification. Verified claims can be used for matching and tailoring.
+
+Expand a group to **Verify all** visible drafts or **Delete group**. The review
+filters determine which claims are visible. Deleting requires confirmation,
+keeps original sources and invalidates exports that depend on deleted facts.
+Use **Needs review** to limit deletion to drafts.
 
 If the model reports truncation or returns incomplete JSON at
 the cap, Ops shows `output_limit`. Shortlist keeps the preview and skips the

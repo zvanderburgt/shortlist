@@ -28,6 +28,30 @@ class Evidence:
     skill: bool = False
 
 
+EXPERIENCE = {
+    "experience",
+    "work experience",
+    "professional experience",
+    "employment history",
+    "work history",
+}
+SKILLS = {"skills", "technical skills", "core skills", "skills & abilities", "core competencies"}
+SUMMARY = {
+    "key achievements",
+    "achievements",
+    "positioning",
+    "summary",
+    "professional summary",
+    "profile",
+}
+SECTIONS = (
+    EXPERIENCE
+    | SKILLS
+    | SUMMARY
+    | {"education", "projects", "certifications", "volunteering", "awards", "references"}
+)
+
+
 class ResumeIndex:
     """Match complete lines, never fuzzy-match a job or infer an employer."""
 
@@ -40,25 +64,15 @@ class ResumeIndex:
             if not line or line.startswith(">"):
                 continue
             heading = re.fullmatch(r"(#{1,6})\s+(.+)", line)
-            if heading:
-                marks, title = heading.groups()
+            plain_section = line.casefold().rstrip(":") in SECTIONS
+            if heading or plain_section:
+                marks, title = heading.groups() if heading else ("", line.rstrip(":"))
                 if len(marks) <= 2:
-                    section, employer, context = title.casefold(), "", ""
-                    if section in {
-                        "key achievements",
-                        "achievements",
-                        "positioning",
-                        "summary",
-                        "professional summary",
-                    }:
+                    section, employer, context = title.casefold().rstrip(":"), "", ""
+                    if section in SUMMARY:
                         context = title
                     continue
-                if section in {
-                    "experience",
-                    "work experience",
-                    "professional experience",
-                    "employment history",
-                }:
+                if section in EXPERIENCE:
                     name = title.split(" · ")[0]
                     if len(marks) == 3:
                         role, _, employer = name.partition(" — ")
@@ -67,19 +81,7 @@ class ResumeIndex:
                     self.add(title, Evidence(context, title))
                     self.add(name, Evidence(context, title))
                 continue
-            if line.casefold().rstrip(":") in {
-                "skills",
-                "technical skills",
-                "core skills",
-                "experience",
-                "education",
-                "key achievements",
-                "work experience",
-                "projects",
-            }:
-                section, employer, context = line.casefold().rstrip(":"), "", ""
-                continue
-            if section in {"skills", "technical skills", "core skills"}:
+            if section in SKILLS:
                 label, sep, value = line.partition(":")
                 if sep and value.strip() and 0 < len(label) <= 60 and len(line) <= 4000:
                     evidence = Evidence(f"Skills — {label}", line, True)

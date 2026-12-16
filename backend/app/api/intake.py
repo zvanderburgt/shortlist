@@ -261,7 +261,7 @@ async def extract_claims_from_confirmed_document(
         await db.commit()
         await db.refresh(doc)
 
-    prompt = load_prompt("extract_claims", "v3")
+    prompt = load_prompt("extract_claims", "v4")
     messages = prompt.render_messages(redacted_text=doc.redacted_text)
     await db.commit()  # Release the connection while waiting for the model.
 

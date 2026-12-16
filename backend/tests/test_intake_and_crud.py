@@ -181,7 +181,7 @@ async def test_paste_scrub_confirm_extract_and_claim_review_flow(
         assert "Maple Cloud Systems" in outbound_body
 
         extracted = extract_resp.json()
-        assert extracted["prompt_version"] == "v3"
+        assert extracted["prompt_version"] == "v4"
         assert len(extracted["prompt_hash"]) == 64
         assert len(extracted["claims"]) == 3
         assert all(c["verified_by_user"] is False for c in extracted["claims"])
@@ -576,7 +576,7 @@ async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
         assert request["max_tokens"] == 12000 and request["stream_options"]["include_usage"]
         ops = await client.get("/api/ops/llm-usage")
         (run,) = ops.json()["recent_runs"]
-        assert run["prompt_version"] == "v3" and "{redacted_text}" in run["prompt_template"]
+        assert run["prompt_version"] == "v4" and "{redacted_text}" in run["prompt_template"]
         assert "sensitive analysis" not in ops.text and "Maple Cloud" not in ops.text
         d = run["diagnostics"]
         assert d["thinking"] == "default" and d["output_limit"] == 12000

@@ -15,6 +15,7 @@ import {
   ApiError,
   Claim,
   Contact,
+  DocumentInfo,
   Data,
   docName,
   Preview,
@@ -443,7 +444,7 @@ function Intake({
     <div className="stack">
       {data.docs.length > 0 && (
         <label>
-          Saved resumes
+          Saved resumes and entries
           <select
             value={draft?.source_doc_id || ""}
             onChange={(e) => {
@@ -500,7 +501,7 @@ function Intake({
               maxLength={200000}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Paste your resume here…"
+              placeholder="Paste a regular resume or a detailed career document. Plain text is fine."
             />
           </label>
           <p className="row">
@@ -656,7 +657,107 @@ function Intake({
   );
 }
 
+function ExperienceForm({
+  cancel,
+  save,
+}: {
+  cancel: () => void;
+  save: (entry: Record<string, FormDataEntryValue>) => void;
+}) {
+  const [job, setJob] = useState(true);
+  return (
+    <form
+      className="stack inset"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save(Object.fromEntries(new FormData(e.currentTarget)));
+      }}
+    >
+      <h3>Add job or project</h3>
+      <div className="columns">
+        <label>
+          Entry type
+          <select
+            name="kind"
+            value={job ? "job" : "project"}
+            onChange={(e) => setJob(e.target.value === "job")}
+          >
+            <option value="job">Job</option>
+            <option value="project">Project</option>
+          </select>
+        </label>
+        <label>
+          {job ? "Job title" : "Project name"}
+          <input name="title" required maxLength={200} />
+        </label>
+        <label>
+          {job ? "Employer" : "Employer (optional)"}
+          <input name="employer" required={job} maxLength={200} />
+        </label>
+        <label>
+          Dates (optional)
+          <input
+            name="date_range"
+            maxLength={100}
+            placeholder="May 2025 – Present"
+          />
+        </label>
+      </div>
+      <label>
+        Responsibilities and results
+        <textarea
+          name="details"
+          required
+          rows={5}
+          maxLength={100000}
+          placeholder="Enter one accomplishment per line."
+        />
+      </label>
+      <p>
+        Each line becomes a draft you can edit and verify. This saves a separate
+        source locally without sending anything to a model.
+      </p>
+      <div className="end">
+        <button type="button" className="ghost" onClick={cancel}>
+          Cancel
+        </button>
+        <button>Save draft claims</button>
+      </div>
+    </form>
+  );
+}
+
 function Claims({ data, patch, run, next }: Props) {
+  const [adding, setAdding] = useState(false);
+  function applyGroup(label: string, items: Claim[], deleting: boolean) {
+    const targets = deleting ? items : items.filter((c) => !c.verified_by_user);
+    const ids = new Set(targets.map((c) => c.id));
+    const count = targets.filter((c) => c.verified_by_user).length;
+    if (
+      deleting &&
+      !window.confirm(
+        `Delete ${targets.length} visible ${targets.length === 1 ? "claim" : "claims"} from “${label}”, including ${count} verified? Saved sources remain. Drafts using deleted evidence will no longer export. This cannot be undone.`,
+      )
+    )
+      return;
+    const body = {
+      claim_ids: [...ids],
+      updated_at: Object.fromEntries(targets.map((c) => [c.id, c.updated_at])),
+    };
+    run(deleting ? "Deleting claims" : "Verifying claims", async () => {
+      if (deleting) {
+        await api("/claims/delete-bulk", body);
+        patch({ claims: data.claims.filter((c) => !ids.has(c.id)) });
+      } else {
+        const result = await api<{ claims: Claim[] }>("/claims/verify-bulk", {
+          ...body,
+          verified: true,
+        });
+        const updated = new Map(result.claims.map((c) => [c.id, c]));
+        patch({ claims: data.claims.map((c) => updated.get(c.id) ?? c) });
+      }
+    });
+  }
   const [editing, edit] = useState<Claim | null>();
   const [onlyDrafts, filter] = useState(false);
   const [showCopies, toggleCopies] = useState(false);
@@ -702,11 +803,41 @@ function Claims({ data, patch, run, next }: Props) {
             Show duplicate drafts ({copies.size})
           </label>
         )}
-        <button className="secondary" onClick={() => edit(null)}>
+        <button
+          className="secondary"
+          disabled={adding || editing !== undefined}
+          onClick={() => setAdding(true)}
+        >
+          <Plus size={15} />
+          Add job or project
+        </button>
+        <button
+          className="secondary"
+          disabled={adding || editing !== undefined}
+          onClick={() => edit(null)}
+        >
           <Plus size={15} />
           Add claim
         </button>
       </div>
+      {adding && (
+        <ExperienceForm
+          cancel={() => setAdding(false)}
+          save={(entry) =>
+            run("Saving experience", async () => {
+              const result = await api<{
+                document: DocumentInfo;
+                claims: Claim[];
+              }>("/claims/experience", entry);
+              patch({
+                claims: [...result.claims, ...data.claims],
+                docs: [result.document, ...data.docs],
+              });
+              setAdding(false);
+            })
+          }
+        />
+      )}
       {editing !== undefined && (
         <form
           className="stack inset"
@@ -795,6 +926,29 @@ function Claims({ data, patch, run, next }: Props) {
             </span>
           </summary>
           <div className="stack">
+            <div className="spread">
+              <small>Actions apply to visible claims only.</small>
+              <div className="end">
+                <button
+                  className="secondary"
+                  disabled={
+                    editing !== undefined ||
+                    !claims.some((c) => !c.verified_by_user)
+                  }
+                  onClick={() => applyGroup(label, claims, false)}
+                >
+                  Verify all ({claims.filter((c) => !c.verified_by_user).length}
+                  )
+                </button>
+                <button
+                  className="ghost"
+                  disabled={editing !== undefined}
+                  onClick={() => applyGroup(label, claims, true)}
+                >
+                  <Trash2 size={15} /> Delete group ({claims.length})
+                </button>
+              </div>
+            </div>
             {claims.map((c) => (
               <article className="inset stack" key={c.id}>
                 <div className="spread">
@@ -836,6 +990,7 @@ function Claims({ data, patch, run, next }: Props) {
                   </button>
                   <button
                     className="secondary"
+                    disabled={adding}
                     onClick={() => {
                       edit(c);
                       document

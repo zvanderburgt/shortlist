@@ -1,4 +1,5 @@
 export interface Claim {
+  updated_at?: string;
   review_group?: string | null;
   review_key?: string | null;
   id: string;

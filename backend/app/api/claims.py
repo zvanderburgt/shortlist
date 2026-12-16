@@ -12,15 +12,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User
 from app.db.session import get_db
-from app.resume.grouping import claim_reviews
+from app.resume.grouping import claim_reviews, clean, key
+from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import (
     ClaimBulkVerifyRequest,
     ClaimBulkVerifyResponse,
     ClaimCategory,
     ClaimCreateRequest,
     ClaimResponse,
+    ClaimSelection,
     ClaimUpdateRequest,
     ClaimVerifyRequest,
+    ExperienceEntry,
+    ExperienceResult,
+    SourceDocumentSummary,
 )
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
@@ -100,6 +105,114 @@ async def create_claim(
     return (await claim_reviews(db, user.id, [claim]))[0]
 
 
+@router.post("/experience", response_model=ExperienceResult, status_code=201)
+async def add_experience(
+    body: ExperienceEntry,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Save one source and its user-written drafts together, entirely locally."""
+    raw = "\n".join(filter(None, [body.context, body.date_range, body.details]))
+    scrubbed = scrub_resume_pii(raw)
+    context = scrub_resume_pii(body.context).redacted_text.strip()
+    dates = scrub_resume_pii(body.date_range).redacted_text.strip() if body.date_range else None
+    facts = list(
+        dict.fromkeys(
+            clean(line)
+            for line in scrub_resume_pii(body.details).redacted_text.splitlines()
+            if clean(line)
+        )
+    )
+    if not facts or len(facts) > 200 or any(len(line) > 4000 for line in facts):
+        raise HTTPException(422, "Enter 1–200 facts, each up to 4,000 characters.")
+    if not context or len(context) > 255 or len(dates or "") > 100:
+        raise HTTPException(422, "Please shorten the title, employer or dates.")
+    previous = await db.scalars(
+        select(ProfileClaim.claim_text).where(
+            ProfileClaim.user_id == user.id,
+            ProfileClaim.employer_or_context == context,
+            ProfileClaim.date_range == dates,
+        )
+    )
+    known = {key(line) for line in previous}
+    new = []
+    for line in facts:
+        if key(line) not in known:
+            known.add(key(line))
+            new.append(line)
+    if not new:
+        raise HTTPException(409, "These facts are already saved for this entry.")
+    doc = SourceDocument(
+        user_id=user.id,
+        filename=f"{body.kind.title()} — {context}"[:255],
+        mime_type="text/plain",
+        sha256=scrubbed.raw_sha256,
+        raw_text=raw,
+        redacted_text=scrubbed.redacted_text,
+        redacted_sha256=scrubbed.redacted_sha256,
+        contact_header_json=scrubbed.contact_header.to_dict(),
+    )
+    db.add(doc)
+    await db.flush()
+    claims = [
+        ProfileClaim(
+            user_id=user.id,
+            source_doc_id=doc.id,
+            category="role" if body.kind == "job" else "project",
+            employer_or_context=context,
+            date_range=dates,
+            claim_text=line,
+            verified_by_user=False,
+        )
+        for line in new
+    ]
+    db.add_all(claims)
+    await db.flush()
+    result = ExperienceResult(
+        document=SourceDocumentSummary(
+            source_doc_id=doc.id,
+            filename=doc.filename,
+            mime_type=doc.mime_type,
+            redacted_sha256=doc.redacted_sha256,
+            confirmed_at=None,
+            uploaded_at=doc.uploaded_at,
+        ),
+        claims=await claim_reviews(db, user.id, claims),
+    )
+    await db.commit()
+    return result
+
+
+async def selected_claims(db: AsyncSession, user_id: uuid.UUID, body: ClaimSelection):
+    stmt = (
+        select(ProfileClaim)
+        .where(ProfileClaim.user_id == user_id, ProfileClaim.id.in_(body.claim_ids))
+        .order_by(ProfileClaim.id)
+        .with_for_update()
+    )
+    claims = list(await db.scalars(stmt))
+    if len(claims) != len(set(body.claim_ids)) or (
+        body.updated_at is not None
+        and any(
+            body.updated_at.get(c.id) != c.updated_at.replace(tzinfo=c.updated_at.tzinfo or UTC)
+            and body.updated_at.get(c.id) != c.updated_at
+            for c in claims
+        )
+    ):
+        raise HTTPException(409, "Claims changed. Refresh and review the group again.")
+    return claims
+
+
+@router.post("/delete-bulk", status_code=204)
+async def delete_claims(
+    body: ClaimSelection, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> Response:
+    for claim in await selected_claims(db, user.id, body):
+        await db.delete(claim)
+    await db.commit()
+    return Response(status_code=204)
+
+
 @router.post("/verify-bulk", response_model=ClaimBulkVerifyResponse)
 async def bulk_verify_claims(
     body: ClaimBulkVerifyRequest,
@@ -107,24 +220,16 @@ async def bulk_verify_claims(
     db: AsyncSession = Depends(get_db),
 ) -> ClaimBulkVerifyResponse:
     """Verify or unverify multiple claims owned by the current user."""
-    stmt = select(ProfileClaim).where(
-        ProfileClaim.user_id == user.id,
-        ProfileClaim.id.in_(body.claim_ids),
-    )
-    claims = list((await db.execute(stmt)).scalars().all())
+    claims = await selected_claims(db, user.id, body)
     now = datetime.now(UTC)
     for claim in claims:
         claim.verified_by_user = body.verified
         claim.updated_at = now
 
+    await db.flush()
+    reviews = await claim_reviews(db, user.id, claims)
     await db.commit()
-    for claim in claims:
-        await db.refresh(claim)
-
-    return ClaimBulkVerifyResponse(
-        updated_count=len(claims),
-        claims=await claim_reviews(db, user.id, claims),
-    )
+    return ClaimBulkVerifyResponse(updated_count=len(claims), claims=reviews)
 
 
 @router.get("/{claim_id}", response_model=ClaimResponse)

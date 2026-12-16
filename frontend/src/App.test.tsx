@@ -252,6 +252,74 @@ describe("Profile and claims", () => {
     expect(screen.getByText("Duplicate draft")).toBeTruthy();
     expect(calls.some((c) => c.path.includes("verify"))).toBe(false);
   });
+  it("saves a standalone project as local drafts and verifies the group", async () => {
+    const user = userEvent.setup();
+    responses["/claims"] = [claim];
+    const drafts = ["Mapped routes", "Tested navigation"].map(
+      (claim_text, i) => ({
+        ...claim,
+        id: "p" + i,
+        claim_text,
+        updated_at: "2026-01-01",
+        employer_or_context: "Wayfinding",
+        verified_by_user: false,
+      }),
+    );
+    responses["/claims/experience"] = { document: preview, claims: drafts };
+    responses["/claims/verify-bulk"] = {
+      claims: drafts.map((c) => ({ ...c, verified_by_user: true })),
+    };
+    render(<App />);
+    await user.click(await button("Add job or project"));
+    await user.selectOptions(screen.getByLabelText(/Entry type/), "project");
+    await user.type(screen.getByLabelText("Project name"), "Wayfinding");
+    await user.type(
+      screen.getByLabelText("Responsibilities and results"),
+      "Mapped routes{Enter}Tested navigation",
+    );
+    await user.click(await button("Save draft claims"));
+    await user.click(await button("Verify all (2)"));
+    await screen.findByText("3 verified claims");
+    expect(
+      calls.find((c) => c.path === "/claims/verify-bulk")?.body?.claim_ids,
+    ).toEqual(["p0", "p1"]);
+    expect(calls.some((c) => c.path.startsWith("/intake/extractions"))).toBe(
+      false,
+    );
+  });
+  it("cancels group deletion and deletes only visible drafts after confirmation", async () => {
+    const user = userEvent.setup();
+    responses["/claims"] = [
+      claim,
+      {
+        ...claim,
+        id: "D",
+        claim_text: "New fact",
+        updated_at: "2026-01-01",
+        verified_by_user: false,
+      },
+    ];
+    responses["/claims/delete-bulk"] = new Response(null, { status: 204 });
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValueOnce(true);
+    try {
+      render(<App />);
+      await user.click(await button("Delete group (2)"));
+      expect(calls.some((c) => c.path.endsWith("delete-bulk"))).toBe(false);
+      await user.click(screen.getByLabelText(/Needs review/));
+      await user.click(await button("Delete group (1)"));
+      await waitFor(() => expect(screen.queryByText("New fact")).toBeNull());
+      expect(
+        calls.find((c) => c.path.endsWith("delete-bulk"))?.body?.claim_ids,
+      ).toEqual(["D"]);
+      await user.click(screen.getByLabelText(/Needs review/));
+      expect(screen.getByText("Built APIs")).toBeTruthy();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
   it("requires fresh consent after each edit and sends the saved hash before verifying", async () => {
     const user = userEvent.setup();
     render(<App />);

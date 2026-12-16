@@ -186,10 +186,43 @@ class ClaimVerifyRequest(BaseModel):
     verified: bool = True
 
 
-class ClaimBulkVerifyRequest(BaseModel):
-    """Request body for POST /api/claims/verify-bulk."""
+class ExperienceEntry(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    kind: Literal["job", "project"]
+    title: str = Field(min_length=1, max_length=200)
+    employer: str = Field(default="", max_length=200)
+    date_range: str | None = Field(default=None, max_length=100)
+    details: str = Field(min_length=1, max_length=100_000)
 
-    claim_ids: list[str] = Field(min_length=1, max_length=200)
+    @model_validator(mode="after")
+    def validate_entry(self):
+        if self.kind == "job" and not self.employer:
+            raise ValueError("Enter an employer for this job.")
+        if len(self.context) > 255:
+            raise ValueError("Keep the combined employer and title under 256 characters.")
+        if any(
+            len(value.splitlines()) > 1
+            for value in (self.title, self.employer, self.date_range or "")
+        ):
+            raise ValueError("Use a single line for each heading field.")
+        return self
+
+    @property
+    def context(self) -> str:
+        return f"{self.employer} — {self.title}" if self.employer else self.title
+
+
+class ExperienceResult(BaseModel):
+    document: SourceDocumentSummary
+    claims: list[ClaimResponse]
+
+
+class ClaimSelection(BaseModel):
+    claim_ids: list[str] = Field(min_length=1, max_length=5000)
+    updated_at: dict[str, datetime] | None = None
+
+
+class ClaimBulkVerifyRequest(ClaimSelection):
     verified: bool = True
 
 

@@ -112,3 +112,81 @@ async def test_repeated_intake_keeps_verified_and_groups_new_claims(test_env):
             "Skills — Languages",
             "Pine Clinic — Intake redesign",
         }
+
+
+def test_plain_resume_sections_end_at_next_heading():
+    index = ResumeIndex("""PROFESSIONAL SUMMARY
+Coordinated events for clients.
+CORE COMPETENCIES
+Languages: French, Spanish
+PROFESSIONAL EXPERIENCE
+Coordinator | Lake Hall | 2020–2024
+• Supported events
+EDUCATION
+Certificate: Events
+""")
+    assert index.normalize(fact("French")).claim_text == "Languages: French, Spanish"
+    assert index.normalize(fact("Events")).employer_or_context == "General Skills"
+    assert (
+        index.normalize(fact("Supported events", "Lake Hall", "role")).employer_or_context
+        == "Lake Hall"
+    )
+    assert (
+        index.normalize(fact("Coordinated events for clients.")).employer_or_context
+        == "PROFESSIONAL SUMMARY"
+    )
+
+
+async def test_local_additions_and_owner_scoped_group_changes(test_env):
+    factory, user, other, settings = test_env
+    add = "/api/claims/experience"
+    verify = "/api/claims/verify-bulk"
+    delete = "/api/claims/delete-bulk"
+    job = {
+        "kind": "job",
+        "title": "Coordinator",
+        "employer": "Pine Clinic",
+        "date_range": "2025 – Present",
+        "details": "- Managed bookings\n• Trained two staff\nManaged bookings",
+    }
+    project = {"kind": "project", "title": "Garden", "details": "Planted trees"}
+    async with (
+        _make_client_for_user(factory, user, settings) as client,
+        _make_client_for_user(factory, other, settings) as second,
+        respx.mock() as router,
+    ):
+        assert (await client.post(add, json=job | {"employer": " "})).status_code == 422
+        first = await client.post(add, json=job)
+        assert first.status_code == 201, first.text
+        source = first.json()["document"]["source_doc_id"]
+        drafts = first.json()["claims"]
+        assert len(drafts) == 2
+        assert all(
+            c["source_doc_id"] == source
+            and not c["verified_by_user"]
+            and c["review_group"] == "Pine Clinic — Coordinator"
+            for c in drafts
+        )
+        assert (await client.post(add, json=job)).status_code == 409
+        standalone = (await client.post(add, json=project)).json()["claims"][0]
+        assert standalone["category"] == "project" and standalone["review_group"] == "Garden"
+        assert standalone["source_doc_id"] != source
+        assert len((await client.get("/api/intake/documents")).json()) == 2
+        foreign = (await second.post(add, json=project)).json()["claims"][0]
+        ids = [c["id"] for c in drafts]
+        for path in [verify, delete]:
+            assert (
+                await client.post(path, json={"claim_ids": ids + [foreign["id"]]})
+            ).status_code == 409
+        assert len((await client.get("/api/claims?verified=false")).json()) == 3
+        selection = {"claim_ids": ids, "updated_at": {c["id"]: c["updated_at"] for c in drafts}}
+        result = await client.post(verify, json=selection)
+        assert result.status_code == 200 and result.json()["updated_count"] == 2
+        assert (await client.post(delete, json=selection)).status_code == 409
+        assert len((await client.get("/api/claims?verified=true")).json()) == 2
+        selection["updated_at"] = {c["id"]: c["updated_at"] for c in result.json()["claims"]}
+        assert (await client.post(delete, json=selection)).status_code == 204
+        assert (await client.get("/api/claims")).json() == [standalone]
+        assert (await client.get("/api/intake/documents/" + source)).status_code == 200
+        assert len((await second.get("/api/claims")).json()) == 1
+        assert not router.calls
