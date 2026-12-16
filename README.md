@@ -52,13 +52,23 @@ API keys, local models and direct ChatGPT sign-in still work in this mode.
 
 ### Connect Fast and Deep
 
-Fast extracts resume claims and jobs. Deep tailors resumes. Keep **Use the same
-provider and credentials** checked for one connection with two model choices.
-Uncheck it for independent connections, including two API keys on the same
-endpoint. For example, choose DeepSeek V4.1 Flash on an API provider for Fast
-and ChatGPT via Codex for Deep, then select Astra if your account lists it.
-You can reverse those choices or use ChatGPT for both. Retries and JSON repairs stay
-on the original route. Changing the billing route requires an explicit save.
+In setup or **Ops → Model connection**, use **Connect your providers** to
+sign in or paste a key. Select **Add provider** for each additional account.
+Each connection has a number so you can tell two keys for the same service apart.
+
+Under **Choose your models**, select a **Fast provider** for extraction and a
+**Deep provider** for tailoring. Both can use the same connection. For example,
+choose OpenCode Go and DeepSeek V4.1 Flash for Fast, then your existing ChatGPT
+connection and Astra for Deep if available. Changing assignments preserves
+sign-ins. Each selection has its own model and thinking level.
+
+**Test & save** checks the selected combinations and stores the connection
+list, including unused API keys, only after both selections pass. Use
+**Remove connection** and save to drop an API key. Sign-ins and disconnections
+take effect immediately. Disconnect a signed-in account before removing it.
+Retries and JSON repairs stay on the original provider. The two historical
+registrations for each ChatGPT sign-in method are retained as independent
+accounts. Either account can serve either task.
 
 #### Tunnel-free ChatGPT through Codex
 
@@ -82,8 +92,8 @@ reach `auth.openai.com` over HTTPS.
 1. Enable [device code login](https://learn.chatgpt.com/docs/auth) in
    ChatGPT **Settings → Security**. For a managed workspace, an administrator
    may need to enable it in workspace permissions. In onboarding or **Ops →
-   Model connection**, choose **ChatGPT via Codex · Device code** for both slots or
-   uncheck the shared provider option and choose it for either slot.
+   Model connection**, choose **ChatGPT via Codex · Device code** under
+   **Connect your providers**.
 2. Click **Get device code**. Open the verification link or scan the locally
    rendered QR, then enter the temporary code on OpenAI's page. The QR contains
    only the fixed verification URL. Never share the code. Shortlist checks for
@@ -95,9 +105,8 @@ reach `auth.openai.com` over HTTPS.
    turn, including each retry or repair. Codex can perform internal transport
    retries within a turn. Plan usage may consume credits and adds no API USD.
    A rejected model or unavailable runtime stops the operation.
-4. **Log out of Codex** signs out that registration immediately. Shared mode
-   uses Fast's registration. Independent Deep uses its own. Switching providers
-   leaves the registration available until logout.
+4. **Log out of Codex** signs out that connection immediately for both tasks.
+   Switching providers leaves the registration available until logout.
 
 If Codex stops responding before showing a code after an upgrade, rebuild the
 launcher with `docker compose up -d --build codex`. Older images could leave
@@ -164,8 +173,8 @@ separate API billing.
    Never send the address to anyone or paste it into a chat. Start over if
    you closed or refreshed setup, shared the address or started another attempt.
    Shortlist validates the pending registration and exchanges the one-time
-   code using PKCE. It never visits the pasted URL. Shared mode uses Fast's
-   registration. Independent Deep has its own registration.
+   code using PKCE. It never visits the pasted URL. Choose the signed-in
+   provider for Fast, Deep or both.
 3. Pick from the account's [visible models](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference).
    Shortlist shows display names and sends the corresponding slugs. It sends
    a fresh input array to `/v1/responses` with `store: false` and `stream: true`,
@@ -274,7 +283,7 @@ address refers to the container itself. No key or custom headers are sent.
 Changing endpoints requires new credentials.
 
 Upgrading requires no database schema or `.env` changes. Existing connections
-continue in shared mode with their saved thinking settings. Compose reserves
+retain their assignments and saved thinking settings. Compose reserves
 host loopback port 1455 even while the callback listener is idle.
 Existing usable environment settings open the workspace without an automatic
 test. See [the example](.env.example) for model IDs, caps, custom pricing and

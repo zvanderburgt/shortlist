@@ -803,8 +803,17 @@ iframe {
 .setup .searchbox small {
   display: block;
 }
-.setup .inset {
+.setup .route,
+.setup .inset,
+.setup .route label,
+.setup .columns > label {
   min-width: 0;
+}
+.setup .route {
+  gap: 10px;
+}
+.setup .spread strong {
+  overflow-wrap: anywhere;
 }
 .setup legend {
   font-weight: 700;

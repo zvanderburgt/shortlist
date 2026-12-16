@@ -23,6 +23,7 @@ from app.llm.connection import (
     candidate,
     credentials,
     independent_deep,
+    provider_list,
     public,
     resolve,
 )
@@ -127,10 +128,13 @@ async def models(
     slot = request.query_params.get("slot", "fast")
     if slot not in ("fast", "deep"):
         raise HTTPException(422, "Unknown model slot.")
-    deep = slot == "deep"
-    cfg = credentials(
-        independent_deep(current) if deep else current, body, "deep" if deep else "fast"
-    )
+    # Older clients used the task to identify an account. New clients pass
+    # an explicit saved connection or sign-in registration instead.
+    if slot == "deep" and not body.saved_id:
+        current = independent_deep(current)
+    if body.api_key.get_secret_value() and not body.saved_id:
+        current = current.model_copy(update={"llm_custom_headers_json": "{}"})
+    cfg = credentials(current, body, slot)
     await db.commit()
     usage = {}
     if provider(cfg.llm_base_url) == "opencode-go":
@@ -145,7 +149,8 @@ async def status(
     base: Settings = Depends(get_settings),
 ):
     response.headers["Cache-Control"] = "no-store"
-    return public(*resolve(user, base))
+    cfg, problem = resolve(user, base)
+    return public(cfg, problem) | provider_list(cfg, user.id)
 
 
 @router.post("")
@@ -184,6 +189,7 @@ async def connect(
             "codex_device",
             "plan_slot",
             "deep_override",
+            "provider_library",
             "llm_api_key",
             "llm_custom_headers_json",
             "llm_model_pricing_json",
@@ -239,4 +245,4 @@ async def connect(
         .values(provider_ciphertext=encrypted, rejected_provider=None)
     )
     await db.commit()
-    return public(cfg, None)
+    return public(cfg, None) | provider_list(cfg, user.id)

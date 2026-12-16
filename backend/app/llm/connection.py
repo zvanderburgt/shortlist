@@ -4,7 +4,7 @@ import hashlib
 import ipaddress
 import json
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -13,7 +13,7 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from app.auth.deps import get_current_user
-from app.config import DeepProvider, Settings, Thinking, get_settings
+from app.config import ProviderConfig, ProviderLibrary, Settings, Thinking, get_settings
 from app.db.models import User
 from app.llm import codex
 from app.llm.catalog import provider
@@ -38,7 +38,12 @@ class Rate(BaseModel):
     output_per_1m: Decimal = Field(ge=0, le=1000000)
 
 
+ProviderId = Annotated[str, Field(pattern=r"^p[0-9]{1,8}$")]
+
+
 class Credentials(BaseModel):
+    registration: Literal["fast", "deep"] | None = None
+    saved_id: ProviderId | None = None
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
     codex_device: bool = False
     chatgpt: bool = False
@@ -48,6 +53,11 @@ class Credentials(BaseModel):
 
 
 class Connection(Credentials):
+    providers: dict[ProviderId, Credentials] | None = Field(
+        default=None, min_length=1, max_length=32
+    )
+    fast_id: ProviderId | None = None
+    deep_id: ProviderId | None = None
     deep_provider: Credentials | None = None
     llm_fast_model: str = Field(min_length=1, max_length=128)
     llm_deep_model: str = Field(min_length=1, max_length=128)
@@ -253,7 +263,75 @@ def independent_deep(cfg: Settings) -> Settings:
     )
 
 
+def snapshot(route: Settings) -> ProviderConfig:
+    return ProviderConfig.model_validate(route.model_dump(include=set(ProviderConfig.model_fields)))
+
+
+def library(cfg: Settings) -> ProviderLibrary:
+    if cfg.provider_library:
+        return cfg.provider_library
+    # Old encrypted settings only contained the active routes.
+    entries = {"p1": snapshot(cfg)}
+    if cfg.deep_override:
+        entries["p2"] = cfg.deep_override
+    return ProviderLibrary(
+        providers=entries, fast_id="p1", deep_id="p2" if cfg.deep_override else "p1"
+    )
+
+
+def provider_list(cfg: Settings, user_id) -> dict:
+    saved = library(cfg)
+    entries = {
+        key: route
+        for key, route in saved.providers.items()
+        if route.plan_slot or route.llm_keyless_local or key_valid(route.llm_api_key)
+    }
+    # OAuth can complete before the first model configuration is saved.
+    for handle in ("fast", "deep"):
+        for device in (False, True):
+            if any(r.plan_slot == handle and r.codex_device == device for r in entries.values()):
+                continue
+            if device:
+                connected = codex.marker(cfg, user_id, handle).exists()
+            else:
+                try:
+                    connected = Grant(cfg, user_id, handle).status()["connected"]
+                except HTTPException:
+                    connected = False
+            if connected:
+                key = next(f"p{i}" for i in range(1, 40) if f"p{i}" not in entries)
+                account = Credentials(chatgpt=not device, codex_device=device)
+                entries[key] = snapshot(credentials(cfg, account, handle))
+    providers = {}
+    for key, r in entries.items():
+        providers[key] = dict(
+            registration=r.plan_slot,
+            chatgpt=bool(r.plan_slot) and not r.codex_device,
+            codex_device=r.codex_device,
+            has_key=key_valid(r.llm_api_key),
+            llm_keyless_local=r.llm_keyless_local,
+            llm_base_url=""
+            if endpoint_issue(r.llm_base_url, r.llm_keyless_local)
+            else r.llm_base_url,
+        )
+    return dict(providers=providers, fast_id=saved.fast_id, deep_id=saved.deep_id)
+
+
 def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
+    if body.saved_id:
+        entry = library(current).providers.get(body.saved_id)
+        if (
+            not entry
+            or entry.plan_slot
+            or entry.llm_base_url != body.llm_base_url
+            or body.chatgpt
+            or body.codex_device
+            or body.llm_keyless_local
+        ):
+            raise HTTPException(422, "Saved connection changed. Refresh setup.")
+        current = current.model_copy(update=entry.model_dump())
+    if body.registration and not (body.chatgpt or body.codex_device):
+        raise HTTPException(422, "Only ChatGPT uses sign-in registrations.")
     if body.chatgpt and body.codex_device:
         raise HTTPException(422, "Choose one sign-in method.")
     if body.chatgpt or body.codex_device:
@@ -267,7 +345,7 @@ def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
             update={
                 "llm_base_url": RESOURCE,
                 "codex_device": body.codex_device,
-                "plan_slot": slot,
+                "plan_slot": body.registration or slot,
                 "llm_keyless_local": False,
                 "llm_api_key": "",
                 "llm_custom_headers_json": "{}",
@@ -294,21 +372,45 @@ def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
 
 
 def candidate(current: Settings, body: Connection) -> Settings:
-    fast = credentials(current, body)
-    deep = (
-        credentials(independent_deep(current), body.deep_provider, "deep")
-        if body.deep_provider
-        else None
-    )
+    saved = None
+    if body.providers:
+        if body.fast_id not in body.providers or body.deep_id not in body.providers:
+            raise HTTPException(422, "Choose a connection for Fast and Deep.")
+        entries = {}
+        empty = current.model_copy(update={"llm_api_key": "", "llm_custom_headers_json": "{}"})
+        for key, item in body.providers.items():
+            if item.saved_id and item.saved_id != key:
+                raise HTTPException(422, "Saved connection changed. Refresh setup.")
+            route = credentials(current if item.saved_id else empty, item)
+            if route.plan_slot and any(
+                entry.plan_slot == route.plan_slot and entry.codex_device == route.codex_device
+                for entry in entries.values()
+            ):
+                raise HTTPException(422, "Use one connection for each ChatGPT account.")
+            entries[key] = snapshot(route)
+        saved = ProviderLibrary(providers=entries, fast_id=body.fast_id, deep_id=body.deep_id)
+        fast = current.model_copy(update=entries[body.fast_id].model_dump())
+        deep = (
+            current.model_copy(update=entries[body.deep_id].model_dump())
+            if body.fast_id != body.deep_id
+            else None
+        )
+    else:
+        fast = credentials(current, body)
+        deep = (
+            credentials(independent_deep(current), body.deep_provider, "deep")
+            if body.deep_provider
+            else None
+        )
     if not deep and body.llm_fast_model == body.llm_deep_model and body.fast_rate != body.deep_rate:
         raise HTTPException(422, "Use the same prices for identical model IDs.")
     rates = {body.llm_fast_model: body.fast_rate.model_dump(mode="json")}
     deep_rate = {body.llm_deep_model: body.deep_rate.model_dump(mode="json")}
     override = None
     if deep:
-        override = DeepProvider.model_validate(
+        override = ProviderConfig.model_validate(
             {
-                **deep.model_dump(include=set(DeepProvider.model_fields)),
+                **deep.model_dump(include=set(ProviderConfig.model_fields)),
                 "llm_model_pricing_json": json.dumps(deep_rate),
             }
         )
@@ -317,6 +419,7 @@ def candidate(current: Settings, body: Connection) -> Settings:
     cfg = fast.model_copy(
         update={
             **body.model_dump(include=set(FIELDS) - {"llm_base_url", "llm_keyless_local"}),
+            "provider_library": saved,
             "deep_override": override,
             "llm_model_pricing_json": json.dumps(rates),
         }

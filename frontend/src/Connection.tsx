@@ -10,7 +10,10 @@ import {
   type Rate,
   type Selection,
 } from "./ModelField";
+type Slot = "fast" | "deep";
+const slots: Slot[] = ["fast", "deep"];
 interface ProviderInfo {
+  registration?: Slot | null;
   codex_device?: boolean;
   chatgpt?: boolean;
   has_key: boolean;
@@ -18,7 +21,9 @@ interface ProviderInfo {
   llm_keyless_local: boolean;
 }
 export interface ConnectionInfo extends ProviderInfo {
-  deep_provider?: ProviderInfo | null;
+  providers?: Record<string, ProviderInfo>;
+  fast_id?: string;
+  deep_id?: string;
   ready: boolean;
   problem: string | null;
   llm_fast_model: string;
@@ -57,100 +62,137 @@ const limits = {
   daily_usd_cap: "Daily USD",
   monthly_usd_cap: "Monthly USD",
 };
-function ProviderPanel({
-  initial,
-  deep,
-  shared,
-  allow,
-  lock,
-  block,
-}: {
-  initial: ConnectionInfo;
-  deep: boolean;
-  shared: boolean;
-  allow: (value: boolean) => void;
-  lock: () => void;
-  block: (value: boolean) => void;
-}) {
-  const account = deep ? "deep" : "fast";
-  const slots: ("fast" | "deep")[] = shared ? ["fast", "deep"] : [account];
-  const priorProvider = deep ? initial.deep_provider : initial;
-  const originalUrl = priorProvider?.codex_device
-    ? "codex"
-    : priorProvider?.chatgpt
-      ? "chatgpt"
-      : (priorProvider?.llm_base_url ?? "");
-  const [connected, setConnected] = useState(false);
-  const [url, setUrl] = useState(originalUrl);
-  const [local, setLocal] = useState(priorProvider?.llm_keyless_local ?? false);
-  const [provider, setProvider] = useState(
+type Entry = {
+  id: string;
+  url: string;
+  local: boolean;
+  secret: string;
+  registration?: Slot;
+  original?: ProviderInfo;
+  connected: boolean;
+  looking: boolean;
+  catalog: Model[];
+  manual: Map<string, Rate>;
+};
+function entry(id: string, info?: ProviderInfo): Entry {
+  return {
+    id,
+    url: info?.codex_device
+      ? "codex"
+      : info?.chatgpt
+        ? "chatgpt"
+        : (info?.llm_base_url ?? presets.OpenAI),
+    local: info?.llm_keyless_local ?? false,
+    secret: "",
+    registration: info?.registration ?? undefined,
+    original: info,
+    connected: false,
+    looking: false,
+    catalog: [],
+    manual: new Map(),
+  };
+}
+function preset(url: string) {
+  return (
     Object.keys(presets).find(
       (k) => presets[k as keyof typeof presets] === url,
-    ) || "Custom",
+    ) ?? "Custom"
   );
-  const [key, setKey] = useState("");
-  const device = provider === "Codex · Device code";
-  const plan = device || provider === "ChatGPT";
-  const go =
+}
+function isGo(url: string) {
+  return (
     url.replace(/\/+$/, "").replace(/\/chat\/completions$/, "") ===
-    presets["OpenCode Go"];
-  const Login = device ? Device : ChatGPT;
-  const saved = {
-    fast: {
-      id: initial.llm_fast_model,
-      mode: initial.llm_fast_thinking ?? "default",
-    },
-    deep: {
-      id: deep === Boolean(initial.deep_provider) ? initial.llm_deep_model : "",
-      mode:
-        deep === Boolean(initial.deep_provider)
-          ? (initial.llm_deep_thinking ?? "default")
-          : "default",
-    },
+    presets["OpenCode Go"]
+  );
+}
+function reusable(e: Entry) {
+  return e.original?.has_key && e.url === e.original.llm_base_url && !e.local;
+}
+function usable(e: Entry) {
+  return e.registration
+    ? e.connected
+    : Boolean(e.url && (e.local || reusable(e) || e.secret.trim()));
+}
+function fields(e: Entry) {
+  if (e.registration)
+    return {
+      registration: e.registration,
+      ...(e.url === "codex" ? { codex_device: true } : { chatgpt: true }),
+    };
+  return {
+    llm_base_url: e.url,
+    llm_keyless_local: e.local,
+    api_key: e.local ? "" : e.secret.trim(),
+    ...(reusable(e) ? { saved_id: e.id } : {}),
   };
-  const [models, setModels] =
-    useState<Record<"fast" | "deep", Selection>>(saved);
-  const [catalog, setCatalog] = useState<Model[]>([]);
-  const [manual, setManual] = useState(new Map<string, Rate>());
-  const [looking, setLooking] = useState(false);
+}
+function name(e: Entry) {
+  const k = preset(e.url);
+  const label =
+    k === "Custom"
+      ? e.url || k
+      : k === "ChatGPT"
+        ? "ChatGPT direct"
+        : k === "Codex · Device code"
+          ? "ChatGPT via Codex"
+          : k;
+  return e.id.slice(1) + " · " + label;
+}
+function ProviderPanel({
+  item,
+  entries,
+  update,
+  remove,
+  allow,
+  lock,
+}: {
+  item: Entry;
+  entries: Entry[];
+  update: (changes: Partial<Entry>) => void;
+  remove: () => void;
+  allow: (v: boolean) => void;
+  lock: () => void;
+}) {
+  const { url, local, secret: key, looking, registration } = item;
+  const [provider, setProvider] = useState(preset(url));
+  const plan = !!registration;
+  const Login = url === "codex" ? Device : ChatGPT;
+  const go = isGo(url);
+  const canList = usable(item);
+  const freeRegistration = (value: string) =>
+    slots.find(
+      (slot) =>
+        !entries.some(
+          (other) =>
+            other.id !== item.id &&
+            other.url === value &&
+            other.registration === slot,
+        ),
+    );
   const [notice, notify] = useState("");
   const [ready, setReady] = useState(true);
   const [refresh, reload] = useState(0);
   const pasted = useRef(false);
   const active = useRef<AbortController | null>(null);
-  const reusable = priorProvider?.has_key && url === originalUrl && !local;
-  const canList = plan
-    ? connected
-    : Boolean(url && (local || reusable || key.trim()));
-  const staleMode = slots
-    .map((s) => models[s])
-    .some(
-      ({ id, mode }) =>
-        mode !== "default" &&
-        !catalog.find((m) => m.id === id)?.modes.includes(mode),
-    );
   function clearList() {
     active.current?.abort();
-    setCatalog([]);
+    update({ catalog: [], looking: false });
     notify("");
-    setLooking(false);
     allow(false);
   }
   function changeUrl(value: string, complete = false) {
     clearList();
-    setConnected(false);
-    setUrl(value);
     setReady(complete);
-    setKey("");
-    setManual(new Map());
-    setModels(
-      value === originalUrl
-        ? saved
-        : {
-            fast: { id: "", mode: "default" },
-            deep: { id: "", mode: "default" },
-          },
-    );
+    update({
+      url: value,
+      secret: "",
+      connected: false,
+      manual: new Map(),
+      registration:
+        value === "codex" || value === "chatgpt"
+          ? freeRegistration(value)
+          : undefined,
+    });
   }
 
   // Only a completed paste, blur, saved connection or explicit refresh starts a lookup.
@@ -158,7 +200,7 @@ function ProviderPanel({
     if (!ready || !canList) return;
     const request = new AbortController();
     active.current = request;
-    setLooking(true);
+    update({ looking: true });
     notify("");
     allow(false);
     const timer = setTimeout(async () => {
@@ -166,24 +208,9 @@ function ProviderPanel({
         const result = await api<{
           models: Model[];
           go_usage?: Record<string, number>;
-        }>(
-          "/connection/models" + (deep ? "?slot=deep" : ""),
-          {
-            ...(device
-              ? { codex_device: true }
-              : plan
-                ? { chatgpt: true }
-                : {
-                    llm_base_url: url,
-                    llm_keyless_local: local,
-                    api_key: local ? "" : key.trim(),
-                  }),
-          },
-          "POST",
-          request.signal,
-        );
+        }>("/connection/models", fields(item), "POST", request.signal);
         if (request.signal.aborted) return;
-        setCatalog(result.models);
+        update({ catalog: result.models });
         notify(
           result.models.length +
             (result.models.length === 1 ? " model" : " models") +
@@ -202,7 +229,7 @@ function ProviderPanel({
           lock();
           return;
         }
-        setCatalog([]);
+        update({ catalog: [] });
         notify(
           e instanceof ApiError
             ? e.message
@@ -213,47 +240,47 @@ function ProviderPanel({
                 : "Cannot load models. Enter model IDs and rates manually.",
         );
       } finally {
-        if (!request.signal.aborted) setLooking(false);
+        if (!request.signal.aborted) update({ looking: false });
       }
     }, 0);
     return () => {
       clearTimeout(timer);
       request.abort();
     };
-  }, [ready, canList, url, local, key, refresh]);
+  }, [ready, canList, url, local, key, refresh, registration]);
 
-  useEffect(
-    () => block(looking || staleMode || (plan && !connected)),
-    [looking, staleMode, plan, connected, block],
-  );
   return (
-    <>
-      <h2>
-        {shared
-          ? "Provider for both models"
-          : deep
-            ? "Deep provider"
-            : "Fast provider"}
-      </h2>
-      <input
-        type="hidden"
-        name={account + "Provider"}
-        value={device ? "device" : plan ? "plan" : local ? "local" : "api"}
-      />
+    <section className="stack inset">
+      <div className="spread">
+        <strong>{name(item)}</strong>
+        {entries.length > 1 && !item.connected && (
+          <button className="secondary" type="button" onClick={remove}>
+            Remove connection
+          </button>
+        )}
+      </div>
       <div className="columns">
         <label>
-          {shared ? "Provider" : deep ? "Deep provider" : "Fast provider"}
+          Provider
           <select
+            disabled={item.connected}
             value={provider}
             onChange={(e) => {
               const k = e.target.value as keyof typeof presets;
               setProvider(k);
               changeUrl(presets[k], true);
-              setLocal(k === "Local");
+              update({ local: k === "Local" });
             }}
           >
             {Object.keys(presets).map((k) => (
-              <option key={k} value={k}>
+              <option
+                key={k}
+                value={k}
+                disabled={
+                  (k === "ChatGPT" || k === "Codex · Device code") &&
+                  !freeRegistration(presets[k])
+                }
+              >
                 {providerLabels[k] ?? k}
               </option>
             ))}
@@ -261,13 +288,8 @@ function ProviderPanel({
         </label>
         {!plan && (
           <label>
-            {shared
-              ? "API base URL"
-              : deep
-                ? "Deep API base URL"
-                : "Fast API base URL"}
+            API base URL
             <input
-              name={account + "Url"}
               type="url"
               onBlur={() => setReady(true)}
               placeholder="https://provider.example/v1"
@@ -283,12 +305,12 @@ function ProviderPanel({
       </div>
       {plan ? (
         <Login
-          slot={account}
+          slot={registration}
           lock={lock}
           change={(value) => {
             clearList();
-            setConnected(value);
-            if (value) reload((v) => v + 1);
+            update({ connected: value });
+            if (value && item.connected) reload((v) => v + 1);
           }}
         />
       ) : (
@@ -314,8 +336,11 @@ function ProviderPanel({
               onChange={(e) => {
                 clearList();
                 setReady(true);
-                setLocal(e.target.checked);
-                setKey("");
+                update({
+                  local: e.target.checked,
+                  secret: "",
+                  manual: new Map(),
+                });
               }}
             />
             Keyless local service
@@ -329,10 +354,9 @@ function ProviderPanel({
             <label>
               <span>
                 <KeyRound size={16} />
-                {shared ? "API key" : deep ? "Deep API key" : "Fast API key"}
+                API key
               </span>
               <input
-                name={account + "Key"}
                 type="password"
                 autoComplete="new-password"
                 value={key}
@@ -341,7 +365,7 @@ function ProviderPanel({
                 }}
                 onChange={(e) => {
                   clearList();
-                  setKey(e.target.value);
+                  update({ secret: e.target.value });
                   setReady(
                     pasted.current ||
                       (e.nativeEvent as InputEvent).inputType ===
@@ -350,9 +374,9 @@ function ProviderPanel({
                   pasted.current = false;
                 }}
                 onBlur={() => setReady(true)}
-                required={!reusable}
+                required={!reusable(item)}
                 placeholder={
-                  reusable
+                  reusable(item)
                     ? "Leave blank to keep the current key"
                     : "Enter a new provider key"
                 }
@@ -385,64 +409,19 @@ function ProviderPanel({
           Refresh models
         </button>
       </div>
-      <div className="columns">
-        {slots.map((slot) => {
-          const selected = models[slot];
-          const found = catalog.find((m) => m.id === selected.id);
-          const override = manual.get(selected.id);
-          const priorSlot =
-            url === originalUrl
-              ? slots.find((s) => saved[s].id === selected.id)
-              : undefined;
-          const prior = priorSlot && initial[`${priorSlot}_rate`];
-          const configured =
-            priorSlot && initial[`${priorSlot}_source`] === "Configured" && !key
-              ? prior
-              : undefined;
-          const rate = override ??
-            configured ??
-            found?.rate ??
-            prior ?? { input_per_1m: "", output_per_1m: "" };
-          const source = override
-            ? "Manual"
-            : configured
-              ? "Configured"
-              : (found?.source ??
-                (priorSlot && prior?.input_per_1m
-                  ? (initial[`${priorSlot}_source`] ?? "Configured")
-                  : null));
-          return (
-            <ModelField
-              plan={plan || go}
-              go={go}
-              key={slot + url}
-              slot={slot}
-              selection={selected}
-              options={catalog}
-              rate={rate}
-              source={source}
-              change={(value) => {
-                allow(false);
-                setModels((prev) => ({ ...prev, [slot]: value }));
-              }}
-              edit={(value) => {
-                allow(false);
-                setManual((prev) => new Map(prev).set(selected.id, value));
-              }}
-            />
-          );
-        })}
-      </div>
-      {!plan && !go && (
-        <small>
-          Base estimates exclude cache discounts, context tiers and time
-          multipliers. Reasoning can add output tokens. Enter zero only for free
-          models.
-        </small>
+      {plan && item.connected && (
+        <small>Signed in · Available to both models</small>
       )}
-    </>
+    </section>
   );
 }
+
+function initialEntries(initial: ConnectionInfo) {
+  const providers = Object.entries(initial.providers ?? {});
+  if (providers.length) return providers.map(([id, info]) => entry(id, info));
+  return [entry("p1", initial)];
+}
+
 export function Connection({
   initial,
   done,
@@ -454,10 +433,75 @@ export function Connection({
   cancel?: () => void;
   lock: () => void;
 }) {
-  const [shared, setShared] = useState(!initial.deep_provider);
-  const [fastBlocked, blockFast] = useState(false);
-  const [deepBlocked, blockDeep] = useState(false);
-  const blocked = fastBlocked || (!shared && deepBlocked);
+  const [entries, setEntries] = useState(() => initialEntries(initial));
+  const nextId = useRef(
+    Math.max(...entries.map((e) => Number(e.id.slice(1)))) + 1,
+  );
+  const [assigned, assign] = useState(() =>
+    Object.fromEntries(
+      slots.map((slot) => {
+        const prior = initial[`${slot}_id`];
+        return [slot, entries.find((e) => e.id === prior)?.id ?? entries[0].id];
+      }),
+    ),
+  );
+  const [choices, choose] = useState<Record<string, Selection>>(() => {
+    const result: Record<string, Selection> = {};
+    for (const slot of slots) {
+      const id = assigned[slot];
+      const saved = initial[`${slot}_id`];
+      if (!saved || saved === id)
+        result[slot + id] = {
+          id: initial[`llm_${slot}_model`],
+          mode: initial[`llm_${slot}_thinking`] ?? "default",
+        };
+    }
+    return result;
+  });
+  function selected(slot: Slot) {
+    return entries.find((e) => e.id === assigned[slot])!;
+  }
+  function selection(slot: Slot) {
+    return choices[slot + assigned[slot]] ?? { id: "", mode: "default" };
+  }
+  const blocked = slots.some((slot) => {
+    const e = selected(slot),
+      value = selection(slot);
+    return (
+      e.looking ||
+      !usable(e) ||
+      (value.mode !== "default" &&
+        !e.catalog.find((m) => m.id === value.id)?.modes.includes(value.mode))
+    );
+  });
+  function update(item: Entry, changes: Partial<Entry>) {
+    if (
+      (changes.url !== undefined && changes.url !== item.url) ||
+      (changes.local !== undefined && changes.local !== item.local)
+    ) {
+      choose((old) => {
+        const copy = { ...old };
+        for (const slot of slots) delete copy[slot + item.id];
+        return copy;
+      });
+    }
+    setEntries((old) =>
+      old.map((e) => (e.id === item.id ? { ...e, ...changes } : e)),
+    );
+  }
+  function remove(item: Entry) {
+    allow(false);
+    const remaining = entries.filter((e) => e.id !== item.id);
+    setEntries(remaining);
+    assign((old) =>
+      Object.fromEntries(
+        slots.map((slot) => [
+          slot,
+          old[slot] === item.id ? remaining[0].id : old[slot],
+        ]),
+      ),
+    );
+  }
   const [consent, allow] = useState(false),
     [error, setError] = useState(""),
     [testing, busy] = useState(false);
@@ -471,18 +515,6 @@ export function Connection({
   );
   async function connect(form: HTMLFormElement) {
     const f = Object.fromEntries(new FormData(form));
-    function providerFields(slot: string) {
-      const kind = f[slot + "Provider"];
-      return kind === "device"
-        ? { codex_device: true }
-        : kind === "plan"
-          ? { chatgpt: true }
-          : {
-              llm_base_url: f[slot + "Url"],
-              llm_keyless_local: kind === "local",
-              api_key: f[slot + "Key"] ?? "",
-            };
-    }
     const rate = (s: string) => ({
       input_per_1m: f[s + "In"] ?? "0",
       output_per_1m: f[s + "Out"] ?? "0",
@@ -491,8 +523,11 @@ export function Connection({
     setError("");
     try {
       await api("/connection", {
-        ...providerFields("fast"),
-        deep_provider: shared ? null : providerFields("deep"),
+        providers: Object.fromEntries(
+          entries.filter(usable).map((e) => [e.id, fields(e)]),
+        ),
+        fast_id: assigned.fast,
+        deep_id: assigned.deep,
         llm_fast_model: f.fast,
         llm_deep_model: f.deep,
         llm_fast_thinking: f.fastMode,
@@ -530,15 +565,8 @@ export function Connection({
       <section className="card stack">
         <h1>{cancel ? "Model connection" : "Connect your models"}</h1>
         <p>
-          Fast extracts resume details and job requirements. Deep tailors your
-          resume. Use one provider for both, or uncheck the box to mix
-          providers.
-        </p>
-        <p>
-          Using ChatGPT on a remote server? Choose{" "}
-          <strong>ChatGPT via Codex</strong> to sign in with a device code. No
-          SSH tunnel is needed. <strong>ChatGPT direct</strong> uses a browser
-          callback. OpenAI API keys are billed separately.
+          Connect each provider once, then choose a provider and model for each
+          task.
         </p>
         {initial.problem && <div className="info">{initial.problem}</div>}
         <form
@@ -551,31 +579,119 @@ export function Connection({
           }}
         >
           <fieldset className="stack" disabled={testing}>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={shared}
-                onChange={(e) => setShared(e.target.checked)}
-              />
-              Use the same provider and credentials for Fast and Deep
-            </label>
-            <ProviderPanel
-              initial={initial}
-              deep={false}
-              shared={shared}
-              allow={allow}
-              lock={lock}
-              block={blockFast}
-            />
-            {!shared && (
+            <div className="spread">
+              <h2>Connect your providers</h2>
+              <button
+                type="button"
+                className="secondary"
+                disabled={entries.length >= 32}
+                onClick={() => {
+                  allow(false);
+                  const added = entry("p" + nextId.current++);
+                  setEntries((old) => [...old, added]);
+                }}
+              >
+                Add provider
+              </button>
+            </div>
+            <small>
+              Sign-ins and logouts take effect immediately. Test &amp; save
+              stores API keys and assignments. Only the selected models are
+              tested. Disconnect a signed-in account before removing it.
+            </small>
+            {entries.map((item) => (
               <ProviderPanel
-                initial={initial}
-                deep
-                shared={false}
+                key={item.id}
+                item={item}
+                entries={entries}
+                update={(changes) => update(item, changes)}
+                remove={() => remove(item)}
                 allow={allow}
                 lock={lock}
-                block={blockDeep}
               />
+            ))}
+            <h2>Choose your models</h2>
+            <div className="columns">
+              {slots.map((slot) => {
+                const item = selected(slot),
+                  value = selection(slot);
+                const found = item.catalog.find((m) => m.id === value.id);
+                const prior = slots.find(
+                  (s) =>
+                    (initial[`${s}_id`] ?? "p1") === item.id &&
+                    initial[`llm_${s}_model`] === value.id &&
+                    item.original?.llm_base_url === item.url,
+                );
+                const configured =
+                  prior &&
+                  !item.secret &&
+                  initial[`${prior}_source`] === "Configured";
+                const manual = item.manual.get(value.id);
+                const rate =
+                  manual ??
+                  (configured ? initial[`${prior}_rate`] : found?.rate) ??
+                  (prior
+                    ? initial[`${prior}_rate`]
+                    : { input_per_1m: "", output_per_1m: "" });
+                const source = manual
+                  ? "Manual"
+                  : configured
+                    ? "Configured"
+                    : (found?.source ??
+                      (prior
+                        ? (initial[`${prior}_source`] ?? "Configured")
+                        : null));
+                return (
+                  <div className="stack route" key={slot}>
+                    <label>
+                      {slot === "fast" ? "Fast provider" : "Deep provider"}
+                      <select
+                        value={item.id}
+                        onChange={(event) => {
+                          const id = event.target.value;
+                          allow(false);
+                          assign((old) => ({ ...old, [slot]: id }));
+                        }}
+                      >
+                        {entries.map((e) => (
+                          <option key={e.id} value={e.id} disabled={!usable(e)}>
+                            {name(e)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <ModelField
+                      key={item.id + item.url}
+                      slot={slot}
+                      plan={!!item.registration || isGo(item.url)}
+                      go={isGo(item.url)}
+                      selection={value}
+                      options={item.catalog}
+                      rate={rate}
+                      source={source}
+                      change={(v) => {
+                        allow(false);
+                        choose((old) => ({ ...old, [slot + item.id]: v }));
+                      }}
+                      edit={(v) => {
+                        allow(false);
+                        update(item, {
+                          manual: new Map(item.manual).set(value.id, v),
+                        });
+                      }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            {slots.some(
+              (slot) =>
+                !selected(slot).registration && !isGo(selected(slot).url),
+            ) && (
+              <small>
+                API rates are estimates. Reasoning can add output tokens. Enter
+                zero only for free models.
+              </small>
             )}
             <h2>Shared limits</h2>
             <div className="columns">

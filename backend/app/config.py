@@ -18,14 +18,20 @@ Thinking = Literal[
 ]
 
 
-class DeepProvider(BaseModel):
+class ProviderConfig(BaseModel):
     llm_base_url: str
     llm_keyless_local: bool
     llm_api_key: str = Field(repr=False)
     llm_custom_headers_json: str = Field(repr=False)
     llm_model_pricing_json: str
     codex_device: bool = False
-    plan_slot: Literal["deep"] | None
+    plan_slot: Literal["fast", "deep"] | None
+
+
+class ProviderLibrary(BaseModel):
+    providers: dict[str, ProviderConfig]
+    fast_id: str
+    deep_id: str
 
 
 class Settings(BaseSettings):
@@ -61,7 +67,8 @@ class Settings(BaseSettings):
     chatgpt_http_origin: str = ""
     codex_device: bool = False
     plan_slot: Literal["fast", "deep"] | None = None
-    deep_override: DeepProvider | None = Field(default=None, repr=False)
+    provider_library: ProviderLibrary | None = Field(default=None, repr=False)
+    deep_override: ProviderConfig | None = Field(default=None, repr=False)
     provider_key_dir: Path = Path.home() / ".shortlist"
     llm_keyless_local: bool = False
     llm_base_url: str = "https://api.openai.com/v1"

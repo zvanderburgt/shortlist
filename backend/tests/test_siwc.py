@@ -510,3 +510,52 @@ async def test_lan_approval_checks_browser_and_deployment_policy(workspace):
         cfg.app_passcode = "synthetic"
         assert await save(headers, body) == 401
         assert await save(headers | {"X-Shortlist-Passcode": "synthetic"}, body) == 200
+
+
+async def test_existing_browser_registration_follows_assignments_without_login(workspace, test_env):
+    new, cfg = workspace
+    _, user, _, _ = test_env
+    grant = siwc.Grant(cfg, user.id, "fast")
+    grant.save(
+        tokens()
+        | dict(
+            client_id=CLIENT, expires=time.time() + 3600, earliest=0, renew_until=time.time() + 9000
+        )
+    )
+    path = "/api/connection"
+    async with new() as client, respx.mock() as router:
+        catalog = router.get(MODELS).respond(
+            json={"models": [{"slug": "fast", "display_name": "Astra", "visibility": "list"}]}
+        )
+        chat = router.post(RESPONSES).mock(side_effect=[sse(), sse(), sse()])
+        probe = router.post(URL + "/chat/completions").mock(
+            side_effect=[response({"ok": True}), response({"ok": True})]
+        )
+        # No connection save yet, only a successful browser sign-in.
+        status = (await client.get(path)).json()
+        (account,) = status["providers"]
+        assert status["providers"][account]["registration"] == "fast"
+        common = {
+            k: v for k, v in SPLIT.items() if k not in ("llm_base_url", "api_key", "deep_provider")
+        }
+        sources = {
+            account: {"chatgpt": True, "registration": "fast"},
+            "p7": {"llm_base_url": URL, "api_key": KEY},
+        }
+        for fast, deep in [("p7", account), (account, account), (account, "p7")]:
+            result = await client.post(
+                path, json=common | {"providers": sources, "fast_id": fast, "deep_id": deep}
+            )
+            assert result.status_code == 200, result.text
+            sources["p7"] = {"llm_base_url": URL, "saved_id": "p7"}
+            check = await client.get(path)
+            assert check.json()["ready"]
+            assert check.json()["fast_id"] == fast and check.json()["deep_id"] == deep
+            assert set(check.json()["providers"]) == set(sources)
+            assert KEY not in check.text and ACCESS not in check.text
+        assert chat.call_count == 3 and probe.call_count == 2
+        for route, secret in [(catalog, ACCESS), (chat, ACCESS), (probe, KEY)]:
+            assert all(
+                call.request.headers["Authorization"] == "Bearer " + secret for call in route.calls
+            )
+        assert not siwc.Grant(cfg, user.id, "deep").path.exists()

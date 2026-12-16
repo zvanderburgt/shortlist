@@ -452,3 +452,50 @@ async def test_independent_deep_reservation_uses_its_own_price(workspace):
             and route.calls.last.request.headers["Authorization"] == "Bearer " + KEY
         )
         assert not (await client.get("/api/connection")).json()["ready"]
+
+
+async def test_migrate_split_credentials_keep_unused_and_isolate_saved_keys(workspace):
+    new, cfg = workspace
+    cfg.llm_custom_headers_json = '{"X-Private":"fast-header"}'
+    second = "second-secret"
+    third = "extra-secret"
+    async with new() as client, respx.mock() as router:
+        probe = router.post(URL + "/chat/completions").mock(
+            side_effect=[response({"ok": True}) for _ in range(4)]
+        )
+        legacy = BODY | {"deep_provider": {"llm_base_url": URL, "api_key": second}}
+        assert (await client.post("/api/connection", json=legacy)).status_code == 200
+        status = (await client.get("/api/connection")).json()
+        assert status["fast_id"] == "p1" and status["deep_id"] == "p2"
+        sources = {k: {"llm_base_url": URL, "saved_id": k} for k in status["providers"]}
+        sources["p3"] = {"llm_base_url": URL, "api_key": third}
+        body = {k: v for k, v in BODY.items() if k not in ("llm_base_url", "api_key")}
+        body.update(providers=sources, fast_id="p2", deep_id="p1")
+        saved = await client.post("/api/connection", json=body)
+        assert saved.status_code == 200, saved.text
+        assert [c.request.headers["authorization"] for c in probe.calls] == [
+            "Bearer " + k for k in (KEY, second, second, KEY)
+        ]
+        assert "x-private" not in probe.calls[2].request.headers
+        assert probe.calls[3].request.headers["x-private"] == "fast-header"
+        listing = router.get(URL + "/models").respond(json={"data": [{"id": "any"}]})
+        result = await client.post(DISCOVER, json={"llm_base_url": URL, "saved_id": "p3"})
+        assert result.status_code == 200
+        assert listing.calls.last.request.headers["authorization"] == "Bearer " + third
+        assert "x-private" not in listing.calls.last.request.headers
+        fresh = await client.post(
+            DISCOVER + "?slot=deep", json={"llm_base_url": URL, "api_key": third}
+        )
+        assert fresh.status_code == 200
+        assert "x-private" not in listing.calls.last.request.headers
+        for fake in [
+            {"llm_base_url": "https://other.example/v1", "saved_id": "p1"},
+            {"llm_base_url": URL, "saved_id": "p9"},
+        ]:
+            assert (await client.post(DISCOVER, json=fake)).status_code == 422
+        assert (
+            await client.post("/api/connection", json=body | {"deep_id": "p4"})
+        ).status_code == 422
+        status = await client.get("/api/connection")
+        assert all(v not in status.text for v in (KEY, second, third, "fast-header"))
+        assert status.json()["deep_id"] == "p1"

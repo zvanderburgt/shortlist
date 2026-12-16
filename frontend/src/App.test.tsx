@@ -503,9 +503,13 @@ it("uses Go subscription discovery and shows usage without API rates", async () 
   await user.click(screen.getByLabelText(/I agree/));
   await user.click(await button("Test & save"));
   const sent = calls.filter((c) => c.body);
-  expect(sent.map((c) => c.body?.llm_base_url)).toEqual(
-    Array(2).fill("https://opencode.ai/inference/go/openai/v1"),
-  );
+  const goURL = "https://opencode.ai/inference/go/openai/v1";
+  expect(sent[0].body?.llm_base_url).toBe(goURL);
+  expect(sent[1].body).toMatchObject({
+    fast_id: "p1",
+    deep_id: "p1",
+    providers: { p1: { llm_base_url: goURL } },
+  });
   expect(sent[1].body?.fast_rate).toEqual({
     input_per_1m: "0",
     output_per_1m: "0",
@@ -724,41 +728,65 @@ it("ignores a late saved-key lookup after switching to keyless local", async () 
   expect(screen.getByRole("option", { name: /private-model/ })).toBeTruthy();
 });
 
-it("keeps the Fast API key out of Deep ChatGPT sign-in and uses the listed slug", async () => {
+it("assigns a single browser login to either task and keeps its catalog and credentials separate", async () => {
   const user = userEvent.setup();
   const replace = vi.fn();
   vi.stubGlobal("open", () => ({ location: { replace } }));
+  const path = "/connection/chatgpt/fast";
   responses["/connection"] = { ...firstRun, max_daily_requests: 30 };
-  responses["/connection/models"] = { models: [] };
-  responses["/connection/chatgpt/deep"] = { connected: false };
-  responses["/connection/chatgpt/deep/start"] = {
-    authorization_url: "https://auth.openai.com/mock",
-  };
-  responses["/connection/models?slot=deep"] = {
+  responses["/connection/models"] = {
     models: [
-      { id: "fast", display_name: "Astra", modes: ["high"], rate: null },
+      { id: "astra", display_name: "Astra", modes: ["high"], rate: null },
     ],
   };
-  render(<App />);
-  await user.click(await screen.findByLabelText(/Use the same provider/));
-  await user.type(screen.getByLabelText(/Fast API key/), "synthetic");
-  await user.selectOptions(screen.getByLabelText("Deep provider"), "ChatGPT");
-  await screen.findByText(/Use your eligible ChatGPT/);
-  expect(screen.getByText(/ssh -N/)).toBeTruthy();
-  responses["/connection/chatgpt/deep"] = {
-    connected: true,
-    account: "Account 123",
+  responses[path] = { connected: false };
+  responses[path + "/start"] = {
+    authorization_url: "https://auth.openai.com/mock",
+    manual_proof: "synthetic",
   };
+  render(<App />);
+  await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
+  await screen.findByText(/Use your eligible ChatGPT/);
+  responses[path] = { connected: true, account: "Account 123" };
   await user.click(await button("Continue with ChatGPT"));
-  await screen.findByRole("option", { name: "Astra" });
+  await waitFor(() =>
+    expect(screen.getAllByRole("option", { name: "Astra" })).toHaveLength(2),
+  );
   expect(replace).toHaveBeenCalledWith("https://auth.openai.com/mock");
-  expect(screen.queryByLabelText(/Deep API key/)).toBeNull();
-  expect(screen.queryByLabelText("deep In USD per million tokens")).toBeNull();
-  expect(calls.find((c) => c.path.includes("?slot=deep"))?.body).toEqual({
-    chatgpt: true,
-  });
-  await user.selectOptions(screen.getByLabelText("Deep model"), "fast");
+  expect(screen.queryByText(/Use the same provider/)).toBeNull();
+  await user.selectOptions(screen.getByLabelText("Deep model"), "astra");
   await user.selectOptions(screen.getByLabelText("Deep thinking"), "high");
+  await user.click(await button("Add provider"));
+  responses["/connection/models"] = catalog;
+  await user.selectOptions(
+    screen.getAllByLabelText("Provider").at(-1)!,
+    "OpenCode Console",
+  );
+  await user.click(screen.getByLabelText(/API key/));
+  await user.paste("synthetic-key");
+  await screen.findByText(/3 models available/);
+  await user.selectOptions(screen.getByLabelText("Fast provider"), "p2");
+  await user.type(
+    screen.getByLabelText("Fast model"),
+    "astra{ArrowDown}{Enter}",
+  );
+  await user.selectOptions(screen.getByLabelText("Deep provider"), "p2");
+  await user.selectOptions(screen.getByLabelText("Deep provider"), "p1");
+  expect(screen.getByLabelText<HTMLSelectElement>("Deep thinking").value).toBe(
+    "high",
+  );
+  expect(calls.filter((c) => c.path.endsWith("/start"))).toHaveLength(1);
+  expect(calls.some((c) => c.path.includes("/chatgpt/deep"))).toBe(false);
+  expect(
+    calls.filter((c) => c.path === "/connection/models").map((c) => c.body),
+  ).toEqual([
+    { chatgpt: true, registration: "fast" },
+    {
+      llm_base_url: "https://opencode.ai/inference/openai/v1",
+      api_key: "synthetic-key",
+      llm_keyless_local: false,
+    },
+  ]);
   await user.click(screen.getByLabelText(/I agree/));
   responses["/connection"] = { ...firstRun, ready: true };
   await user.click(await button("Test & save"));
@@ -766,13 +794,50 @@ it("keeps the Fast API key out of Deep ChatGPT sign-in and uses the listed slug"
   expect(
     calls.find((c) => c.path === "/connection" && c.body)?.body,
   ).toMatchObject({
-    api_key: "synthetic",
-    deep_provider: { chatgpt: true },
-    llm_fast_model: "fast",
-    llm_deep_model: "fast",
+    fast_id: "p2",
+    deep_id: "p1",
+    providers: {
+      p1: { chatgpt: true, registration: "fast" },
+      p2: { api_key: "synthetic-key" },
+    },
+    llm_fast_model: "gpt-6.3-astra",
+    llm_deep_model: "astra",
     llm_deep_thinking: "high",
     deep_rate: { input_per_1m: "0", output_per_1m: "0" },
   });
+});
+
+it("restores an existing sign-in without opening a second login", async () => {
+  responses["/connection"] = {
+    ...firstRun,
+    fast_id: "p8",
+    deep_id: "p8",
+    providers: {
+      p8: {
+        chatgpt: true,
+        registration: "deep",
+        has_key: false,
+        llm_base_url: "",
+        llm_keyless_local: false,
+      },
+    },
+  };
+  responses["/connection/chatgpt/deep"] = {
+    connected: true,
+    account: "Account 123",
+  };
+  responses["/connection/models"] = {
+    models: [{ id: "astra", display_name: "Astra", modes: [], rate: null }],
+  };
+  render(<App />);
+  await waitFor(() =>
+    expect(screen.getAllByRole("option", { name: "Astra" })).toHaveLength(2),
+  );
+  expect(
+    calls.filter((c) => c.path.endsWith("/models")).map((c) => c.body),
+  ).toEqual([{ chatgpt: true, registration: "deep" }]);
+  expect(calls.some((c) => c.path.endsWith("/start"))).toBe(false);
+  expect(screen.queryByText("Continue with ChatGPT")).toBeNull();
 });
 
 it("shows the local device QR and clears the temporary code on cancel and completion", async () => {
@@ -833,6 +898,7 @@ it("shows the local device QR and clears the temporary code on cancel and comple
   expect(screen.queryByText("ABCD-1234")).toBeNull();
   expect(calls.find((c) => c.path === "/connection/models")?.body).toEqual({
     codex_device: true,
+    registration: "fast",
   });
   await user.click(await button("Log out of Codex"));
   expect(screen.queryByRole("option", { name: "Listed model" })).toBeNull();

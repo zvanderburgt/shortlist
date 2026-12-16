@@ -187,12 +187,14 @@ export function ChatGPT({
           : "Use your eligible ChatGPT plan or credits."}{" "}
         {session.account} · <ManageUsage />
       </p>
-      <p>
-        Direct sign-in returns to this computer on port 1455. If Shortlist runs
-        on another computer, keep this tab open. After approving, copy the full
-        address from the localhost tab, even if it fails to load. Paste it here
-        within five minutes.
-      </p>
+      {(!session.connected || session.pending) && (
+        <p>
+          Direct sign-in returns to this computer on port 1455. If Shortlist
+          runs on another computer, keep this tab open. After approving, copy
+          the full address from the localhost tab, even if it fails to load.
+          Paste it here within five minutes.
+        </p>
+      )}
       {window.location.protocol === "http:" &&
         session.lan_trusted !== undefined && (
           <div className="stack inset">
@@ -222,18 +224,26 @@ export function ChatGPT({
             </button>
           </div>
         )}
-      <details>
-        <summary>Optional automatic return via SSH</summary>
-        <p>
-          On the computer running your browser, keep this SSH tunnel open during
-          sign-in. Replace user@server with your SSH destination.
-        </p>
-        <code>ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 user@server</code>
-      </details>
+      {(!session.connected || session.pending) && (
+        <details>
+          <summary>Optional automatic return via SSH</summary>
+          <p>
+            On the computer running your browser, keep this SSH tunnel open
+            during sign-in. Replace user@server with your SSH destination.
+          </p>
+          <code>ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 user@server</code>
+        </details>
+      )}
       <div className="spread">
-        <button type="button" disabled={busy} onClick={() => void action(true)}>
-          Continue with ChatGPT
-        </button>
+        {(!session.connected || session.pending) && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void action(true)}
+          >
+            Continue with ChatGPT
+          </button>
+        )}
         {session.account && (
           <button
             type="button"
