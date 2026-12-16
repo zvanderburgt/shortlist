@@ -14,7 +14,7 @@ Job hunting as an intermediate full-stack developer involves hours of repetitive
 
 ### Solution
 **Shortlist** is a self-hosted, single-command Docker web application (responsive on desktop and mobile) built around two workflows:
-1. **Overnight discovery & morning summary:** A throttled background worker crawls legitimate public job feeds overnight on a modest home server, deduplicates and scores new matches with an explainable hybrid rubric, and delivers a **morning digest** (in-app + optional Discord webhook / SMTP email).
+1. **Overnight discovery & morning summary:** A throttled background worker crawls legitimate public job feeds overnight on a modest home server, deduplicates and scores new matches with an explainable hybrid rubric, and delivers a **morning digest** (in-app + optional SMTP email).
 2. **Evening tailoring & apply workspace:** A fast, human-in-the-loop web UI where you paste JDs from any board (including LinkedIn, Indeed, and Workday), inspect explainable fit breakdowns, generate **claim-traced, zero-fabrication** resume bullet diffs and ATS-optimized print-to-PDF exports, draft cover letters, and track applications.
 
 During onboarding, Shortlist ingests your resume into an editable, verified **Source-of-Truth Claims ledger**, asks targeted preference questions, and builds a **Role & Skill Expansion Profile** so matching aligns on capability (e.g., matching a full-stack developer to backend engineer or AI application developer roles) rather than rigid job titles.
@@ -58,7 +58,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 
 ### Full v1 Shape (Weeks 3–8, ~40–45 hrs additional)
 - **Full Onboarding & Document Parsing:** PDF (`pymupdf` block/column-aware extraction) + DOCX (`python-docx` including tables, headers, and XML text boxes) + 6-question onboarding wizard with editable **Role & Skill Expansion Profile** + Argon2id user login + `MultiFernet`-encrypted provider settings UI.
-- **Overnight Automation & Multi-Source Discovery:** Redis + ARQ `worker` running overnight cron across **Greenhouse/Lever/Ashby public ATS boards** (with curated Ontario/Canadian & remote tech starter list), **Remotive / WeWorkRemotely** public feeds, **Adzuna Canada** *(audited for snippet vs. full-JD length; discovery-alert mode if snippet-only)*, and **Manual Paste-JD** (+ optional 10-line browser bookmarklet). Cross-source dedupe, 3-crawl expiration sweep, `pgvector` semantic similarity, Stage 3 bounded LLM rubric, in-app **Morning Digest**, and optional **Discord webhook** (+ optional SMTP email).
+- **Overnight Automation & Multi-Source Discovery:** Redis + ARQ `worker` running overnight cron across **Greenhouse/Lever/Ashby public ATS boards** (with curated Ontario/Canadian & remote tech starter list), **Remotive / WeWorkRemotely** public feeds, **Adzuna Canada** *(audited for snippet vs. full-JD length; discovery-alert mode if snippet-only)*, and **Manual Paste-JD** (+ optional 10-line browser bookmarklet). Cross-source dedupe, 3-crawl expiration sweep, `pgvector` semantic similarity, Stage 3 bounded LLM rubric, in-app **Morning Digest**, and optional SMTP email.
 - **Deterministic Grounding Guard & Apply Workspace:** Same-context claim binding, normalized numeric/skill-gazetteer validator, versioned `resume_variants`, application Kanban tracker, human-in-the-loop checklist, tailored cover-letter prompt pack + grounded draft, and screening-question Q&A.
 - **Embeddings** use an independent API provider or keyword scoring. Phase 1 ChatGPT access covers text generation.
 - **Reliability, Evals & Portfolio Polish:** Exponential backoff, fail-closed token/request/USD caps, offline `respx` contract tests, 12–15 JD golden eval harness, built-in Ops UI, encrypted `pg_dump` backup + restore drill, ADRs, and *(Phase 4 stretch, Cut #1)* declarative JSON/RSS feed mapper.
@@ -124,7 +124,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 | **Observability** | **Structured JSON logs (`structlog`) + Postgres `llm_runs`/`crawl_runs` + built-in Ops UI** | Always-on **Prometheus + Grafana + Loki + Jaeger** | An LGTM stack eats 1–2 GB RAM on a 16 GB host shared with Immich, and `prometheus_client` breaks across multi-worker processes and headless ARQ workers. Postgres run tables + structured logs cost ~0 extra RAM and power immediate cost/latency visibility. |
 
 ### Queue vs. Plain HTTP Boundary
-- **Queue-backed (`worker` via Redis/ARQ):** Overnight source crawls (02:30 local, offset from Immich maintenance), batch embedding generation, batch Stage 2 extraction & Stage 3 rubric scoring, stale-job expiration sweeps, and Discord/SMTP morning digest delivery (with retries & backoff).
+- **Queue-backed (`worker` via Redis/ARQ):** Overnight source crawls (02:30 local, offset from Immich maintenance), batch embedding generation, batch Stage 2 extraction & Stage 3 rubric scoring, stale-job expiration sweeps, and SMTP morning digest delivery (with retries & backoff).
 - **Plain HTTP (`api`):** Onboarding & claim editing, browsing jobs/digests, Kanban status updates, manual paste-JD instant deterministic score, and synchronous JSON resume tailoring + Grounding Guard validation (plain async request—no half-streamed JSON).
 
 ### LLM Layer Design (Deep, Not a Thin Wrapper)
@@ -200,7 +200,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
   - Clamp rubric adjustments in Python; render resume HTML exclusively through auto-escaped Jinja2 templates.
 - **Auth & Secrets:**
   - **Tailscale-first homelab default:** Bind strictly to the private Tailscale interface (or Tailscale Serve HTTPS) so your personal resume and OAuth tokens are never exposed to the public internet. Supports `AUTH_MODE=trusted_network` for Tailscale-only use and `AUTH_MODE=password` (`Argon2id` login + signed `HttpOnly; SameSite=Lax; Secure` cookie, Phase 2) or `ForwardAuth` headers for public self-hosters behind a reverse proxy.
-  - User-entered API keys, SIWC OAuth tokens, SMTP credentials, and Discord webhooks encrypted at rest via `MultiFernet` keyed by `APP_MASTER_KEY` from `.env`. Missing/rotated key degrades gracefully with a `"Re-enter provider key"` banner instead of unhandled 500s.
+  - User-entered API keys, SIWC OAuth tokens, and SMTP credentials encrypted at rest via `MultiFernet` keyed by `APP_MASTER_KEY` from `.env`. Missing/rotated key degrades gracefully with a `"Re-enter provider key"` banner instead of unhandled 500s.
 - **Data Portability & Deletion:** One-click JSON export of all user data + cascading `DELETE /api/account/data`.
 
 ---
@@ -248,28 +248,56 @@ Re-baselined realistically for **~6 hours/week over 8–10 weeks (~55–65 hours
   - Paste your real resume and a real Ontario LinkedIn JD -> inspect fit breakdown, review claim-linked diffs + gap flags, and print a clean ATS PDF in `< 60s`.
   - Redacted-text preview verified to strip email/phone/name/URLs before first cloud call.
 
-### Phase 2 (Weeks 3–4, ~14–16 hrs) — Overnight Worker, Full Onboarding & Multi-Source Pipeline
-- **Deliverables:**
-  - Add `redis` (queue-only, no AOF) + `worker` (ARQ, `concurrency=1` for crawls) with strict memory/CPU caps.
-  - Upgrade onboarding: PDF (`pymupdf` block-aware) + DOCX (paragraphs + tables + headers + text boxes) upload, 6-question preference wizard + editable **Role & Skill Expansion Profile**, `Argon2id` auth, and `MultiFernet`-encrypted provider settings UI.
-  - `SafeHttpClient` (redirect-safe SSRF + `robots.txt` + in-memory per-host rate limiter) + **Greenhouse, Lever, Ashby** ATS adapters (with Ontario/remote starter YAML), **Remotive/WWR** feeds, and **Adzuna Canada** (audited for snippet vs. full-JD mode).
-  - Cross-source dedupe (respecting `location_bucket` and never merging distinct `external_id`s on the same ATS board), 3-successful-crawl expiration sweep, untyped `embeddings` table (`pgvector` exact scan), Stage 3 clamped `[-10, +10]` rubric (top 15 nightly), overnight cron (02:30), in-app **Morning Digest**, and **Discord webhook** delivery.
-- **Acceptance criteria:**
-  - Overnight run completes cleanly on the i5-4690K without impacting Immich/Home Assistant (peak stack RAM `<= 1.0 GB`), dedupes overlapping postings, and delivers a morning Discord + in-app digest with new match counts, source errors, and exact token/USD spend.
+### Phase 2 — Automated discovery and morning digest
 
-### Phase 3 (Weeks 5–6, ~16–18 hrs) — Grounding Guard & Apply Workspace
+Allow 30–41 hours over eight sessions. Each session should ship through the
+existing upgrade script. Check real resource use on the shared home server.
+
+1. **Discovery setup.** Rename the profile workflow to My Profile → Experience & Skills.
+   Save per-user source preferences and followed employers. Use a community catalog,
+   optional board links and keyless public feeds. A restart must preserve selections.
+2. **Worker.** Add Redis and ARQ, concurrency one, a local-time schedule, manual run
+   and run history. A restart must leave an interrupted run recoverable.
+3. **Employer boards.** Implement Greenhouse, Lever and Ashby adapters. Honor disabled
+   sources and followed-only mode. Test redirects, rate limits and source failures.
+4. **Coverage.** Add attributed remote feeds, optional personal Adzuna credentials,
+   deduplication and expiry after three successful misses. Never ship shared secrets.
+5. **Ranking.** Offer Off, Local and Cloud semantic matching independently of Fast and
+   Deep. Benchmark a small CPU model in the worker against the rules-only baseline.
+   Keep Off available without downloads or credentials. Cloud requires explicit consent
+   and a tested embedding endpoint, model and user-owned credential. Show which
+   confirmed details and job requirements leave the server. Omit contact headers.
+   Apply budget checks before calls. Cache by user, provider, model, dimensions and
+   text hash. Rebuild incompatible vectors. Fall back to rules on failure.
+6. **Jobs workspace.** Review, save, dismiss and filter matches with source links and
+   evidence. Review ranking quality on known listings before adding extra LLM scoring.
+7. **Morning digest.** Keep the dashboard usable without email. Offer existing SMTP,
+   custom SMTP and a [Resend SMTP preset](https://resend.com/docs/send-with-smtp)
+   using smtp.resend.com, port 587 with required STARTTLS, username resend, a sending
+   API key and a verified sender domain. Encrypt credentials and support a user-triggered
+   test email. Configure recipient, timezone, schedule, thresholds and empty reports.
+   Default to a brief summary. Make personalized explanations opt-in. Deduplicate
+   deliveries and show failures in Ops. Discord and web push are later options.
+8. **Onboarding and deployment.** Add PDF/DOCX intake, guided preferences, stronger
+   login and a restore test. Retain pasted resumes and manual job entry.
+
+**Acceptance.** A scheduled run finds new jobs within the 1 GB stack memory target,
+reports per-source errors and usage, and produces an in-app digest. An opted-in SMTP
+recipient gets one report. A failed email or embedding call leaves the dashboard usable.
+
+### Phase 3 (~16–18 hrs) — Grounding Guard & Apply Workspace
 - **Deliverables:**
   - Extend the Phase 1 provider settings to new writing tasks.
   - **Deterministic Grounding Guard:** same-context claim binding, normalized numeric audit, skill-gazetteer + acronym diff, mandatory human-approval gate excluding `"unverified"` bullets from default export.
   - Immutable `resume_variants` versioning + comparison view.
-  - **Apply Workspace:** responsive desktop/mobile Kanban tracker, human-in-the-loop checklist, tailored cover-letter prompt pack + grounded in-app draft, optional screening-question Q&A, optional SMTP email digest.
+  - **Apply Workspace:** responsive desktop/mobile Kanban tracker, human-in-the-loop checklist, tailored cover-letter prompt pack + grounded in-app draft, optional screening-question Q&A.
   - Retry + backoff on the selected model, fail-closed **`max_daily_tokens` + `max_daily_requests` + `daily_usd_cap`** guardrails, and optional OpenCode Go `/v1/usage` widget.
 - **Acceptance criteria:**
   - Include the Phase 1 ChatGPT route in offline regression tests for new writing tasks.
   - Adversarial test JD requesting absent skills (e.g., Rust + Kubernetes) and cross-role metric mixing produces **0 unflagged fabrications** in the default ATS export.
   - Triggering a low test token or USD cap halts overnight LLM scoring cleanly and surfaces `"budget_cap_reached"` in the morning digest.
 
-### Phase 4 (Weeks 7–8, ~12–14 hrs) — Tests, Golden Evals, Backups & Portfolio Polish
+### Phase 4 (~12–14 hrs) — Tests, Golden Evals, Backups & Portfolio Polish
 - **Deliverables:**
   - Offline `respx` recorded-fixture contract tests for all source adapters and the `openai_compat` LLM driver + ephemeral Postgres/Redis integration tests in GitHub Actions CI (0 live API keys).
   - **Right-Sized Golden Eval Harness (`evals/`):** 12–15 high-signal anonymized JDs (Strong / Adjacent / Stretch / Hard-Reject + 3 adversarial fabrication & prompt-injection JDs) × 1 synthetic resume.
@@ -340,7 +368,7 @@ On one 4-core, 16 GB host shared with Immich, k3s wastes 500–800 MB of idle RA
 ### Ranked Cut List (If Time Runs Short)
 Cut strictly top to bottom—**never** cut the Protected Core:
 1. **Cut #1:** `declarative_feed` JSON/RSS custom source mapper wizard (keep the built-in adapters + editable ATS YAML).
-2. **Cut #2:** SMTP email digest delivery (keep in-app Morning Digest + Discord webhook—Discord is ~15 lines of `httpx`).
+2. **Cut #2:** Additional webhook channels. Keep the in-app digest and SMTP delivery.
 3. **Cut #3:** Screening-question Q&A helper (cover-letter prompt pack already handles most application questions).
 4. **Cut #4:** Adzuna Canada adapter (if Day-1 audit shows snippet-only truncation and low signal compared to ATS boards + Manual Paste-JD).
 5. **Cut #5:** OpenCode Go `/v1/usage` widget (built-in `llm_runs` token/USD ledger already tracks spend locally).
@@ -361,7 +389,7 @@ An independent adversarial review caught several hidden traps that were folded i
 
 *Replace every `[X]` strictly with real numbers measured from `llm_runs`, `daily_digests`, and `evals/run` during your job search.*
 
-- **Built and self-hosted Shortlist, an async Python (FastAPI) + React/TypeScript job-search copilot backed by PostgreSQL (`pgvector`) and Redis (ARQ)**, orchestrating overnight multi-source ingestion, cross-board deduplication, and morning Discord/email digests inside a `~1 GB` RAM Docker Compose footprint alongside existing homelab workloads.  
+- **Built and self-hosted Shortlist, an async Python (FastAPI) + React/TypeScript job-search copilot backed by PostgreSQL (`pgvector`) and Redis (ARQ)**, orchestrating overnight multi-source ingestion, cross-board deduplication, and morning email digests inside a `~1 GB` RAM Docker Compose footprint alongside existing homelab workloads.
   *Closes: Python backend service, Postgres/`pgvector` + Redis, queue-backed async workers, Docker Compose ops.*
 - **Engineered a provider-agnostic LLM gateway supporting BYOK OpenAI-compatible endpoints and official Sign in with ChatGPT (OAuth 2.0 PKCE + encrypted refresh lifecycle over the Responses API)** with task-based model routing, structured-output repair, prompt versioning, PII scrubbing, and fail-closed token/USD spend caps—processing `[N]` postings at `$[X]/100 jobs` (`p95 [Y]s` tailoring latency) with zero budget overruns.  
   *Closes: Quantified outcomes, OAuth/security engineering, production LLM engineering & cost observability.*

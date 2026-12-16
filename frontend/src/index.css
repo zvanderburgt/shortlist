@@ -592,7 +592,7 @@ iframe {
     inset: auto 0 0;
     background: #102f29;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
     gap: 0;
     z-index: 5;
@@ -871,4 +871,12 @@ dialog.delete-claims {
 }
 .delete-confirm:hover {
   background: #84201e;
+}
+.source-board {
+  border-top: 1px solid var(--border);
+  padding-top: 14px;
+  overflow-wrap: anywhere;
+}
+.source-board p {
+  color: var(--muted);
 }

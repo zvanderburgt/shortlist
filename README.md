@@ -22,7 +22,7 @@ Browser (Tailscale / LAN)
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** Redis + ARQ overnight discovery worker, PDF/DOCX parsing, `pgvector` embeddings, and morning Discord digests.
+- **Coming in Phase 2:** Redis + ARQ overnight discovery worker, PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
 
 ## Start Shortlist
 
@@ -363,11 +363,11 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
 
 ### Use the workspace
 
-1. **Profile & claims** — Set roles, locations, work arrangements and pay.
+1. **My Profile** — Set roles, locations, work arrangements and pay.
    Expand More preferences for seniority, aliases and exclusions. Paste a resume
    and check the local contact header. Edit the preview and confirm the exact
    text before extraction. Every edit clears consent.
-2. Verify individual facts. Saving edits returns a claim to draft. Use Add claim
+2. Confirm individual details under **Experience & Skills**. Edits need another review. Use **Add detail**
    to enter facts locally without a model call.
 3. **Jobs** — Paste a job posting, score it and open its matches, missing skills
    and filtering reasons. The optional reference URL is never fetched.
@@ -375,9 +375,32 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
    and proposals and approve each desired item. Blocked items stay excluded.
    If supporting evidence changes, generate a new draft. Optionally select
    a local header, create the export and download Markdown or print to PDF.
-5. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
+5. **Sources** — Choose public sources and follow companies from the starter
+   catalog or a supported board URL. These preferences are saved now. Automated
+   retrieval arrives with the worker and adapters in later Phase 2 sessions.
+6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
+
+### Discovery setup
+
+The starter catalog lives in `backend/app/jobs/employers.json`. To contribute,
+add the public employer name and canonical HTTPS board URL, in alphabetical
+order. Use a [Greenhouse](https://docs.greenhouse.io/job-board.html),
+[Lever](https://github.com/lever/postings-api) or
+[Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) board root.
+Exclude tokens, job IDs and tracking parameters. User-added boards remain local.
+The app recognizes URLs locally without checking board availability.
+
+[We Work Remotely](https://weworkremotely.com/remote-job-rss-feed) and
+[Remotive](https://remotive.com/remote-jobs/api) require attribution. Remotive
+delays public listings by 24 hours. The planned [Adzuna](https://developer.adzuna.com/docs/terms_of_service)
+integration will use optional personal keys. No project-wide API key is distributed.
+
+Semantic matching and email are planned for Phase 2 sessions 5 and 7. Cloud
+embeddings will be opt-in and separate from the text models. Email will support
+an existing SMTP account or [Resend SMTP](https://resend.com/docs/send-with-smtp).
+Neither is required for the current workspace.
 
 ### Private deployment and live checks
 
@@ -511,15 +534,15 @@ and keeps project stacks with their work. For Markdown resumes, use a section
 such as `## Experience`, then `### Role — Employer` and `#### Project`. Shortlist
 uses unambiguous source lines to recover context. Re-extraction skips matching
 facts with the same context and dates. Existing verified facts keep their stored
-context and IDs. **Show duplicate drafts** reveals matching older copies.
+context and IDs. **Show duplicate details** reveals matching older copies.
 
-Under **Profile → Claims**, choose **Add job or project** to save a new entry
+Under **My Profile → Experience & Skills**, choose **Add job or project** to save a new entry
 without running extraction. Enter one accomplishment per line. Shortlist saves
 a separate local source and creates unverified drafts for new lines. Job entries
 require an employer. Projects can stand alone. Review contact details before
 verification. Verified claims can be used for matching and tailoring.
 
-Expand a group to **Verify all** visible drafts or **Delete group**. The review
+Expand a group to **Confirm all** visible drafts or **Delete group**. The review
 filters determine which claims are visible. Deleting requires confirmation,
 keeps original sources and invalidates exports that depend on deleted facts.
 Use **Needs review** to limit deletion to drafts.
@@ -533,7 +556,7 @@ The UI starts extraction with a confirmed preview and checks the status
 every 1.5 seconds. Repeated starts for the same in-flight request share the
 run. The single API worker keeps progress in memory. Restarting the API
 interrupts pending work. Saved previews and completed drafts survive.
-If you lose the page, check **Review claims** before retrying from **Saved resumes**.
+If you lose the page, check **Experience & Skills** before retrying from **Saved resumes and entries**.
 
 The standard extraction deadline is 240 seconds per attempt, including a separate
 deadline for any JSON repair. OpenCode Go DeepSeek V4.1 Flash with an explicit

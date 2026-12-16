@@ -1,3 +1,4 @@
+import { Sources } from "./Sources";
 import { ManageUsage } from "./ChatGPT";
 import { useEffect, useState, useRef } from "react";
 import {
@@ -6,6 +7,7 @@ import {
   BriefcaseBusiness,
   FilePenLine,
   Activity,
+  Rss,
   LockKeyhole,
   ArrowUpRight,
   RefreshCw,
@@ -30,8 +32,8 @@ import { Connection, ConnectionInfo } from "./Connection";
 import { Jobs } from "./Jobs";
 import { Tailor } from "./Tailor";
 
-const pages = ["Profile & claims", "Jobs", "Tailor", "Ops"];
-const icons = [UserRound, BriefcaseBusiness, FilePenLine, Activity];
+const pages = ["My Profile", "Jobs", "Tailor", "Sources", "Ops"];
+const icons = [UserRound, BriefcaseBusiness, FilePenLine, Rss, Activity];
 function Brand() {
   return (
     <div className="brand">
@@ -121,7 +123,7 @@ export function App() {
         ],
       );
       setData({
-        highClaimLimits:status.high_claim_limits,
+        highClaimLimits: status.high_claim_limits,
         profile,
         claims,
         docs,
@@ -222,7 +224,7 @@ export function App() {
           <button
             className="meter"
             disabled={!!busy}
-            onClick={() => navigate(3)}
+            onClick={() => navigate(4)}
           >
             <span className="spread">
               Daily usage <ArrowUpRight size={16} />
@@ -279,7 +281,7 @@ export function App() {
         {capped && !error && (
           <div className="warning mb-4" role="status">
             Model calls paused. Check the limits in Ops. You can still edit
-            claims and export reviewed drafts.
+            profile details and export reviewed drafts.
           </div>
         )}
         <fieldset disabled={!!busy} aria-label={pages[view]} aria-busy={!!busy}>
@@ -312,7 +314,8 @@ export function App() {
               jobs={() => navigate(1)}
             />
           </div>
-          {view === 3 && (
+          {view === 3 && <Sources run={run} />}
+          {view === 4 && (
             <section className="stack">
               <div className="spread">
                 <h2>Model usage</h2>
@@ -380,8 +383,15 @@ export function App() {
               {usage.recent_runs.map((r) => (
                 <article className="card spread" key={r.id}>
                   <div>
-                    <strong>{readable(r.task_type)}</strong> ·{" "}
-                    {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
+                    <strong>
+                      {readable(
+                        r.task_type.replace(
+                          "extract_claims",
+                          "extract_experience",
+                        ),
+                      )}
+                    </strong>{" "}
+                    · {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
                     {r.model_id}
                     <p>
                       {date(r.created_at)} · {r.status} {r.error_code}
@@ -442,7 +452,7 @@ export function RunDetails({ run }: { run: Usage["recent_runs"][number] }) {
                 <>
                   {" "}
                   · {d.claims_extracted}{" "}
-                  {d.claims_extracted === 1 ? "claim" : "claims"} extracted
+                  {d.claims_extracted === 1 ? "detail" : "details"} extracted
                 </>
               )}
             </p>

@@ -53,6 +53,7 @@ class User(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
+    discovery_preferences: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)
     chatgpt_http_origin: Mapped[str | None] = mapped_column(Text, nullable=True)
     rejected_provider: Mapped[str | None] = mapped_column(Text, nullable=True)
     provider_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)

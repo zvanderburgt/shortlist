@@ -109,7 +109,7 @@ export function Tailor({
       {!data.jobs.length ? (
         <div className="card stack">
           <h2>Start with a job</h2>
-          <p>Choose a posting to tailor a resume using verified claims.</p>
+          <p>Choose a posting to tailor a resume using confirmed experience.</p>
           <div>
             <button onClick={jobs}>
               Go to jobs <ArrowRight size={16} />
@@ -141,8 +141,8 @@ export function Tailor({
               <>
                 <p>
                   {verified
-                    ? "Send the posting and verified, contact-free claims to the deep model for a new draft. Review each change before exporting."
-                    : "Verify a claim in Profile & claims before generating a draft."}
+                    ? "Send the posting and confirmed profile details without contact information to the deep model for a new draft. Review each change before exporting."
+                    : "Confirm a detail in My Profile before generating a draft."}
                 </p>
                 <div className="spread">
                   <button
@@ -225,7 +225,7 @@ export function Tailor({
                               </small>
                             </div>
                           ))}
-                          {!b.originals.length && <p>No verified source</p>}
+                          {!b.originals.length && <p>No confirmed source</p>}
                         </div>
                         <div>
                           <span className="eyebrow">Proposed</span>
@@ -257,8 +257,8 @@ export function Tailor({
                   ))}
                   {stale ? (
                     <div className="warning">
-                      Evidence has changed. Review your claims and generate a
-                      new draft.
+                      Evidence has changed. Review your experience and generate
+                      a new draft.
                     </div>
                   ) : (
                     <div className="card stack">

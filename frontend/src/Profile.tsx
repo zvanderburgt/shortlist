@@ -570,7 +570,7 @@ function Intake({
           </details>
           {data.highClaimLimits && (
             <p className="info">
-              DeepSeek reasoning and claims share up to{" "}
+              DeepSeek reasoning and extracted details share up to{" "}
               {data.highClaimLimits.tokens.toLocaleString()} output tokens per
               attempt. Shortlist will wait up to {data.highClaimLimits.seconds}{" "}
               seconds. For faster extraction, choose Low under Ops → Model
@@ -606,7 +606,7 @@ function Intake({
             <button
               disabled={!confirmed || !draft.redacted_text.trim()}
               onClick={() =>
-                run("Extracting draft claims", async () => {
+                run("Extracting experience and skills", async () => {
                   const latest = await persist(draft);
                   if (latest.redacted_text !== draft.redacted_text)
                     throw new ApiError(
@@ -657,7 +657,7 @@ function Intake({
                 })
               }
             >
-              Extract claims <ArrowRight size={16} />
+              Extract experience & skills <ArrowRight size={16} />
             </button>
           </div>
         </>
@@ -723,14 +723,14 @@ function ExperienceForm({
         />
       </label>
       <p>
-        Each line becomes a draft you can edit and verify. This saves a separate
-        source locally without sending anything to a model.
+        Each line becomes a detail you can edit and confirm. This saves a
+        separate source locally without sending anything to a model.
       </p>
       <div className="end">
         <button type="button" className="ghost" onClick={cancel}>
           Cancel
         </button>
-        <button>Save draft claims</button>
+        <button>Save details for review</button>
       </div>
     </form>
   );
@@ -756,7 +756,7 @@ function DeleteClaimsDialog({
   }, []);
   const { label, items } = selection;
   const verified = items.filter((c) => c.verified_by_user).length;
-  const count = items.length === 1 ? "1 claim" : items.length + " claims";
+  const count = items.length === 1 ? "1 detail" : items.length + " details";
   return (
     <dialog
       ref={dialog}
@@ -772,10 +772,10 @@ function DeleteClaimsDialog({
       <p id="delete-claims-context">
         <strong>{label}</strong>
         <br />
-        {verified} verified · {items.length - verified} draft
-        {items.length - verified === 1 ? "" : "s"}
+        {verified} confirmed · {items.length - verified} need
+        {items.length - verified === 1 ? "s" : ""} review
       </p>
-      <ul className="inset" aria-label="Claims to delete">
+      <ul className="inset" aria-label="Details to delete">
         {items.map((item) => (
           <li key={item.id}>{item.claim_text}</li>
         ))}
@@ -783,7 +783,7 @@ function DeleteClaimsDialog({
       <p id="delete-claims-warning">
         This cannot be undone. Your saved sources will stay intact.
         {verified > 0 &&
-          " You won’t be able to export drafts that rely on deleted claims."}
+          " You won’t be able to export drafts that rely on deleted details."}
       </p>
       <div className="end">
         <button type="button" className="secondary" onClick={cancel}>
@@ -807,7 +807,7 @@ function Claims({ data, patch, run, next }: Props) {
       claim_ids: [...ids],
       updated_at: Object.fromEntries(targets.map((c) => [c.id, c.updated_at])),
     };
-    run(deleting ? "Deleting claims" : "Verifying claims", async () => {
+    run(deleting ? "Deleting details" : "Confirming details", async () => {
       if (deleting) {
         await api("/claims/delete-bulk", body);
         patch({ claims: data.claims.filter((c) => !ids.has(c.id)) });
@@ -863,7 +863,7 @@ function Claims({ data, patch, run, next }: Props) {
               checked={showCopies}
               onChange={(e) => toggleCopies(e.target.checked)}
             />
-            Show duplicate drafts ({copies.size})
+            Show duplicate details ({copies.size})
           </label>
         )}
         <button
@@ -880,7 +880,7 @@ function Claims({ data, patch, run, next }: Props) {
           onClick={() => edit(null)}
         >
           <Plus size={15} />
-          Add claim
+          Add detail
         </button>
       </div>
       {adding && (
@@ -908,7 +908,7 @@ function Claims({ data, patch, run, next }: Props) {
           onSubmit={(e) => {
             e.preventDefault();
             const f = Object.fromEntries(new FormData(e.currentTarget));
-            run("Saving claim", async () => {
+            run("Saving detail", async () => {
               const result = await api<Claim>(
                 "/claims" + (editing ? "/" + editing.id : ""),
                 {
@@ -955,7 +955,7 @@ function Claims({ data, patch, run, next }: Props) {
             </label>
           </div>
           <label>
-            Claim text
+            Experience or skill
             <textarea
               name="claim_text"
               required
@@ -970,14 +970,14 @@ function Claims({ data, patch, run, next }: Props) {
             >
               Cancel
             </button>
-            <button>Save as draft</button>
+            <button>Save for review</button>
           </div>
         </form>
       )}
       {!data.claims.length && (
         <p>
-          Paste your resume or add an individual fact. Verify each claim before
-          using it for matching or tailoring.
+          Import your resume or add a detail. Confirm what’s accurate to use it
+          for matching and tailoring.
         </p>
       )}
       {[...groups].map(([label, claims]) => (
@@ -985,12 +985,12 @@ function Claims({ data, patch, run, next }: Props) {
           <summary>
             {label}
             <span>
-              {claims.length} {claims.length === 1 ? "claim" : "claims"} ▾
+              {claims.length} {claims.length === 1 ? "detail" : "details"} ▾
             </span>
           </summary>
           <div className="stack">
             <div className="spread">
-              <small>Actions apply to visible claims only.</small>
+              <small>Actions apply to visible details only.</small>
               <div className="end">
                 <button
                   className="secondary"
@@ -1000,8 +1000,8 @@ function Claims({ data, patch, run, next }: Props) {
                   }
                   onClick={() => applyGroup(claims, false)}
                 >
-                  Verify all ({claims.filter((c) => !c.verified_by_user).length}
-                  )
+                  Confirm all (
+                  {claims.filter((c) => !c.verified_by_user).length})
                 </button>
                 <button
                   className="ghost"
@@ -1020,10 +1020,10 @@ function Claims({ data, patch, run, next }: Props) {
                   </strong>
                   <span className="tag">
                     {c.verified_by_user
-                      ? "Verified"
+                      ? "Confirmed"
                       : copies.has(c.id)
-                        ? "Duplicate draft"
-                        : "Draft"}
+                        ? "Duplicate detail"
+                        : "Needs review"}
                   </span>
                 </div>
                 {label !== c.employer_or_context && (
@@ -1053,7 +1053,7 @@ function Claims({ data, patch, run, next }: Props) {
                   </button>
                   <button
                     onClick={() =>
-                      run("Updating verification", async () => {
+                      run("Updating confirmation", async () => {
                         const updated = await api<Claim>(
                           "/claims/" + c.id + "/verify",
                           { verified: !c.verified_by_user },
@@ -1066,7 +1066,7 @@ function Claims({ data, patch, run, next }: Props) {
                       })
                     }
                   >
-                    {c.verified_by_user ? "Unverify" : "Verify claim"}
+                    {c.verified_by_user ? "Mark for review" : "Confirm"}
                   </button>
                 </div>
               </article>
@@ -1105,7 +1105,7 @@ export function ProfilePage(props: Props) {
         : 0,
   );
   const count = data.claims.filter((c) => c.verified_by_user).length;
-  const steps = ["Preferences", "Resume", "Claims"];
+  const steps = ["Job Preferences", "Resume Import", "Experience & Skills"];
   const go = (i: number) => {
     setStep(i);
     window.scrollTo(0, 0);
@@ -1119,13 +1119,13 @@ export function ProfilePage(props: Props) {
           <span className="eyebrow">YOUR PROFILE</span>
           <h2>
             {count
-              ? count + " verified claim" + (count === 1 ? "" : "s")
+              ? count + " confirmed detail" + (count === 1 ? "" : "s")
               : "Build your profile"}
           </h2>
           <p>
             {count
               ? "Keep your experience up to date for better matches."
-              : "Set your preferences, import your resume and verify the facts behind every application."}
+              : "Set your preferences, import your resume and confirm your experience."}
           </p>
         </div>
       </div>
@@ -1151,7 +1151,7 @@ export function ProfilePage(props: Props) {
         <div className="title">
           <Icon size={21} />
           <h2>
-            {["Search preferences", "Resume intake", "Review claims"][step]}
+            {["Job Preferences", "Resume Import", "Experience & Skills"][step]}
           </h2>
         </div>
         <div hidden={step !== 0}>

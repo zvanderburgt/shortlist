@@ -137,7 +137,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("Profile and claims", () => {
+describe("My Profile", () => {
   it("finds roles outside tech and offers adjacent choices from both targets", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -226,16 +226,16 @@ describe("Profile and claims", () => {
     await user.click(await button("Preview redactions"));
     await user.type(await screen.findByLabelText("Redacted text"), ".");
     await user.click(screen.getByLabelText(/I reviewed/));
-    await user.click(await button("Extract claims"));
+    await user.click(await button("Extract experience & skills"));
     await screen.findByText(/Fast model timed out/);
     expect(screen.queryByLabelText(/Skip DeepSeek thinking/)).toBeNull();
     expect(
-      screen.getByText(/DeepSeek reasoning and claims/).textContent,
+      screen.getByText(/DeepSeek reasoning and extracted details/).textContent,
     ).toContain("420 seconds");
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,
     ).toBe("Built APIs.");
-    expect((await button("Extract claims")).disabled).toBe(true);
+    expect((await button("Extract experience & skills")).disabled).toBe(true);
     expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
       1,
     );
@@ -261,9 +261,9 @@ describe("Profile and claims", () => {
     render(<App />);
     await screen.findByText("Clinic — Scheduling");
     expect(screen.getAllByText("Built APIs")).toHaveLength(1);
-    await user.click(screen.getByLabelText(/Show duplicate drafts/));
+    await user.click(screen.getByLabelText(/Show duplicate details/));
     expect(screen.getAllByText("Built APIs")).toHaveLength(2);
-    expect(screen.getByText("Duplicate draft")).toBeTruthy();
+    expect(screen.getByText("Duplicate detail")).toBeTruthy();
     expect(calls.some((c) => c.path.includes("verify"))).toBe(false);
   });
   it("saves a standalone project as local drafts and verifies the group", async () => {
@@ -291,9 +291,9 @@ describe("Profile and claims", () => {
       screen.getByLabelText("Responsibilities and results"),
       "Mapped routes{Enter}Tested navigation",
     );
-    await user.click(await button("Save draft claims"));
-    await user.click(await button("Verify all (2)"));
-    await screen.findByText("3 verified claims");
+    await user.click(await button("Save details for review"));
+    await user.click(await button("Confirm all (2)"));
+    await screen.findByText("3 confirmed details");
     expect(
       calls.find((c) => c.path === "/claims/verify-bulk")?.body?.claim_ids,
     ).toEqual(["p0", "p1"]);
@@ -331,10 +331,10 @@ describe("Profile and claims", () => {
       render(<App />);
       await user.click(await button("Delete group (2)"));
       const modal = within(
-        screen.getByRole("dialog", { name: "Delete 2 claims?" }),
+        screen.getByRole("dialog", { name: "Delete 2 details?" }),
       );
       expect(modal.getByText("Lake")).toBeTruthy();
-      expect(modal.getByText(/1 verified · 1 draft/)).toBeTruthy();
+      expect(modal.getByText(/1 confirmed · 1 needs review/)).toBeTruthy();
       expect(modal.getByText(/export drafts/)).toBeTruthy();
       const cancel = modal.getByRole("button", { name: "Cancel" });
       expect(document.activeElement).toBe(cancel);
@@ -347,7 +347,7 @@ describe("Profile and claims", () => {
       expect(filtered.queryByText("Built APIs")).toBeNull();
       expect(filtered.getByText("New fact")).toBeTruthy();
       await user.click(
-        filtered.getByRole("button", { name: "Delete 1 claim" }),
+        filtered.getByRole("button", { name: "Delete 1 detail" }),
       );
       await waitFor(() => expect(screen.queryByText("New fact")).toBeNull());
       expect(
@@ -356,7 +356,7 @@ describe("Profile and claims", () => {
       await user.click(screen.getByLabelText(/Needs review/));
       expect(screen.getByText("Built APIs")).toBeTruthy();
     });
-    it("dismisses on dialog cancel and confirms a single verified claim", async () => {
+    it("dismisses on dialog cancel and confirms a single confirmed detail", async () => {
       const user = userEvent.setup();
       responses["/claims"] = [{ ...claim, updated_at: "2026-01-01" }];
       render(<App />);
@@ -367,7 +367,7 @@ describe("Profile and claims", () => {
       await user.click(await button("Delete Built APIs"));
       const modal = within(screen.getByRole("dialog"));
       expect(modal.getByText("Built APIs")).toBeTruthy();
-      await user.click(modal.getByRole("button", { name: "Delete 1 claim" }));
+      await user.click(modal.getByRole("button", { name: "Delete 1 detail" }));
       await waitFor(() => expect(screen.queryByText("Built APIs")).toBeNull());
       expect(
         calls.filter((c) => c.path.endsWith("delete-bulk")).map((c) => c.body),
@@ -387,7 +387,7 @@ describe("Profile and claims", () => {
       "Alex built APIs",
     );
     await user.click(await button("Preview redactions"));
-    const extract = await button("Extract claims");
+    const extract = await button("Extract experience & skills");
     expect(extract.disabled).toBe(true);
     const consent = screen.getByRole("checkbox", { name: /I reviewed/ });
     await user.click(consent);
@@ -400,8 +400,8 @@ describe("Profile and claims", () => {
     await user.click(consent);
     responses["/claims"] = [{ ...claim, verified_by_user: false }];
     await user.click(extract);
-    await user.click(await button("Verify claim"));
-    expect(await button("Unverify")).toBeTruthy();
+    await user.click(await button("Confirm"));
+    expect(await button("Mark for review")).toBeTruthy();
     const intake = calls.filter((c) => c.path.startsWith("/intake/") && c.body);
     expect(intake.map((c) => c.path.split("/").pop())).toEqual([
       "scrub-preview",
@@ -562,11 +562,11 @@ it("returns an edited verified claim to draft status", async () => {
   };
   render(<App />);
   await user.click(await button("Edit"));
-  const input = screen.getByRole("textbox", { name: "Claim text" });
+  const input = screen.getByRole("textbox", { name: "Experience or skill" });
   await user.clear(input);
   await user.type(input, "Edited");
-  await user.click(await button("Save as draft"));
-  expect(await button("Verify claim")).toBeTruthy();
+  await user.click(await button("Save for review"));
+  expect(await button("Confirm")).toBeTruthy();
   expect(
     calls.find((c) => c.path === "/claims/C1")?.body?.verified_by_user,
   ).toBe(false);

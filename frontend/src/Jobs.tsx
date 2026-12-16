@@ -96,7 +96,7 @@ export function Jobs({
                       </details>
                     ))}
                     {!Object.keys(b[k].matches).length && (
-                      <p>No verified matches</p>
+                      <p>No confirmed matches</p>
                     )}
                     <div>Gaps · {b[k].gaps.join(", ") || "None listed"}</div>
                   </div>
@@ -263,7 +263,7 @@ export function Jobs({
       </form>
       {!adding && !data.jobs.length && (
         <div className="card">
-          No jobs yet. Add a posting to see how it matches your verified
+          No jobs yet. Add a posting to see how it matches your confirmed
           experience.
         </div>
       )}

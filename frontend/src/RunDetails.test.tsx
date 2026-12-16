@@ -37,7 +37,7 @@ it("shows zero reasoning, first text, claim count and the unrendered template", 
     "First text 10 ms",
   );
   expect(screen.getByText(/0 reasoning/).textContent).toContain(
-    "1 claim extracted",
+    "1 detail extracted",
   );
   await userEvent.click(screen.getByText(/View prompt/));
   expect(

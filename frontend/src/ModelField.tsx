@@ -53,7 +53,7 @@ export function ModelField({
       <legend>{title} model</legend>
       <small>
         {slot === "fast"
-          ? "Resume claims and job extraction"
+          ? "Experience and job extraction"
           : "Resume tailoring and writing"}
       </small>
       {plan ? (

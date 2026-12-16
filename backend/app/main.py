@@ -23,6 +23,7 @@ from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
+from app.api.sources import router as sources_router
 from app.api.variants import router as variants_router
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
         intake_router,
         jobs_router,
         profile_router,
+        sources_router,
         claims_router,
         ops_router,
         variants_router,
