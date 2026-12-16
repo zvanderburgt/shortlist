@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     # LLM Gateway (OpenAI-compatible)
     app_master_key: str = Field(default="", repr=False)
     siwc_container: bool = False
+    chatgpt_http_origin: str = ""
     codex_device: bool = False
     plan_slot: Literal["fast", "deep"] | None = None
     deep_override: DeepProvider | None = Field(default=None, repr=False)

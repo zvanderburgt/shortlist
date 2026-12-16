@@ -63,7 +63,7 @@ def private_http_address(origin: str) -> bool:
     return name in ("127.0.0.1", "::1") or address in TAILNET_V4 or address in TAILNET_V6
 
 
-def private_origin(request):
+def private_origin(request, cfg: Settings):
     # TLS can terminate at the private reverse proxy. Require the original Host.
     headers = request.headers
     if (
@@ -76,7 +76,13 @@ def private_origin(request):
     host = headers["host"]
     if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]{1,5})?", host):
         return None
-    if origin == "https://" + host or (origin == "http://" + host and private_http_address(origin)):
+    if origin == "https://" + host:
+        return origin
+    # The operator may trust a single private HTTP origin reached via a subnet router.
+    # Keep the browser Origin and Host checks even for this explicit opt-in.
+    if origin == "http://" + host and (
+        private_http_address(origin) or origin == cfg.chatgpt_http_origin.strip().removesuffix("/")
+    ):
         return origin
     return None
 
@@ -284,16 +290,19 @@ def registration(
 
 @router.post("/{slot}/start")
 async def start(request: Request, grant: Grant = Depends(registration)):
-    origin = private_origin(request)
+    origin = private_origin(request, grant.cfg)
     result = await request.app.state.signin.start(grant, origin)
     if not origin:
         browser = request.headers.get("origin")
         host = request.headers.get("host")
         if not browser or browser == "null":
             message = "The browser origin is missing. Open Shortlist directly in a new tab."
+        elif request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+            message = "Open Shortlist directly in a new tab and restart sign-in."
         elif browser not in (f"http://{host}", f"https://{host}"):
             message = "The proxy must preserve the original Shortlist hostname and port."
         else:
+            result["manual_http_setup"] = browser.startswith("http://")
             message = (
                 "Open Shortlist directly using its Tailscale IP, full .ts.net name, "
                 "private HTTPS address or localhost. Start a new sign-in there."
@@ -304,9 +313,11 @@ async def start(request: Request, grant: Grant = Depends(registration)):
 
 @router.post("/{slot}/callback")
 async def deliver(request: Request, grant: Grant = Depends(registration)):
-    origin = private_origin(request)
+    origin = private_origin(request, grant.cfg)
     if not origin or request.scope["query_string"]:
-        raise HTTPException(403, "Use the same Tailscale, private HTTPS or localhost setup page.")
+        raise HTTPException(
+            403, "Use the same trusted Shortlist address and port where you started sign-in."
+        )
     # Parse manually so validation errors cannot reflect any part of the callback.
     try:
         body = bytearray()

@@ -35,6 +35,7 @@ export function ChatGPT({
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState("");
   const [proof, setProof] = useState("");
+  const [httpSetup, setHttpSetup] = useState(false);
   const [problem, setProblem] = useState("");
   const callback = useRef<HTMLInputElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
@@ -56,6 +57,7 @@ export function ChatGPT({
       setProof("");
       setLink("");
       setProblem("");
+      setHttpSetup(false);
     }
     if (value.welcome) dialog.current?.showModal();
   }
@@ -109,6 +111,7 @@ export function ChatGPT({
   async function action(start: boolean) {
     setProof("");
     setProblem("");
+    setHttpSetup(false);
     setLink("");
     if (callback.current) callback.current.value = "";
     latest.current++;
@@ -119,11 +122,18 @@ export function ChatGPT({
     if (tab) tab.opener = null;
     try {
       if (start) {
-        const { authorization_url, manual_proof, manual_problem } = await api<{
+        const {
+          authorization_url,
+          manual_proof,
+          manual_problem,
+          manual_http_setup,
+        } = await api<{
           authorization_url: string;
           manual_proof?: string;
           manual_problem?: string;
+          manual_http_setup?: boolean;
         }>(path + "/start", {});
+        setHttpSetup(Boolean(manual_http_setup));
         setProof(manual_proof ?? "");
         setProblem(
           manual_problem ??
@@ -161,8 +171,23 @@ export function ChatGPT({
         on another computer, keep this tab open. After approving, copy the full
         address from the localhost tab, even if it fails to load. Paste it here
         within five minutes. For HTTP, use your server’s Tailscale IP or full
-        .ts.net name while connected to your private tailnet.
+        .ts.net name, or configure your trusted LAN address below.
       </p>
+      {window.location.protocol === "http:" && (
+        <details key={String(httpSetup)} open={httpSetup}>
+          <summary>Using a LAN address or private hostname?</summary>
+          <p>
+            Only if you trust the entire network path to this server, add this
+            line to Shortlist’s <code>.env</code> file.
+          </p>
+          <code>CHATGPT_HTTP_ORIGIN={window.location.origin}</code>
+          <p>
+            Run <code>./start.sh</code>, reload this page and start a fresh
+            sign-in. HTTP traffic beyond a Tailscale subnet router can be read
+            or changed on the LAN.
+          </p>
+        </details>
+      )}
       <details>
         <summary>Optional automatic return via SSH</summary>
         <p>

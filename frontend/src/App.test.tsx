@@ -525,6 +525,9 @@ it("shows the paste field with the server explanation when manual return is disa
   render(<App />);
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
   await screen.findByText(/This tab has no active return link/);
+  expect(
+    screen.getByText("CHATGPT_HTTP_ORIGIN=" + window.location.origin),
+  ).toBeTruthy();
   await user.click(await button("Continue with ChatGPT"));
   await screen.findByText(/Check the proxy/);
   expect(

@@ -75,10 +75,14 @@ async def callback(state):
         "http://100.72.33.9:8080",
         "http://[fd7a:115c:a1e0::1]:8080",
         "http://home-server.tail123.ts.net:8080",
+        "http://192.168.1.50:8080",
+        "http://shortlist.home.arpa",
     ],
 )
 async def test_loopback_and_split_plan(workspace, test_env, caplog, manual):
     new, cfg = workspace
+    if manual in ("http://192.168.1.50:8080", "http://shortlist.home.arpa"):
+        cfg.chatgpt_http_origin = manual
     _, user, _, _ = test_env
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     async with new() as client, respx.mock() as router:
@@ -418,18 +422,21 @@ async def test_manual_rejects_malformed_and_never_echoes(workspace, monkeypatch,
     ],
 )
 async def test_untrusted_http_gets_no_paste_option(workspace, host):
-    new, _ = workspace
+    new, cfg = workspace
+    cfg.chatgpt_http_origin = "http://192.168.1.10:8080"
     async with new() as client:
         headers = {"Host": host, "Origin": "http://" + host, "X-Forwarded-Host": "100.70.0.1"}
         try:
             start = await client.post(PATH + "/start", json={}, headers=headers)
             assert start.status_code == 200 and "manual_proof" not in start.json()
             assert "Tailscale IP" in start.json()["manual_problem"]
+            assert start.json()["manual_http_setup"] is True
             mismatch = await client.post(
                 PATH + "/start", json={}, headers=headers | {"Host": "proxy.internal"}
             )
             assert "manual_proof" not in mismatch.json()
             assert "proxy" in mismatch.json()["manual_problem"]
+            assert "manual_http_setup" not in mismatch.json()
             assert (
                 await client.post(PATH + "/callback", json={}, headers=headers)
             ).status_code == 403
