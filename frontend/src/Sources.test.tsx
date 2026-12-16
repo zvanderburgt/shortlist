@@ -91,7 +91,7 @@ it("saves a local schedule, queues a check and shows its result", async () => {
   await user.click(screen.getByLabelText("Daily schedule"));
   await user.selectOptions(screen.getByLabelText("Time zone"), "UTC");
   await user.click(screen.getByRole("button", { name: "Save schedule" }));
-  await screen.findByText(/Next check.*UTC/);
+  await screen.findByText(/Next run.*UTC/);
   expect(preferences.schedule).toEqual({
     enabled: true,
     at: "02:30",

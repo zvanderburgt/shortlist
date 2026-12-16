@@ -350,3 +350,26 @@ class DiscoveryRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     error_code: Mapped[str | None] = mapped_column(String(40))
+
+
+class Listing(Base):
+    """An unscored board posting. Ranked jobs retain their immutable snapshot."""
+
+    __tablename__ = "listings"
+    __table_args__ = (
+        UniqueConstraint("user_id", "board_url", "external_id"),
+        Index("ix_listing_inbox", "user_id", "first_seen_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    board_url: Mapped[str] = mapped_column(String(220))
+    external_id: Mapped[str] = mapped_column(String(160))
+    canonical_url_hash: Mapped[str] = mapped_column(String(64))
+    search_text: Mapped[str] = mapped_column(Text)
+    posting: Mapped[dict[str, Any]] = mapped_column(JSONBType)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

@@ -24,7 +24,7 @@ Browser (Tailscale / LAN)
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** Live public board retrieval, PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
+- **Coming in Phase 2:** Remote feeds, PDF/DOCX parsing, `pgvector` embeddings, and in-app digests and optional email via existing SMTP or Resend.
 
 ## Start Shortlist
 
@@ -378,15 +378,17 @@ from backup with mode 0600 and API user ownership, or reconnect. Return to
    If supporting evidence changes, generate a new draft. Optionally select
    a local header, create the export and download Markdown or print to PDF.
 5. **Sources** — Choose public sources and follow companies from the starter
-   catalog or a supported board URL. Choose **Run now** to check how many
-   boards and feeds are included. The worker currently validates your selection
-   locally. Live retrieval arrives with the source adapters. Keep pasting jobs
-   in Jobs for now.
+   catalog or a supported board URL. Choose **Run now** to retrieve postings.
+   Expand a run to see new and total postings, skipped records and errors by board.
+   In **Jobs → Discovered jobs**, search by title, company, location or work mode.
+   Expand a posting to read it or open the original listing. **Score with Fast**
+   uses the same filters, model settings and budget as pasting a job. Scored jobs
+   move to **Ranked jobs**. Discovery itself makes no model calls.
 6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
 
-### Running source checks
+### Running discovery
 
 Upgrade with `./upgrade.sh` as usual. Compose starts Redis and a single ARQ
 worker automatically. No new keys or published ports are required. The worker
@@ -396,16 +398,16 @@ be checked with `docker stats --no-stream`.
 
 In **Sources**, enable **Daily schedule**, pick a local time and time zone,
 then choose **Save schedule**. Scheduling starts off. The suggested time is
-02:30 in America/Toronto. A missing hour in spring shifts the check forward
+02:30 in America/Toronto. A missing hour in spring shifts the run forward
 by the clock change. A repeated hour in autumn runs once at its first occurrence.
-The next check uses the selected zone. Recent runs use your browser’s time zone.
+The next run uses the selected zone. Recent runs use your browser’s time zone.
 
 PostgreSQL stores schedules and run history. Sources shows the latest 20 runs.
 The worker checks for due and queued work every ten seconds. Overlapping requests
-share one run and missed days trigger one catch-up check. Redis holds transient
+share one run and missed days trigger one catch-up run. Redis holds transient
 delivery data. If the worker is offline, requests stay queued in PostgreSQL.
 An interrupted attempt retries once after two minutes. Check
-`docker compose logs --tail=50 worker redis` if checks stay queued.
+`docker compose logs --tail=50 worker redis` if runs stay queued.
 
 ## Discovery setup
 
@@ -414,8 +416,17 @@ add the public employer name and canonical HTTPS board URL, in alphabetical
 order. Use a [Greenhouse](https://docs.greenhouse.io/job-board.html),
 [Lever](https://github.com/lever/postings-api) or
 [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) board root.
-Exclude tokens, job IDs and tracking parameters. User-added boards remain local.
-The app recognizes URLs locally without checking board availability.
+Exclude tokens, job IDs and tracking parameters. Saving a board only parses the URL locally. Manual and scheduled runs send
+the board slug to its provider’s public API. **Existing enabled schedules start
+fetching on upgrade.** The worker never sends your profile or resume to boards.
+It rejects redirects, caps each response at 5 MiB and respects robots rules
+and provider cooldowns. Check a failed board link or retry later after rate limits.
+
+The inbox keeps one listing per user, board and posting ID. Repeated runs update
+the local listing while preserving ranked snapshots. Disabled boards and unfollowed
+companies retain past results. Check the last seen time and original listing before
+applying. Cross-source matching, automatic expiry and remote feeds are planned
+for Session 4.
 
 [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed) and
 [Remotive](https://remotive.com/remote-jobs/api) require attribution. Remotive

@@ -1,3 +1,4 @@
+import { Inbox } from "./Inbox";
 import { useState } from "react";
 import {
   ArrowLeft,
@@ -21,10 +22,12 @@ export function Jobs({
 }) {
   const [adding, add] = useState(!data.jobs.length),
     [job, show] = useState<JobDetail>();
+  const [inbox, toggleInbox] = useState(false);
   const prefs = data.profile.preferences;
   const b = job?.score.breakdown_json;
   function open(detail?: JobDetail) {
     show(detail);
+    toggleInbox(false);
     add(false);
     window.scrollTo(0, 0);
   }
@@ -168,131 +171,153 @@ export function Jobs({
 
   return (
     <div className="stack">
-      <div className="spread">
-        <h2>{adding ? "Add a job" : "Ranked jobs · " + data.jobs.length}</h2>
-        <button className="secondary" onClick={() => add(!adding)}>
-          {adding ? (
-            "View list"
-          ) : (
-            <>
-              <Plus size={16} />
-              Add job
-            </>
-          )}
+      <div className="row">
+        <button
+          className="secondary"
+          aria-expanded={inbox}
+          onClick={() => toggleInbox(!inbox)}
+        >
+          {inbox ? "Back to my jobs" : "Discovered jobs"}
         </button>
       </div>
-      <form
-        hidden={!adding}
-        className="card stack"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const form = e.currentTarget;
-          const fields = Object.fromEntries(new FormData(form));
-          run("Scoring job", async () => {
-            const result = await api<JobDetail>("/jobs/manual", {
-              ...fields,
-              ...(fields.commute_minutes === ""
-                ? { commute_minutes: undefined }
-                : {}),
-              ...(fields.commute_km === "" ? { commute_km: undefined } : {}),
-              url: fields.url || null,
-            });
-            form.reset();
-            open(result);
-            patch({ jobs: await api<Job[]>("/jobs") });
-          });
-        }}
-      >
-        <div className="columns">
-          <label>
-            Job title
-            <input name="title" required maxLength={300} />
-          </label>
-          <label>
-            Company
-            <input name="company" required maxLength={255} />
-          </label>
-        </div>
-        <label>
-          Posting URL (optional)
-          <input
-            name="url"
-            type="url"
-            placeholder="https://…"
-            pattern="https?://.+"
-          />
-          <small>Stored as a reference. Shortlist never fetches it.</small>
-        </label>
-        {prefs.hometown && prefs.commute_radius && (
-          <label>
-            One-way commute override ({prefs.commute_unit})
-            <input
-              type="number"
-              min="0"
-              max="10000"
-              step="any"
-              name={"commute_" + prefs.commute_unit}
-              placeholder="Use offline estimate"
-            />
-            <small>
-              From {prefs.hometown}. Used locally for this new posting only.
-              Remote roles skip commute scoring.
-            </small>
-          </label>
-        )}
-        <label>
-          Job description
-          <textarea
-            required
-            rows={9}
-            name="description"
-            maxLength={50000}
-            placeholder="Paste the complete posting…"
-          />
-        </label>
-        <p>
-          Remove personal details. Scoring may send the title, company and
-          description to the fast model. Duplicate postings reuse the first
-          score.
-        </p>
-        <div className="end">
-          <button>
-            Score job <ArrowRight size={16} />
-          </button>
-        </div>
-      </form>
-      {!adding && !data.jobs.length && (
-        <div className="card">
-          No jobs yet. Add a posting to see how it matches your confirmed
-          experience.
-        </div>
+      {inbox && (
+        <Inbox
+          score={(posting) =>
+            run("Scoring job", async () => {
+              const result = await api<JobDetail>("/jobs/manual", posting);
+              open(result);
+              patch({ jobs: await api<Job[]>("/jobs") });
+            })
+          }
+        />
       )}
-      {!adding &&
-        data.jobs.map((item) => (
-          <button
-            className="card job"
-            key={item.id}
-            onClick={() =>
-              run("Opening job", async () =>
-                open(await api<JobDetail>("/jobs/" + item.id)),
-              )
-            }
-          >
-            <BriefcaseBusiness size={20} />
-            <span>
-              <strong>{item.title}</strong>
-              <small>
-                {[item.company, item.location_raw, item.work_mode]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </small>
-            </span>
-            <span className="score">
-              {item.score.final_score ?? "Filtered"}
-            </span>
-            <ArrowRight size={17} />
+      <div className="stack" hidden={inbox}>
+        <div className="spread">
+          <h2>{adding ? "Add a job" : "Ranked jobs · " + data.jobs.length}</h2>
+          <button className="secondary" onClick={() => add(!adding)}>
+            {adding ? (
+              "View list"
+            ) : (
+              <>
+                <Plus size={16} />
+                Add job
+              </>
+            )}
           </button>
-        ))}
+        </div>
+        <form
+          hidden={!adding}
+          className="card stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const fields = Object.fromEntries(new FormData(form));
+            run("Scoring job", async () => {
+              const result = await api<JobDetail>("/jobs/manual", {
+                ...fields,
+                ...(fields.commute_minutes === ""
+                  ? { commute_minutes: undefined }
+                  : {}),
+                ...(fields.commute_km === "" ? { commute_km: undefined } : {}),
+                url: fields.url || null,
+              });
+              form.reset();
+              open(result);
+              patch({ jobs: await api<Job[]>("/jobs") });
+            });
+          }}
+        >
+          <div className="columns">
+            <label>
+              Job title
+              <input name="title" required maxLength={300} />
+            </label>
+            <label>
+              Company
+              <input name="company" required maxLength={255} />
+            </label>
+          </div>
+          <label>
+            Posting URL (optional)
+            <input
+              name="url"
+              type="url"
+              placeholder="https://…"
+              pattern="https?://.+"
+            />
+            <small>Stored as a reference. Shortlist never fetches it.</small>
+          </label>
+          {prefs.hometown && prefs.commute_radius && (
+            <label>
+              One-way commute override ({prefs.commute_unit})
+              <input
+                type="number"
+                min="0"
+                max="10000"
+                step="any"
+                name={"commute_" + prefs.commute_unit}
+                placeholder="Use offline estimate"
+              />
+              <small>
+                From {prefs.hometown}. Used locally for this new posting only.
+                Remote roles skip commute scoring.
+              </small>
+            </label>
+          )}
+          <label>
+            Job description
+            <textarea
+              required
+              rows={9}
+              name="description"
+              maxLength={50000}
+              placeholder="Paste the complete posting…"
+            />
+          </label>
+          <p>
+            Remove personal details. Scoring may send the title, company and
+            description to the fast model. Duplicate postings reuse the first
+            score.
+          </p>
+          <div className="end">
+            <button>
+              Score job <ArrowRight size={16} />
+            </button>
+          </div>
+        </form>
+        {!adding && !data.jobs.length && (
+          <div className="card">
+            No jobs yet. Add a posting to see how it matches your confirmed
+            experience.
+          </div>
+        )}
+        {!adding &&
+          data.jobs.map((item) => (
+            <button
+              className="card job"
+              key={item.id}
+              onClick={() =>
+                run("Opening job", async () =>
+                  open(await api<JobDetail>("/jobs/" + item.id)),
+                )
+              }
+            >
+              <BriefcaseBusiness size={20} />
+              <span>
+                <strong>{item.title}</strong>
+                <small>
+                  {[item.company, item.location_raw, item.work_mode]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              </span>
+              <span className="score">
+                {item.score.final_score ?? "Filtered"}
+              </span>
+              <ArrowRight size={17} />
+            </button>
+          ))}
+      </div>
     </div>
   );
 }

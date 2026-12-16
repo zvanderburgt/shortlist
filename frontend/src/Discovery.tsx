@@ -12,14 +12,36 @@ type Activity = {
     queued_at: string;
     status: "queued" | "running" | "completed" | "failed";
     attempts: number;
-    report: { boards: number; feeds: number; sources: string[] } | null;
+    report:
+      | {
+          kind: "discovery";
+          new: number;
+          seen: number;
+          boards: number;
+          results: {
+            source: string;
+            company: string;
+            new: number;
+            seen: number;
+            skipped: number;
+            error?: string;
+          }[];
+        }
+      | {
+          kind?: "source_check";
+          boards: number;
+          feeds: number;
+          sources: string[];
+        }
+      | null;
     error_code: string | null;
   }>;
 };
 
 const errors: Record<string, string> = {
+  all_failed: "All boards failed. Expand the results for details.",
   no_enabled_sources:
-    "Enable a source and, if filtering by followed companies, follow a company on that source.",
+    "Enable an employer board source and follow a company if using followed-only mode.",
   worker_interrupted:
     "The worker stopped twice. Check worker health and try again.",
   invalid_settings: "Review your saved sources and try again.",
@@ -100,23 +122,23 @@ export function Discovery({
       <div className="spread">
         <div className="title">
           <Clock size={20} />
-          <h2>Source checks</h2>
+          <h2>Job discovery</h2>
         </div>
         <button
           disabled={active && !failed}
           onClick={() =>
-            run("Queueing source check", async () => {
+            run("Queueing job discovery", async () => {
               await api("/sources/runs", undefined, "POST");
               refresh((v) => v + 1);
             })
           }
         >
-          {active && !failed ? "Check in progress" : "Run now"}
+          {active && !failed ? "Searching…" : "Run now"}
         </button>
       </div>
       <p>
-        Check which boards and feeds your saved settings include. This version
-        doesn’t contact job sites, import jobs or use model credits.
+        Search public employer boards without using model credits. Browse
+        results in Jobs → Discovered jobs. Remote feeds are coming next.
       </p>
       {failed ? (
         <div role="alert" className="warning">
@@ -137,9 +159,9 @@ export function Discovery({
                 ? "Worker offline"
                 : "Queue unavailable"}
             {activity.worker !== "online" &&
-              " · Queued checks will resume when the worker reconnects."}
+              " · Queued searches will resume when the worker reconnects."}
             {activity.next_at && (
-              <> · Next check {nextTime(activity.next_at, schedule.timezone)}</>
+              <> · Next run {nextTime(activity.next_at, schedule.timezone)}</>
             )}
           </div>
         )
@@ -200,7 +222,7 @@ export function Discovery({
       </form>
       <h3>Recent runs</h3>
       {activity?.runs.length === 0 && (
-        <p>No checks yet. Choose Run now to test the worker.</p>
+        <p>Choose Run now to search your saved boards.</p>
       )}
       {activity?.runs.map((r) => (
         <div key={r.id} className="inset">
@@ -211,13 +233,32 @@ export function Discovery({
             {date(r.queued_at)}
           </div>
           {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
-          {r.error_code ? (
-            <p>{errors[r.error_code] ?? "Check failed. Try again."}</p>
+          {r.error_code && (
+            <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
+          )}
+          {r.report?.kind === "discovery" ? (
+            <details>
+              <summary>
+                {r.report.new} new · {r.report.seen} found ·{" "}
+                {r.report.results.length}/{r.report.boards} boards
+              </summary>
+              {r.report.results.map((b, i) => (
+                <p key={i}>
+                  {b.company} · {b.source} ·{" "}
+                  {b.error
+                    ? b.error.replaceAll("_", " ")
+                    : b.new +
+                      " new of " +
+                      b.seen +
+                      (b.skipped ? " · " + b.skipped + " skipped" : "")}
+                </p>
+              ))}
+            </details>
           ) : (
             r.report && (
               <p>
-                {r.report.boards} boards · {r.report.feeds} feeds ·{" "}
-                {r.report.sources.join(", ")}
+                Selection check · {r.report.boards} boards · {r.report.feeds}{" "}
+                feeds · {r.report.sources.join(", ")}
               </p>
             )
           )}

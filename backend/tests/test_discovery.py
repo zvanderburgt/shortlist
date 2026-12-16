@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy import select
 
 from app.db.models import DiscoveryRun, User
-from app.jobs.discovery import check_sources, dispatch, pending, source_plan
+from app.jobs.discovery import check_sources, dispatch, pending, selected
 from app.jobs.sources import CATALOG, Preferences, Schedule
 from tests.conftest import _make_client_for_user
 
@@ -21,16 +21,16 @@ def test_local_schedule_dst():
 
 def test_source_selection():
     prefs = Preferences(followed=CATALOG[:1], disabled=["Remotive"])
-    assert source_plan(prefs)["boards"] == len(CATALOG)
-    assert source_plan(prefs)["feeds"] == 1
+    assert len(selected(prefs)) == len(CATALOG)
     prefs.followed_only = True
-    assert source_plan(prefs)["boards"] == 1
-    assert source_plan(prefs)["feeds"] == 0
+    prefs.disabled = []
+    assert len(selected(prefs)) == 1
 
 
 async def test_manual_and_scheduled_runs(test_env, monkeypatch):
     factory, owner, other, settings = test_env
     monkeypatch.setattr("app.api.sources.worker_status", AsyncMock(return_value="offline"))
+    monkeypatch.setattr("app.jobs.boards.Boards.fetch", AsyncMock(return_value=({}, 0, {})))
     url = "/api/sources"
     runs = url + "/runs"
     ctx = {"factory": factory, "redis": AsyncMock()}

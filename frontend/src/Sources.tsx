@@ -100,7 +100,7 @@ export function Sources({ run }: { run: Run }) {
           <Rss size={20} />
           <h2>Job sources</h2>
         </div>
-        <p>These public sources need no API key. Changes save automatically.</p>
+        <p>Employer boards need no API key. Changes save automatically.</p>
         <div className="columns">
           {[...Object.values(hosts), "We Work Remotely", "Remotive"].map(
             (source) => (
@@ -111,6 +111,9 @@ export function Sources({ run }: { run: Run }) {
                   onChange={() => toggle(source)}
                 />
                 {source}
+                {["Remotive", "We Work Remotely"].includes(source)
+                  ? " (planned)"
+                  : ""}
               </label>
             ),
           )}
@@ -179,7 +182,8 @@ export function Sources({ run }: { run: Run }) {
           </div>
           <p>
             Paste a Greenhouse, Lever or Ashby board or listing link. Shortlist
-            saves only the board address. It doesn’t visit the link.
+            uses the board address to query the provider’s public API during
+            discovery.
           </p>
           <div className="end">
             <button>

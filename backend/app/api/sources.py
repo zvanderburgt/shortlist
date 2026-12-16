@@ -2,8 +2,9 @@
 
 import asyncio
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import select
@@ -11,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
-from app.db.models import DiscoveryRun, User
+from app.db.models import DiscoveryRun, Job, Listing, User
 from app.db.session import get_db
 from app.jobs.discovery import HEALTH_KEY, queue_run
 from app.jobs.sources import CATALOG, HOSTS, Preferences, Sources
@@ -110,5 +111,40 @@ async def activity(
                 error_code=row.error_code,
             )
             for row in recent
+        ],
+    }
+
+
+@router.get("/listings")
+async def listings(
+    q: str = Query("", max_length=120),
+    offset: int = Query(0, ge=0),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Page unranked postings without loading all descriptions on workspace startup."""
+    ranked = (
+        select(Job.id)
+        .where(Job.user_id == user.id, Job.canonical_url_hash == Listing.canonical_url_hash)
+        .exists()
+    )
+    query = select(Listing).where(Listing.user_id == user.id, ~ranked)
+    for term in q.casefold().split()[:10]:
+        query = query.where(Listing.search_text.contains(term, autoescape=True))
+    rows = list(
+        await db.scalars(
+            query.order_by(Listing.first_seen_at.desc(), Listing.id).offset(offset).limit(11)
+        )
+    )
+    return {
+        "more": len(rows) > 10,
+        "items": [
+            {
+                "id": row.id,
+                "posting": row.posting,
+                "last_seen": row.last_seen_at,
+                "source": HOSTS[urlsplit(row.board_url).hostname],
+            }
+            for row in rows[:10]
         ],
     }
