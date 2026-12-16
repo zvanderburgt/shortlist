@@ -45,9 +45,9 @@ class UsageSnapshot:
     recent_runs: list[LlmRun]
 
 
-def provider_id(user_id: uuid.UUID, slot: str, chatgpt: bool) -> uuid.UUID:
+def provider_id(user_id: uuid.UUID, slot: str, chatgpt: bool, device: bool = False) -> uuid.UUID:
     """Stable per-user route identity, independent of key rotation and model names."""
-    kind = "chatgpt" if chatgpt else "api"
+    kind = "device" if device else "chatgpt" if chatgpt else "api"
     return uuid.uuid5(user_id, f"shortlist:{slot}:{kind}")
 
 
@@ -165,7 +165,7 @@ class LlmBudgetLedger:
         asyncio.Lock plus PostgreSQL row-level `SELECT ... FOR UPDATE` on `users`.
         """
         route = self._settings.for_slot(slot)
-        route_id = provider_id(user_id, slot, bool(route.plan_slot))
+        route_id = provider_id(user_id, slot, bool(route.plan_slot), route.codex_device)
         estimated_cost = compute_cost_usd(
             model_id=model_id,
             input_tokens=estimated_input_tokens,

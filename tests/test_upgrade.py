@@ -50,12 +50,19 @@ case "$*" in
   'inspect '*Mounts*) echo "${VOLUME:-hermes_shortlist_pgdata}" ;;
   'compose exec '*pg_dump*) [ -z "$FAIL_BACKUP" ] || exit 2; echo dump ;;
   'compose exec '*pg_restore*) grep -q dump && echo 'TABLE DATA public users shortlist' ;;
-  'compose config --volumes') echo shortlist_pgdata; if [ -n "$KEY_VOLUME" ]; then echo shortlist_keys; fi ;;
+  'compose config --volumes')
+    echo shortlist_pgdata
+    if [ -n "$KEY_VOLUME" ]; then echo shortlist_keys; fi ;;
   'compose exec -T api '*provider.key*) printf '%s' "$SERVER_KEY" ;;
   'compose exec -T api '*APP_MASTER_KEY*) exit 1 ;;
   'compose exec -T postgres '*provider_ciphertext*) echo 1 ;;
   'compose config --quiet') exit 0 ;;
-  'compose config --format json') echo '{"volumes":{"shortlist_pgdata":{"name":"hermes_shortlist_pgdata"}},"services":{"postgres":{"volumes":[{"source":"shortlist_pgdata","target":"/var/lib/postgresql/data"}]}}}' ;;
+  'compose config --format json')
+    echo '{
+       "volumes":{"shortlist_pgdata":{"name":"hermes_shortlist_pgdata"}},
+        "services":{"postgres":{"volumes":[
+          {"source":"shortlist_pgdata","target":"/var/lib/postgresql/data"}
+        ]}}}' ;;
   'compose up --build --detach --wait') test "$COMPOSE_PROJECT_NAME" = hermes ;;
   'compose exec -T api alembic current') echo head ;;
   *) exit 42 ;;
@@ -92,6 +99,15 @@ esac
         self.assertTrue((backup / "db.dump").stat().st_size)
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
         self.assertIn("Already at", self.upgrade().stdout)
+
+    def test_persistent_codex_profile(self):
+        env = self.checkout / ".env"
+        env.write_text("KEEP=unchanged\nCOMPOSE_PROFILES=codex\n")
+        result = self.upgrade()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("COMPOSE_PROFILES=codex", env.read_text())
+        self.assertIn('profiles: ["codex"]', (self.checkout / "docker-compose.yml").read_text())
+        self.assertIn("compose up --build --detach --wait", (self.root / "log").read_text())
 
     def test_key_backup(self):
         missing = self.upgrade(KEY_VOLUME="1", SERVER_KEY="")

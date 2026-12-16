@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 from app.auth.deps import get_current_user
 from app.config import DeepProvider, Settings, Thinking, get_settings
 from app.db.models import User
+from app.llm import codex
 from app.llm.catalog import provider
 from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, resolve_model_rates
 from app.llm.siwc import RECONNECT, RESOURCE, Grant
@@ -39,6 +40,7 @@ class Rate(BaseModel):
 
 class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, hide_input_in_errors=True)
+    codex_device: bool = False
     chatgpt: bool = False
     llm_base_url: str = Field(default="", max_length=1000)
     llm_keyless_local: bool = False
@@ -141,7 +143,10 @@ def fingerprint(cfg: Settings) -> str:
         cfg.llm_custom_headers_json,
     ]
     if cfg.deep_override or cfg.plan_slot:
-        fields.extend([cfg.plan_slot, cfg.deep_override and cfg.deep_override.model_dump()])
+        deep = cfg.deep_override and cfg.deep_override.model_dump(exclude_defaults=True)
+        fields.extend([cfg.plan_slot, deep])
+        if cfg.codex_device:
+            fields.append("codex")
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
@@ -150,7 +155,12 @@ REJECTED = "Provider rejected the connection. Check your key, endpoint and model
 
 def problem_for(user: User, cfg: Settings) -> str | None:
     for route in (cfg, cfg.for_slot("deep")):
-        if route.plan_slot:
+        if route.codex_device:
+            if not codex.marker(cfg, user.id, route.plan_slot).exists():
+                return codex.RECONNECT
+            if not codex.SOCKET.is_socket():
+                return codex.UNAVAILABLE
+        elif route.plan_slot:
             try:
                 if not Grant(cfg, user.id, route.plan_slot).status()["connected"]:
                     return RECONNECT
@@ -189,13 +199,15 @@ def public(cfg: Settings, problem: str | None) -> dict:
     result = {k: getattr(cfg, k) for k in FIELDS}
     if endpoint_issue(cfg.llm_base_url, cfg.llm_keyless_local):
         result["llm_base_url"] = ""
-    result["chatgpt"] = bool(cfg.plan_slot)
+    result["codex_device"] = cfg.codex_device
+    result["chatgpt"] = bool(cfg.plan_slot) and not cfg.codex_device
     result["has_key"] = key_valid(cfg.llm_api_key)
     result["deep_provider"] = None
     if cfg.deep_override:
         deep = cfg.for_slot("deep")
         result["deep_provider"] = dict(
-            chatgpt=bool(deep.plan_slot),
+            codex_device=deep.codex_device,
+            chatgpt=bool(deep.plan_slot) and not deep.codex_device,
             llm_base_url=deep.llm_base_url,
             llm_keyless_local=deep.llm_keyless_local,
             has_key=key_valid(deep.llm_api_key),
@@ -205,7 +217,7 @@ def public(cfg: Settings, problem: str | None) -> dict:
         mid = getattr(cfg, f"llm_{slot}_model")
         a, b = resolve_model_rates(mid, cfg)
         if cfg.plan_slot:
-            source = "ChatGPT plan"
+            source = "Codex · ChatGPT plan" if cfg.codex_device else "ChatGPT plan"
         elif mid in cfg.llm_model_pricing:
             source = "Configured"
         elif provider(cfg.llm_base_url) == "openai" and mid in BUILTIN_MODEL_PRICING_USD_PER_1M:
@@ -230,12 +242,19 @@ def independent_deep(cfg: Settings) -> Settings:
     if cfg.deep_override:
         return cfg.for_slot("deep")
     return cfg.model_copy(
-        update={"llm_api_key": "", "llm_custom_headers_json": "{}", "plan_slot": None}
+        update={
+            "llm_api_key": "",
+            "llm_custom_headers_json": "{}",
+            "plan_slot": None,
+            "codex_device": False,
+        }
     )
 
 
 def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
-    if body.chatgpt:
+    if body.chatgpt and body.codex_device:
+        raise HTTPException(422, "Choose one sign-in method.")
+    if body.chatgpt or body.codex_device:
         if (
             body.api_key.get_secret_value()
             or body.llm_keyless_local
@@ -245,6 +264,7 @@ def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
         return current.model_copy(
             update={
                 "llm_base_url": RESOURCE,
+                "codex_device": body.codex_device,
                 "plan_slot": slot,
                 "llm_keyless_local": False,
                 "llm_api_key": "",
@@ -261,6 +281,7 @@ def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:
         raise HTTPException(422, "Enter a provider key or choose a keyless local service.")
     return current.model_copy(
         update={
+            "codex_device": False,
             "plan_slot": None,
             "llm_base_url": body.llm_base_url,
             "llm_keyless_local": body.llm_keyless_local,

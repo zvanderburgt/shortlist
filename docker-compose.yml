@@ -28,6 +28,7 @@ services:
       start_period: 10s
 
   api:
+    group_add: ["10001"]
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -40,6 +41,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shortlist:shortlist_dev_change_me@postgres:5432/shortlist}
     volumes:
       - shortlist_keys:/var/lib/shortlist
+      - codex_socket:/run/shortlist:ro
     ports:
       - "127.0.0.1:1455:1455"
     depends_on:
@@ -57,6 +59,31 @@ services:
       timeout: 5s
       retries: 5
       start_period: 15s
+
+  codex:
+    profiles: ["codex"]
+    networks: [codex_egress]
+    build: ./codex
+    restart: unless-stopped
+    init: true
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
+    cap_add: ["CHOWN", "SETUID", "SETGID", "KILL", "DAC_OVERRIDE"]
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    volumes:
+      - codex_socket:/run/shortlist
+      - codex_state:/state
+    mem_limit: 384m
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/shortlist/codex.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 4
+      start_period: 5s
+    cpus: 1.0
 
   web:
     build:
@@ -80,3 +107,8 @@ services:
 volumes:
   shortlist_pgdata:
   shortlist_keys:
+  codex_socket:
+  codex_state:
+
+networks:
+  codex_egress:

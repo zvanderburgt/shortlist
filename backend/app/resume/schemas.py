@@ -303,6 +303,7 @@ class LlmRunItem(BaseModel):
     id: uuid.UUID
     task_type: str
     slot: Literal["fast", "deep"] | None = None
+    codex_device: bool = False
     chatgpt: bool = False
     model_id: str
     prompt_version: str | None

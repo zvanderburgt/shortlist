@@ -49,7 +49,84 @@ and ChatGPT for Deep, then select Astra if your account lists it. You can also
 reverse those choices or use ChatGPT for both. Retries and JSON repairs stay
 on the original route. Changing the billing route requires an explicit save.
 
-#### ChatGPT plan setup
+#### Tunnel-free ChatGPT through Codex (optional)
+
+For a private self-hosted installation, select **Codex · Device code**.
+The [official Codex App Server](https://learn.chatgpt.com/docs/app-server)
+manages both device authorization and inference. It needs an eligible ChatGPT
+account with Codex access. Availability, models and limits depend on your
+account and workspace. Keep this single-user workspace private. Anyone who can
+enter the workspace can use connected accounts. Do not expose it as a public
+or hosted service.
+
+**Enable the runtime on the Docker host** (Linux amd64 or arm64).
+
+1. In the original checkout, add this line to the existing private `.env`
+   **before** running `./upgrade.sh`. If the variable already exists, add
+   `codex` to its comma-separated list. Keep the setting for future restarts
+   and upgrades. A shell-only override lasts for one invocation.
+
+   ```dotenv
+   COMPOSE_PROFILES=codex
+   ```
+
+2. Run `./upgrade.sh` from the running checkout as described below. When
+   already on the latest revision, the helper exits early, so run `./start.sh`
+   to apply the profile. On a new installation, run `./start.sh` once to
+   generate `.env`, add the setting and run `./start.sh` again.
+3. Check `docker compose ps` for a healthy `codex` service. It needs outbound
+   HTTPS. It publishes no port. Use your usual private Shortlist address.
+   The existing direct ChatGPT option still reserves host loopback port 1455.
+   Device authorization needs no browser callback, forwarding or SSH tunnel.
+
+**Sign in and choose models**
+
+1. Enable [device code login](https://learn.chatgpt.com/docs/auth) in
+   ChatGPT **Settings → Security**. For a managed workspace, an administrator
+   may need to enable it in workspace permissions. In onboarding or **Ops →
+   Model connection**, choose **Codex · Device code** for both slots or
+   uncheck the shared provider option and
+   choose it for either slot. For example, keep an API key for DeepSeek Fast
+   and choose Codex for Deep.
+2. Click **Get device code**. Open the verification link or scan the locally
+   rendered QR, then enter the temporary code on OpenAI's page. The QR contains
+   only the fixed verification URL. Never share the code. Shortlist checks for
+   completion for up to ten minutes. Cancel and restart if you close the page,
+   lose the code, or it expires.
+3. Select a visible model and supported effort. The runtime catalog may be
+   cached, so **Test & save** verifies actual access. Ops labels Codex plan
+   runs and counts their reported tokens. One Shortlist attempt reserves one
+   turn, including each retry or repair. Codex can perform internal transport
+   retries within a turn. Plan usage may consume credits and adds no API USD.
+   A rejected model or unavailable runtime stops the operation.
+4. **Log out of Codex** signs out that registration immediately. Shared mode
+   uses Fast's registration. Independent Deep uses its own. Switching providers
+   leaves the registration available until logout. Log out before disabling
+   the profile. To remove the optional container, run
+   `docker compose stop codex` and `docker compose rm -f codex`, then remove
+   the profile setting. Keep the volumes.
+
+**Isolation and resource costs.** The optional service pins
+[Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4)
+with per-architecture SHA-256 checks. A small launcher starts a process on
+demand over a private Unix socket. Its container has a separate network,
+a 384 MiB memory ceiling, one CPU and a 32 MiB temporary filesystem. Budget
+additional memory during sign-in and inference beyond the base stack. Cold
+starts and high effort can increase latency.
+
+The launcher drops privileges to a distinct Unix identity per user and
+registration. Codex owns its private file-based credentials in the persistent
+`codex_state` volume. Use encrypted host storage for encryption at rest.
+Never mount an existing Codex home, copy sessions, or share this volume
+between installations. The API sees only a non-secret connection marker
+in `shortlist_keys`. Upgrade backups exclude Codex sessions. After losing
+state, sign in again. Codex receives no application environment or keys.
+Each turn uses an empty working directory, an ephemeral thread, no execution
+environment, no tools or approvals, and local schema validation. The adapter
+rejects unexpected runtime versions, policy changes, tool events or missing
+usage. Device codes stay in memory during verification.
+
+#### Direct ChatGPT plan setup (loopback)
 
 Shortlist uses [OpenAI's official open-source sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source)
 for private self-hosting. Eligibility and available models depend on the
@@ -205,7 +282,8 @@ helper=$(mktemp) &&
   sh "$helper"
 ```
 
-For subsequent upgrades run `./upgrade.sh`. The helper checks the running
+For subsequent upgrades run `./upgrade.sh`. To enable tunnel-free login, persist
+`COMPOSE_PROFILES=codex` in `.env` first as described above. The helper checks the running
 PostgreSQL container, checkout and named data volume. It saves a private
 directory under `~/.local/share/shortlist-backups` (override with
 `SHORTLIST_BACKUPS`) containing the revision, project, original `.env`,

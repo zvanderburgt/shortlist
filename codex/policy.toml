@@ -1,0 +1,46 @@
+approval_policy="never"
+sandbox_mode="read-only"
+web_search="disabled"
+forced_login_method="chatgpt"
+include_environment_context=false
+include_apps_instructions=false
+allow_login_shell=false
+project_doc_max_bytes=0
+cli_auth_credentials_store="file"
+check_for_update_on_startup=false
+[tools.update_plan]
+enabled=false
+[tools.experimental_request_user_input]
+enabled=false
+[agents]
+enabled=false
+[analytics]
+enabled=false
+[features]
+code_mode = false
+remote_plugin = false
+standalone_web_search = false
+request_permissions_tool = false
+unbounded_connection_retries = false
+shell_tool = false
+unified_exec = false
+apps = false
+plugins = false
+multi_agent_v2 = false
+shell_snapshot = false
+sleep_tool = false
+goals = false
+image_generation = false
+view_image = false
+browser_use = false
+computer_use = false
+tool_suggest = false
+hooks = false
+code_mode_host = false
+model_catalog_lookup = false
+skill_mcp_dependency_install = false
+
+[history]
+persistence="none"
+[feedback]
+enabled=false

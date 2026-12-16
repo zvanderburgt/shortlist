@@ -121,6 +121,7 @@ export interface Usage {
     status: string;
     task_type: string;
     slot: "fast" | "deep" | null;
+    codex_device: boolean;
     chatgpt: boolean;
     cost_usd: string;
     latency_ms: number | null;

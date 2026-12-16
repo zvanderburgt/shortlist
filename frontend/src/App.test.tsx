@@ -641,3 +641,60 @@ it("keeps the Fast API key out of Deep ChatGPT sign-in and uses the listed slug"
     deep_rate: { input_per_1m: "0", output_per_1m: "0" },
   });
 });
+
+it("shows the local device QR and clears the temporary code on cancel and completion", async () => {
+  const user = userEvent.setup();
+  const path = "/connection/device/fast";
+  const link = "https://auth.openai.com/codex/device";
+  responses["/connection"] = { ...firstRun, max_daily_requests: 20 };
+  responses[path] = { connected: false };
+  responses[path + "/start"] = {
+    verification_url: link,
+    code: "ABCD-1234",
+    expires_in: 600,
+  };
+  responses[path + "/cancel"] = { connected: false };
+  responses[path + "/disconnect"] = { connected: false };
+  responses["/connection/models"] = {
+    models: [
+      { id: "test", display_name: "Listed model", modes: ["low"], rate: null },
+    ],
+  };
+  render(<App />);
+  await user.selectOptions(
+    await screen.findByLabelText("Provider"),
+    "Codex · Device code",
+  );
+  await user.click(await button("Get device code"));
+  await screen.findByText("ABCD-1234");
+  const qr = screen.getByTitle(
+    "OpenAI device verification link",
+  ).parentElement!;
+  expect(qr.tagName).toBe("svg");
+  expect(qr.outerHTML).not.toContain("ABCD-1234");
+  expect(
+    screen
+      .getByRole("link", { name: "OpenAI device verification" })
+      .getAttribute("href"),
+  ).toBe(link);
+  expect(screen.queryByText(/ssh -N/)).toBeNull();
+  await user.click(await button("Cancel sign-in"));
+  expect(screen.queryByText("ABCD-1234")).toBeNull();
+  responses[path] = { connected: true };
+  await user.click(await button("Get device code"));
+  await waitFor(
+    () =>
+      expect(
+        screen.getAllByRole("option", { name: "Listed model" }),
+      ).toHaveLength(2),
+    { timeout: 3500 },
+  );
+  expect(screen.queryByText("ABCD-1234")).toBeNull();
+  expect(calls.find((c) => c.path === "/connection/models")?.body).toEqual({
+    codex_device: true,
+  });
+  await user.click(await button("Log out of Codex"));
+  expect(screen.queryByRole("option", { name: "Listed model" })).toBeNull();
+  expect(JSON.stringify(calls)).not.toContain("ABCD-1234");
+  expect(calls.some((c) => c.path.includes("/chatgpt/"))).toBe(false);
+});

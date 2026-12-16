@@ -380,7 +380,11 @@ export function App() {
                     </p>
                   </div>
                   <div>
-                    {r.chatgpt ? "ChatGPT plan" : cost(r.cost_usd)}
+                    {r.codex_device
+                      ? "Codex · ChatGPT plan"
+                      : r.chatgpt
+                        ? "ChatGPT plan"
+                        : cost(r.cost_usd)}
                     <p>
                       {r.input_tokens} in / {r.output_tokens} out ·{" "}
                       {r.latency_ms ?? "—"} ms

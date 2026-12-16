@@ -14,7 +14,7 @@ from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
-from app.llm import plan
+from app.llm import codex, plan
 from app.llm.catalog import discover
 from app.llm.connection import (
     FIELDS,
@@ -56,6 +56,10 @@ async def parse(request: Request, schema):
 
 async def lookup(cfg: Settings, user_id) -> list[dict]:
     try:
+        if cfg.codex_device:
+            if not codex.marker(cfg, user_id, cfg.plan_slot).exists():
+                raise HTTPException(428, codex.RECONNECT)
+            return await codex.models(user_id, cfg.plan_slot)
         if cfg.plan_slot:
             return await plan.models(Grant(cfg, user_id, cfg.plan_slot))
         return await discover(cfg)
@@ -136,6 +140,7 @@ async def connect(
         mode="json",
         include={
             *FIELDS,
+            "codex_device",
             "plan_slot",
             "deep_override",
             "llm_api_key",

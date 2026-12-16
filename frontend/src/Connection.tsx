@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyRound, ShieldCheck } from "lucide-react";
+import { Device } from "./Device";
 import { ChatGPT, ManageUsage } from "./ChatGPT";
 import { api, ApiError } from "./api";
 
@@ -10,6 +11,7 @@ import {
   type Selection,
 } from "./ModelField";
 interface ProviderInfo {
+  codex_device?: boolean;
   chatgpt?: boolean;
   has_key: boolean;
   llm_base_url: string;
@@ -34,6 +36,7 @@ export interface ConnectionInfo extends ProviderInfo {
 }
 const presets = {
   ChatGPT: "chatgpt",
+  "Codex · Device code": "codex",
   OpenAI: "https://api.openai.com/v1",
   "OpenCode Console": "https://opencode.ai/inference/openai/v1",
   OpenRouter: "https://openrouter.ai/api/v1",
@@ -64,9 +67,11 @@ function ProviderPanel({
   const account = deep ? "deep" : "fast";
   const slots: ("fast" | "deep")[] = shared ? ["fast", "deep"] : [account];
   const priorProvider = deep ? initial.deep_provider : initial;
-  const originalUrl = priorProvider?.chatgpt
-    ? "chatgpt"
-    : (priorProvider?.llm_base_url ?? "");
+  const originalUrl = priorProvider?.codex_device
+    ? "codex"
+    : priorProvider?.chatgpt
+      ? "chatgpt"
+      : (priorProvider?.llm_base_url ?? "");
   const [connected, setConnected] = useState(false);
   const [url, setUrl] = useState(originalUrl);
   const [local, setLocal] = useState(priorProvider?.llm_keyless_local ?? false);
@@ -76,7 +81,9 @@ function ProviderPanel({
     ) || "Custom",
   );
   const [key, setKey] = useState("");
-  const plan = provider === "ChatGPT";
+  const device = provider === "Codex · Device code";
+  const plan = device || provider === "ChatGPT";
+  const Login = device ? Device : ChatGPT;
   const saved = {
     fast: {
       id: initial.llm_fast_model,
@@ -148,13 +155,15 @@ function ProviderPanel({
         const result = await api<{ models: Model[] }>(
           "/connection/models" + (deep ? "?slot=deep" : ""),
           {
-            ...(plan
-              ? { chatgpt: true }
-              : {
-                  llm_base_url: url,
-                  llm_keyless_local: local,
-                  api_key: local ? "" : key.trim(),
-                }),
+            ...(device
+              ? { codex_device: true }
+              : plan
+                ? { chatgpt: true }
+                : {
+                    llm_base_url: url,
+                    llm_keyless_local: local,
+                    api_key: local ? "" : key.trim(),
+                  }),
           },
           "POST",
           request.signal,
@@ -207,7 +216,7 @@ function ProviderPanel({
       <input
         type="hidden"
         name={account + "Provider"}
-        value={plan ? "plan" : local ? "local" : "api"}
+        value={device ? "device" : plan ? "plan" : local ? "local" : "api"}
       />
       <div className="columns">
         <label>
@@ -249,7 +258,7 @@ function ProviderPanel({
         )}
       </div>
       {plan ? (
-        <ChatGPT
+        <Login
           slot={account}
           lock={lock}
           change={(value) => {
@@ -431,13 +440,15 @@ export function Connection({
     const f = Object.fromEntries(new FormData(form));
     function providerFields(slot: string) {
       const kind = f[slot + "Provider"];
-      return kind === "plan"
-        ? { chatgpt: true }
-        : {
-            llm_base_url: f[slot + "Url"],
-            llm_keyless_local: kind === "local",
-            api_key: f[slot + "Key"] ?? "",
-          };
+      return kind === "device"
+        ? { codex_device: true }
+        : kind === "plan"
+          ? { chatgpt: true }
+          : {
+              llm_base_url: f[slot + "Url"],
+              llm_keyless_local: kind === "local",
+              api_key: f[slot + "Key"] ?? "",
+            };
     }
     const rate = (s: string) => ({
       input_per_1m: f[s + "In"] ?? "0",
@@ -486,9 +497,10 @@ export function Connection({
       <section className="card stack">
         <h1>{cancel ? "Model connection" : "Connect your models"}</h1>
         <p>
-          Use your ChatGPT plan or an OpenAI-compatible chat endpoint. The
-          server stores saved credentials encrypted. Testing sends a short JSON
-          check without your profile or resume.
+          Choose Codex · Device code for tunnel-free ChatGPT access, ChatGPT for
+          direct browser sign-in, or an API provider. The server stores saved
+          credentials encrypted. Testing sends a short JSON check without your
+          profile or resume.
         </p>
         {initial.problem && <div className="info">{initial.problem}</div>}
         <form

@@ -18,7 +18,7 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
-from app.llm import plan
+from app.llm import codex, plan
 from app.llm.catalog import provider
 from app.llm.errors import LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger
@@ -211,7 +211,8 @@ class OpenAICompatClient:
         mode = cfg.llm_deep_thinking if slot == "deep" else cfg.llm_fast_thinking
         grant = None
         if cfg.plan_slot:
-            grant = Grant(cfg, user_id, cfg.plan_slot)
+            if not cfg.codex_device:
+                grant = Grant(cfg, user_id, cfg.plan_slot)
             payload = plan.request_body(model_id, messages, response_schema, mode)
             estimated_tokens = estimate_input_tokens(messages) + len(payload["instructions"])
             estimate_out = 2048 if task_type == "connection_test" else 8192
@@ -239,9 +240,14 @@ class OpenAICompatClient:
             finalized = False
 
             try:
-                if grant:
+                if cfg.plan_slot:
                     try:
-                        body = await plan.stream(client, token, payload)
+                        if cfg.codex_device:
+                            body = await codex.complete(
+                                cfg, user_id, model_id, mode, messages, response_schema
+                            )
+                        else:
+                            body = await plan.stream(client, token, payload)
                     except plan.PlanError as exc:
                         in_tok, out_tok = _extract_usage_tokens({"usage": exc.usage})
                         await self._ledger.finalize_attempt(
@@ -263,9 +269,9 @@ class OpenAICompatClient:
                     response = await client.post(url, headers=headers, json=payload)
                     latency_ms = int((time.monotonic() - started) * 1000)
 
-                if grant or response.status_code == 200:
+                if cfg.plan_slot or response.status_code == 200:
                     try:
-                        if not grant:
+                        if not cfg.plan_slot:
                             body = response.json()
                         if not isinstance(body, dict):
                             raise ValueError("Expected object")
