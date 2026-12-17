@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from app.db.models import DiscoveryRun, User
 from app.jobs.discovery import check_sources, dispatch, pending, selected
+from app.jobs.feeds import FEEDS
 from app.jobs.sources import CATALOG, Preferences, Schedule
 from tests.conftest import _make_client_for_user
 
@@ -21,7 +22,7 @@ def test_local_schedule_dst():
 
 def test_source_selection():
     prefs = Preferences(followed=CATALOG[:1], disabled=["Remotive"])
-    assert len(selected(prefs)) == len(CATALOG) + 1
+    assert len(selected(prefs)) == len(CATALOG) + len(FEEDS) - 1
     prefs.followed_only = True
     prefs.disabled = []
     assert len(selected(prefs)) == 1
@@ -55,7 +56,7 @@ async def test_manual_and_scheduled_runs(test_env, monkeypatch):
         await check_sources(ctx, uid)
         row = (await client.get(runs)).json()["runs"][0]
         assert row["status"] == "completed" and row["attempts"] == 1
-        assert row["report"]["boards"] == len(CATALOG) + 2
+        assert row["report"]["boards"] == len(CATALOG) + len(FEEDS)
         prefs = (await client.put(url, json=prefs | {"followed_only": True})).json()["preferences"]
         async with factory.begin() as db:
             user = await db.get(User, owner.id)

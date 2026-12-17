@@ -484,18 +484,21 @@ An interrupted attempt retries once after two minutes. Check
 The starter catalog lives in `backend/app/jobs/employers.json`. To contribute,
 add the public employer name and canonical HTTPS board URL, in alphabetical
 order. Use a [Greenhouse](https://docs.greenhouse.io/job-board.html),
-[Lever](https://github.com/lever/postings-api) or
-[Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) board root.
-Exclude tokens, job IDs and tracking parameters. Saving a board only parses the URL locally. Manual and scheduled runs send
-the board slug to its provider’s public API. **Existing enabled schedules start
-fetching on upgrade.** The worker never sends your profile or resume to boards.
-It rejects redirects, caps each response at 5 MiB and respects robots rules
-and provider cooldowns. Check a failed board link or retry later after rate limits.
+[Lever](https://github.com/lever/postings-api),
+[Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) or
+[Workable](https://workable.readme.io/) board root (including EU Greenhouse and
+Lever boards). Exclude tokens, job IDs and tracking parameters. Saving a board
+only parses the URL locally. Manual and scheduled runs send the board slug to
+its provider’s public API. **Existing enabled schedules start fetching on
+upgrade.** The worker never sends your profile or resume to boards. It rejects
+redirects, caps each response at 10 MiB and respects robots rules and provider
+cooldowns. Check a failed board link or retry later after rate limits.
 
-[We Work Remotely](https://weworkremotely.com/remote-job-rss-feed) and
-[Remotive](https://remotive.com/remote-jobs/rss-feed) supply public RSS feeds.
-Both are enabled by default, including on existing schedules. Turn off either
-in **Sources** or select **Search only companies I follow** to skip both.
+[We Work Remotely](https://weworkremotely.com/remote-job-rss-feed),
+[Remotive](https://remotive.com/remote-jobs/rss-feed) and
+[Himalayas](https://himalayas.app/jobs/rss) supply public RSS feeds.
+All three are enabled by default, including on existing schedules. Turn off any
+in **Sources** or select **Search only companies I follow** to skip them.
 Expand a result for links back to each provider. Remote roles may have location
 restrictions. Confirm eligibility and availability on the original site.
 

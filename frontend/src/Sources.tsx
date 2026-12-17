@@ -18,9 +18,39 @@ type SourcesData = {
   hosts: Record<string, string>;
 };
 
+function parseBulkBoards(text: string): Board[] {
+  const boards: Board[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const match = line.match(/https:\/\/\S+/i);
+    if (!match) continue;
+    const url = match[0].replace(/[),.;]+$/, "");
+    let name = line
+      .slice(0, match.index)
+      .replace(/[\s,:\-|]+$/, "")
+      .trim();
+    if (!name) {
+      try {
+        const slug = new URL(url).pathname.split("/").filter(Boolean)[0] ?? "";
+        name = slug
+          .replace(/[-_]+/g, " ")
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      } catch {
+        name = "";
+      }
+    }
+    if (name && url) boards.push({ name: name.slice(0, 120), url });
+  }
+  return boards;
+}
+
 export function Sources({ run }: { run: Run }) {
   const [data, set] = useState<SourcesData>();
   const [query, search] = useState("");
+  const [providerFilter, setProviderFilter] = useState("");
+  const [bulk, setBulk] = useState("");
+  const [bulkNote, setBulkNote] = useState("");
   const [failed, fail] = useState(false);
   const [retry, refresh] = useState(0);
   useEffect(() => {
@@ -57,11 +87,15 @@ export function Sources({ run }: { run: Run }) {
         : [...p.disabled, source],
     });
   }
-  const filtered = catalog.filter(
-    (b) =>
-      !p.followed.some((f) => f.url === b.url) &&
-      b.name.toLowerCase().includes(query.trim().toLowerCase()),
+  const providers = Array.from(new Set(Object.values(hosts)));
+  const available = catalog.filter(
+    (b) => !p.followed.some((f) => f.url === b.url),
   );
+  const filtered = available.filter((b) => {
+    const provider = hosts[new URL(b.url).hostname];
+    if (providerFilter && provider !== providerFilter) return false;
+    return b.name.toLowerCase().includes(query.trim().toLowerCase());
+  });
   function board(b: Board, following: boolean) {
     const provider = hosts[new URL(b.url).hostname];
     return (
@@ -107,7 +141,7 @@ export function Sources({ run }: { run: Run }) {
           automatically.
         </p>
         <div className="columns">
-          {[...Object.values(hosts), "We Work Remotely", "Remotive"].map(
+          {[...providers, "We Work Remotely", "Remotive", "Himalayas"].map(
             (source) => (
               <label key={source} className="check">
                 <input
@@ -183,9 +217,9 @@ export function Sources({ run }: { run: Run }) {
             </label>
           </div>
           <p>
-            Paste a Greenhouse, Lever or Ashby board or listing link. Shortlist
-            uses the board address to query the provider’s public API during
-            discovery.
+            Paste a Greenhouse, Lever, Ashby or Workable board or listing link.
+            Shortlist uses the board address to query the provider’s public API
+            during discovery.
           </p>
           <div className="end">
             <button>
@@ -194,15 +228,94 @@ export function Sources({ run }: { run: Run }) {
             </button>
           </div>
         </form>
-        <h3>Employer catalog</h3>
-        <label>
-          Find a company
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => search(e.target.value)}
-          />
-        </label>
+        <details className="inset stack">
+          <summary>Bulk import boards</summary>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const parsed = parseBulkBoards(bulk);
+              const existing = new Set(p.followed.map((b) => b.url));
+              const added: Board[] = [];
+              for (const item of parsed) {
+                if (!existing.has(item.url)) {
+                  existing.add(item.url);
+                  added.push(item);
+                }
+              }
+              if (!added.length) {
+                setBulkNote(
+                  "No new HTTPS board URLs found. Paste one URL per line.",
+                );
+                return;
+              }
+              setBulkNote("");
+              run("Importing companies", async () => {
+                const result = await api<SourcesData>(
+                  "/sources",
+                  { ...p, followed: [...p.followed, ...added] },
+                  "PUT",
+                );
+                set(result);
+                setBulk("");
+              });
+            }}
+          >
+            <label>
+              Board links (one per line)
+              <textarea
+                rows={4}
+                value={bulk}
+                onChange={(e) => setBulk(e.target.value)}
+                placeholder={
+                  "Acme, https://job-boards.greenhouse.io/acme\nhttps://jobs.ashbyhq.com/example"
+                }
+              />
+            </label>
+            <p>
+              Enter <code>Company, https://...</code> or just a board URL (the
+              company name is inferred from the board slug).
+            </p>
+            {bulkNote && <p role="alert">{bulkNote}</p>}
+            <div className="end">
+              <button type="submit">Import boards</button>
+            </div>
+          </form>
+        </details>
+        <h3>
+          Employer catalog ({filtered.length} of {available.length})
+        </h3>
+        {!p.followed_only && (
+          <p>
+            All catalog companies with an enabled source are already searched
+            automatically. Follow companies to keep them if you switch to
+            “Search only companies I follow”.
+          </p>
+        )}
+        <div className="columns">
+          <label>
+            Find a company
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          <label>
+            Provider
+            <select
+              value={providerFilter}
+              onChange={(e) => setProviderFilter(e.target.value)}
+            >
+              <option value="">All providers</option>
+              {providers.map((prov) => (
+                <option key={prov} value={prov}>
+                  {prov}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         {filtered.map((b) => board(b, false))}
         {!filtered.length && <p>No other companies match.</p>}
       </section>

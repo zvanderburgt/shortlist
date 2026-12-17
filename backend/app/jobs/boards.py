@@ -17,12 +17,15 @@ from app.jobs.schemas import ManualJob
 from app.jobs.sources import HOSTS, Board
 
 ENDPOINTS = {
-    "Greenhouse": "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
-    "Lever": "https://api.lever.co/v0/postings/{}?mode=json",
-    "Ashby": "https://api.ashbyhq.com/posting-api/job-board/{}",
+    "job-boards.greenhouse.io": "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
+    "job-boards.eu.greenhouse.io": "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
+    "jobs.lever.co": "https://api.lever.co/v0/postings/{}?mode=json",
+    "jobs.eu.lever.co": "https://api.eu.lever.co/v0/postings/{}?mode=json",
+    "jobs.ashbyhq.com": "https://api.ashbyhq.com/posting-api/job-board/{}",
+    "apply.workable.com": "https://apply.workable.com/api/v1/widget/accounts/{}?details=true",
 }
 AGENT = "Shortlist/1.0 (+https://github.com/zvanderburgt/shortlist)"
-MAX_BYTES = 5 * 1024 * 1024
+MAX_BYTES = 10 * 1024 * 1024
 
 
 class BoardError(Exception):
@@ -46,8 +49,9 @@ def parse(board: Board, data):
         try:
             if source == "Ashby" and row.get("isListed") is not True:
                 continue
-            key = str(row["id"])
-            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", key) or row["id"] is None:
+            raw_id = row["shortcode"] if source == "Workable" else row["id"]
+            key = str(raw_id)
+            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,160}", key) or raw_id is None:
                 raise ValueError
             mode = str(row.get("workplaceType", "")).lower().replace("-", "")
             if source == "Greenhouse":
@@ -63,6 +67,22 @@ def parse(board: Board, data):
                 sections.append(row.get("additionalPlain") or row.get("additional"))
                 description = " ".join(filter(None, sections))
                 link = f"{board.url}/{key}"
+            elif source == "Workable":
+                title = row["title"]
+                description = row.get("description")
+                parts = [row.get("city"), row.get("state"), row.get("country")]
+                location = ", ".join(p.strip() for p in parts if isinstance(p, str) and p.strip())
+                if not location:
+                    locs = row.get("locations") or []
+                    if locs and isinstance(locs[0], dict):
+                        first = locs[0]
+                        location = ", ".join(
+                            p.strip()
+                            for p in (first.get("city"), first.get("region"), first.get("country"))
+                            if isinstance(p, str) and p.strip()
+                        )
+                mode = "remote" if row.get("telecommuting") is True else ""
+                link = f"{board.url}/j/{key}"
             else:
                 title = row["title"]
                 location = row.get("location")
@@ -148,7 +168,7 @@ class Boards:
         url = (
             board.url
             if isinstance(board, Feed)
-            else ENDPOINTS[provider(board)].format(board.url.rsplit("/", 1)[1])
+            else ENDPOINTS[urlsplit(board.url).hostname].format(board.url.rsplit("/", 1)[1])
         )
         host = urlsplit(url).hostname
         if host not in self.rules or self.rules[host][0] < time.monotonic():

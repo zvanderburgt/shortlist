@@ -101,3 +101,57 @@ it("saves a local schedule, queues a check and shows its result", async () => {
   await screen.findByText("Manual · completed");
   expect(screen.getByText(/4 boards · 2 feeds/)).toBeTruthy();
 });
+
+it("filters the catalog by provider, deduplicates EU hosts and bulk imports boards", async () => {
+  const user = userEvent.setup();
+  const catalog = [
+    { name: "Alpha", url: "https://job-boards.greenhouse.io/alpha" },
+    { name: "Beta", url: "https://apply.workable.com/beta" },
+  ];
+  let preferences = {
+    version: 0,
+    disabled: [],
+    followed: [],
+    followed_only: false,
+    schedule: { enabled: false, at: "02:30", timezone: "America/Toronto" },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url, init) => {
+      if (url === "/api/sources/runs")
+        return Response.json({ worker: "online", runs: [] });
+      if (init.method === "PUT")
+        preferences = {
+          ...JSON.parse(init.body),
+          version: preferences.version + 1,
+        };
+      return Response.json({
+        preferences,
+        catalog,
+        hosts: {
+          "job-boards.greenhouse.io": "Greenhouse",
+          "job-boards.eu.greenhouse.io": "Greenhouse",
+          "apply.workable.com": "Workable",
+        },
+      });
+    }),
+  );
+  render(<Sources run={(_, fn) => void fn()} />);
+  await screen.findByRole("button", { name: "Follow Alpha" });
+  expect(screen.getAllByLabelText("Greenhouse")).toHaveLength(1);
+  expect(screen.getByLabelText("Himalayas")).toBeTruthy();
+  await user.selectOptions(screen.getByLabelText("Provider"), "Workable");
+  expect(screen.queryByRole("button", { name: "Follow Alpha" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Follow Beta" })).toBeTruthy();
+  await user.click(screen.getByText("Bulk import boards"));
+  await user.type(
+    screen.getByLabelText("Board links (one per line)"),
+    "Gamma, https://jobs.ashbyhq.com/gamma{enter}https://jobs.lever.co/delta-labs",
+  );
+  await user.click(screen.getByRole("button", { name: "Import boards" }));
+  await waitFor(() => expect(preferences.followed).toHaveLength(2));
+  expect(preferences.followed).toEqual([
+    { name: "Gamma", url: "https://jobs.ashbyhq.com/gamma" },
+    { name: "Delta Labs", url: "https://jobs.lever.co/delta-labs" },
+  ]);
+});

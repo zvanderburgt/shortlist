@@ -1,6 +1,14 @@
 import respx
 
+from app.jobs.sources import CATALOG
 from tests.conftest import _make_client_for_user
+
+
+def test_catalog_is_sorted_and_unique():
+    assert len(CATALOG) >= 25
+    names = [b.name.casefold() for b in CATALOG]
+    assert names == sorted(names)
+    assert len({b.url for b in CATALOG}) == len(CATALOG)
 
 
 async def test_private_source_preferences_and_safe_board_links(test_env):
@@ -20,13 +28,30 @@ async def test_private_source_preferences_and_safe_board_links(test_env):
                 {
                     "name": "Sample",
                     "url": "https://boards.greenhouse.io/sample/jobs/123?utm_source=test",
-                }
+                },
+                {
+                    "name": "Euro",
+                    "url": "https://boards.eu.greenhouse.io/euro/jobs/456",
+                },
+                {
+                    "name": "EuroLever",
+                    "url": "https://jobs.eu.lever.co/eurolever/abc",
+                },
+                {
+                    "name": "Studio",
+                    "url": "https://apply.workable.com/studio/j/AB12CD/",
+                },
             ],
         }
         saved = await client.put(url, json=prefs)
         assert saved.status_code == 200
         result = saved.json()["preferences"]
-        assert result["followed"][0]["url"] == "https://job-boards.greenhouse.io/sample"
+        assert [b["url"] for b in result["followed"]] == [
+            "https://job-boards.greenhouse.io/sample",
+            "https://job-boards.eu.greenhouse.io/euro",
+            "https://jobs.eu.lever.co/eurolever",
+            "https://apply.workable.com/studio",
+        ]
         assert result["followed_only"] and result["version"] == 1
         assert (await client.put(url, json=prefs)).status_code == 409
         for bad in [

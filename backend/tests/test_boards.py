@@ -13,6 +13,7 @@ from tests.conftest import _make_client_for_user
 GH = Board(name="Example", url="https://job-boards.greenhouse.io/example")
 LEVER = Board(name="Shop", url="https://jobs.lever.co/shop")
 ASHBY = Board(name="Firm", url="https://jobs.ashbyhq.com/firm")
+WORKABLE = Board(name="Studio", url="https://apply.workable.com/studio")
 ROW = {
     "id": 7,
     "title": "Welder",
@@ -55,9 +56,26 @@ def test_public_contracts():
     jobs, _ = parse(ASHBY, {"jobs": [ash, dict(ash, id="hidden", isListed=False)]})
     assert list(jobs) == ["def"] and jobs["def"].work_mode == "hybrid"
     assert str(jobs["def"].url) == ASHBY.url + "/def"
+    workable_row = {
+        "shortcode": "AB12CD",
+        "title": "Backend Engineer",
+        "city": "Toronto",
+        "state": "Ontario",
+        "country": "Canada",
+        "telecommuting": True,
+        "description": "<p>Build APIs</p><script>bad()</script>",
+    }
+    jobs, skipped = parse(WORKABLE, {"jobs": [workable_row, {"shortcode": "../bad"}]})
+    assert skipped == 1 and list(jobs) == ["AB12CD"]
+    assert jobs["AB12CD"].location == "Toronto, Ontario, Canada"
+    assert jobs["AB12CD"].description == "Build APIs"
+    assert jobs["AB12CD"].work_mode == "remote"
+    assert str(jobs["AB12CD"].url) == WORKABLE.url + "/j/AB12CD"
     assert selected(
         Preferences(
-            followed_only=True, followed=[GH, LEVER, ASHBY], disabled=["Greenhouse", "Ashby"]
+            followed_only=True,
+            followed=[GH, LEVER, ASHBY, WORKABLE],
+            disabled=["Greenhouse", "Ashby", "Workable"],
         )
     ) == [LEVER]
 

@@ -75,7 +75,7 @@ async def test_group_review_survives_expiry_and_scoring(test_env):
 
 async def test_inbox_filters_and_live_verified_evidence(test_env):
     factory, owner, _, settings = test_env
-    board = CATALOG[0]
+    board = next(b for b in CATALOG if "greenhouse.io" in b.url)
     async with factory.begin() as db:
         claim = ProfileClaim(
             user_id=owner.id,

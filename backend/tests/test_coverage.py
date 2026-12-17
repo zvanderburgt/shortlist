@@ -34,6 +34,23 @@ def test_remote_feeds_sanitize_and_validate_links():
         with pytest.raises(ValueError):
             parse_feed(feed, b'<!DOCTYPE rss [<!ENTITY x "text">]><rss>&x;</rss>')
 
+    himalayas_xml = b"""<rss xmlns:himalayasJobs="https://himalayas.app/ns/jobs"
+        xmlns:content="http://purl.org/rss/1.0/modules/content/">
+        <channel><title>Himalayas</title><item>
+        <title>Platform Engineer</title>
+        <himalayasJobs:companyName>Northstar</himalayasJobs:companyName>
+        <himalayasJobs:locationRestriction>Canada</himalayasJobs:locationRestriction>
+        <link>https://himalayas.app/companies/northstar/jobs/platform-engineer</link>
+        <content:encoded><![CDATA[<p>Build systems</p><script>bad</script>]]></content:encoded>
+        </item></channel></rss>"""
+    jobs, skipped = parse_feed(FEEDS[2], himalayas_xml)
+    assert not skipped
+    job = next(iter(jobs.values()))
+    assert (job.company, job.title, job.location) == ("Northstar", "Platform Engineer", "Canada")
+    assert job.description == "Build systems" and job.work_mode == "remote"
+    with pytest.raises(ValueError):
+        parse_feed(FEEDS[2], himalayas_xml.replace(b"himalayas.app", b"localhost"))
+
 
 async def test_source_groups_and_safe_expiry(test_env):
     factory, owner, other, settings = test_env

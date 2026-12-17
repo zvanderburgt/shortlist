@@ -38,11 +38,26 @@ class Schedule(BaseModel):
         return target.astimezone(UTC)
 
 
-Source = Literal["Greenhouse", "Lever", "Ashby", "We Work Remotely", "Remotive"]
-HOSTS = {
+Source = Literal[
+    "Greenhouse",
+    "Lever",
+    "Ashby",
+    "Workable",
+    "We Work Remotely",
+    "Remotive",
+    "Himalayas",
+]
+HOSTS: dict[str, Source] = {
     "job-boards.greenhouse.io": "Greenhouse",
+    "job-boards.eu.greenhouse.io": "Greenhouse",
     "jobs.lever.co": "Lever",
+    "jobs.eu.lever.co": "Lever",
     "jobs.ashbyhq.com": "Ashby",
+    "apply.workable.com": "Workable",
+}
+HOST_ALIASES = {
+    "boards.greenhouse.io": "job-boards.greenhouse.io",
+    "boards.eu.greenhouse.io": "job-boards.eu.greenhouse.io",
 }
 
 
@@ -55,23 +70,23 @@ class Board(BaseModel):
     @classmethod
     def board_root(cls, value: str) -> str:
         parts = urlsplit(value)
-        host = parts.netloc.lower()
-        if host == "boards.greenhouse.io":
-            host = "job-boards.greenhouse.io"
+        host = HOST_ALIASES.get(parts.netloc.lower(), parts.netloc.lower())
         slug = parts.path.split("/")[1] if parts.path.startswith("/") else ""
         if (
             parts.scheme != "https"
             or host not in HOSTS
             or not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", slug)
         ):
-            raise ValueError("Use a public HTTPS board from Greenhouse, Lever or Ashby.")
+            raise ValueError(
+                "Use a public HTTPS board from Greenhouse, Lever, Ashby or Workable."
+            )
         return f"https://{host}/{slug}"
 
 
 class Preferences(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int = Field(default=0, ge=0)
-    disabled: list[Source] = Field(default_factory=list, max_length=5)
+    disabled: list[Source] = Field(default_factory=list, max_length=10)
     followed: list[Board] = Field(default_factory=list, max_length=500)
     followed_only: bool = False
     schedule: Schedule = Field(default_factory=Schedule)

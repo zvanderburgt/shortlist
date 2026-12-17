@@ -192,8 +192,10 @@ export function Inbox({
               "Greenhouse",
               "Lever",
               "Ashby",
+              "Workable",
               "We Work Remotely",
               "Remotive",
+              "Himalayas",
             ].map((s) => (
               <option key={s}>{s}</option>
             ))}

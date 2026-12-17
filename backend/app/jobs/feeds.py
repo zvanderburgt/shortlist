@@ -15,10 +15,20 @@ class Feed:
     url: str
 
 
+HIMALAYAS_NS = "https://himalayas.app/ns/jobs"
+CONTENT_NS = "http://purl.org/rss/1.0/modules/content/"
+
 FEEDS = (
     Feed("We Work Remotely", "https://weworkremotely.com/remote-jobs.rss"),
     Feed("Remotive", "https://remotive.com/remote-jobs/feed"),
+    Feed("Himalayas", "https://himalayas.app/jobs/rss"),
 )
+
+
+def _valid_feed_link(feed: Feed, path: str) -> bool:
+    if feed.name == "Himalayas":
+        return path.startswith("/companies/") and "/jobs/" in path
+    return path.startswith("/remote-jobs/")
 
 
 def parse_feed(feed: Feed, body: bytes):
@@ -33,9 +43,19 @@ def parse_feed(feed: Feed, body: bytes):
     for item in root.findall("channel/item"):
         try:
             title = item.findtext("title", "")
+            description = item.findtext("description")
             if feed.name == "Remotive":
                 company = item.findtext("company")
                 location = item.findtext("location")
+            elif feed.name == "Himalayas":
+                company = item.findtext(f"{{{HIMALAYAS_NS}}}companyName")
+                locations = [
+                    el.text.strip()
+                    for el in item.findall(f"{{{HIMALAYAS_NS}}}locationRestriction")
+                    if el.text and el.text.strip()
+                ]
+                location = ", ".join(locations) or "Worldwide"
+                description = item.findtext(f"{{{CONTENT_NS}}}encoded") or description
             else:
                 company, title = title.split(":", 1)
                 location = item.findtext("region") or item.findtext("country")
@@ -43,7 +63,7 @@ def parse_feed(feed: Feed, body: bytes):
                 title=title,
                 company=company,
                 location=location or None,
-                description=item.findtext("description"),
+                description=description,
                 work_mode="remote",
                 url=item.findtext("link"),
             )
@@ -52,7 +72,7 @@ def parse_feed(feed: Feed, body: bytes):
                 or job.url.scheme != "https"
                 or job.url.host != urlsplit(feed.url).hostname
                 or job.url.port != 443
-                or not job.url.path.startswith("/remote-jobs/")
+                or not _valid_feed_link(feed, job.url.path)
             ):
                 raise ValueError("invalid link")
             jobs[job.identity()] = job
