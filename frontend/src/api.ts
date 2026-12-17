@@ -210,6 +210,8 @@ export async function api<T>(
   const res = await fetch("/api" + path, {
     method,
     signal,
+    // Let bodyless queue submissions finish even when the document unloads.
+    keepalive: method === "POST" && body === undefined,
     headers: {
       "X-Shortlist-Client": "web",
       ...(passcode ? { "X-Shortlist-Passcode": passcode } : {}),

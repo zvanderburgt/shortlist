@@ -176,6 +176,14 @@ async def activity(
     }
 
 
+async def active_run(db: AsyncSession, owner):
+    return await db.scalar(
+        select(DiscoveryRun.id)
+        .where(DiscoveryRun.user_id == owner, DiscoveryRun.status.in_(ACTIVE))
+        .limit(1)
+    )
+
+
 @local_router.get("/listings")
 async def listings(
     q: str = Query("", max_length=120),
@@ -190,9 +198,12 @@ async def listings(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await workspace.page(
+    # Check first so a run finishing during the page query still triggers a final refresh.
+    active = await active_run(db, user.id)
+    page = await workspace.page(
         db, user.id, view, q, source, work_mode, fit, min_fit, sort, offset, decision
     )
+    return page | {"run_active": active is not None}
 
 
 @router.delete("/listings", status_code=204)
@@ -205,12 +216,7 @@ async def clear_listings(
     # between transactions fetching a board or extracting posting facts.
     owner = user.id
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
-    active = await db.scalar(
-        select(DiscoveryRun.id)
-        .where(DiscoveryRun.user_id == owner, DiscoveryRun.status.in_(ACTIVE))
-        .limit(1)
-    )
-    if active:
+    if await active_run(db, owner):
         raise HTTPException(409, "Wait for discovery and ranking to finish, then try again.")
     for model in (ListingReview, ListingGap, DiscoveryExtraction, Listing):
         await db.execute(delete(model).where(model.user_id == owner))

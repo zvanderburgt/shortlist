@@ -1,12 +1,37 @@
 import { afterEach, it, vi, expect } from "vitest";
-import { render, screen, cleanup } from "@testing-library/react";
+import { act, render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Inbox } from "./Inbox";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
+
+it("refreshes until the background run finishes", async () => {
+  vi.useFakeTimers();
+  const fetchPage = vi.fn(async () =>
+    Response.json({ items: [], more: false, run_active: false }),
+  );
+  fetchPage.mockResolvedValueOnce(
+    Response.json({ items: [], more: false, run_active: true }),
+  );
+  vi.stubGlobal("fetch", fetchPage);
+  render(<Inbox />);
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  await advance(200);
+  expect(screen.getByText(/refresh automatically/)).toBeTruthy();
+  await advance(5000);
+  await advance(200);
+  expect(screen.queryByText(/refresh automatically/)).toBeNull();
+  await advance(10000);
+  expect(fetchPage).toHaveBeenCalledTimes(2);
+});
+
 it("confirms clearing all pages and hides the action in read-only mode", async () => {
   const user = userEvent.setup();
   const deleted: string[] = [];

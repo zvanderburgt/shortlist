@@ -26,6 +26,7 @@ const defaults = {
 };
 type Evidence = { id: string; context: string; text: string; alias: boolean };
 type Page = {
+  run_active: boolean;
   total?: number;
   more: boolean;
   items: {
@@ -190,7 +191,7 @@ export function Inbox({
     const params = new URLSearchParams({ view, offset: String(offset) });
     for (const [key, value] of Object.entries(filters))
       if (value) params.set(key, value);
-    const timer = setTimeout(() => {
+    let timer = window.setTimeout(() => {
       api<Page>(
         "/sources/listings?" + params,
         undefined,
@@ -204,6 +205,8 @@ export function Inbox({
             return;
           }
           set(result);
+          if (result.run_active)
+            timer = window.setTimeout(() => refresh((v) => v + 1), 5000);
         })
         .catch(() => {
           if (!controller.signal.aborted) fail(true);
@@ -221,6 +224,11 @@ export function Inbox({
     <section className="card stack">
       <div className="spread">
         <h2>Discovered jobs</h2>
+        {data?.run_active && (
+          <small role="status">
+            Discovery or ranking is in progress. Results refresh automatically.
+          </small>
+        )}
         <div className="row">
           <button
             className="secondary"

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 from sqlalchemy import select
 
@@ -72,6 +73,26 @@ async def test_manual_and_scheduled_runs(test_env, monkeypatch):
         assert (await client.get(runs)).json()["runs"][0]["error_code"] == "no_enabled_sources"
         assert (await client.put(url, json=prefs | {"schedule": {"enabled": False}})).is_success
         assert (await client.get(runs)).json()["next_at"] is None
+
+
+async def test_runs_finish_after_client_disconnects(test_env, monkeypatch):
+    factory, owner, other, settings = test_env
+    monkeypatch.setattr("app.jobs.boards.Boards.fetch", AsyncMock(return_value=({}, 0, {})))
+    ctx = {"factory": factory, "redis": AsyncMock()}
+    listings = "/api/sources/listings"
+    for endpoint in ("runs", "rank"):
+        async with _make_client_for_user(factory, owner, settings) as client:
+            uid = (await client.post("/api/sources/" + endpoint)).json()["id"]
+            assert (await client.get(listings)).json()["run_active"]
+        async with _make_client_for_user(factory, other, settings) as client:
+            assert not (await client.get(listings)).json()["run_active"]
+        await dispatch(ctx)
+        ctx["redis"].enqueue_job.assert_awaited_with("check_sources", uid, _job_id=f"check:{uid}:0")
+        await check_sources(ctx, uid)
+        async with _make_client_for_user(factory, owner, settings) as client:
+            assert not (await client.get(listings)).json()["run_active"]
+        async with factory() as db:
+            assert (await db.get(DiscoveryRun, UUID(uid))).status == "completed"
 
 
 async def test_abandoned_attempt_is_retried_once(test_env):

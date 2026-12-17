@@ -102,6 +102,14 @@ it("saves a local schedule, queues a check and shows its result", async () => {
   });
   await user.click(screen.getByRole("button", { name: "Run now" }));
   await screen.findByText("Manual · completed");
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/sources/runs",
+    expect.objectContaining({
+      method: "POST",
+      keepalive: true,
+      signal: undefined,
+    }),
+  );
   expect(screen.getByText(/4 boards · 2 feeds/)).toBeTruthy();
 });
 
