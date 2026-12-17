@@ -149,7 +149,20 @@ class ScoreView(BaseModel):
     scored_at: datetime
 
 
+class Dismissal(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    note: str = Field(default="", max_length=500)
+    lower: Literal["title", "company"] | None = None
+
+
+class ApplicationUpdate(BaseModel):
+    state: Literal["in_progress", "completed", "dismissed"]
+    dismissal: Dismissal | None = None
+
+
 class JobView(BaseModel):
+    application_state: Literal["in_progress", "completed", "dismissed"]
+    dismissal: Dismissal | None
     package_built: bool = False
     id: uuid.UUID
     title: str

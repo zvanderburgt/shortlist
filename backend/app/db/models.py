@@ -200,7 +200,12 @@ class Job(Base):
     """Sanitized, deduplicated job posting isolated per user."""
 
     __tablename__ = "jobs"
+    application_state: Mapped[str] = mapped_column(String(16), server_default="in_progress")
+    dismissal: Mapped[dict | None] = mapped_column(JSONBType)
     __table_args__ = (
+        CheckConstraint(
+            "application_state IN ('in_progress','completed','dismissed')", name="application_state"
+        ),
         UniqueConstraint(
             "user_id",
             "canonical_url_hash",
@@ -443,6 +448,7 @@ class ListingReview(Base):
     """One decision per owner and duplicate group, independent of source refreshes."""
 
     __tablename__ = "listing_reviews"
+    dismissal: Mapped[dict | None] = mapped_column(JSONBType)
     user_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )

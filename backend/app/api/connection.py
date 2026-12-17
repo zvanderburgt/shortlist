@@ -23,9 +23,11 @@ from app.llm.connection import (
     candidate,
     credentials,
     independent_deep,
+    library,
     provider_list,
     public,
     resolve,
+    tested_ids,
 )
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.ledger import LlmBudgetLedger
@@ -162,13 +164,34 @@ async def connect(
     factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
 ):
     body = await parse(request, Connection)
-    current, _ = resolve(user, base)
+    current, problem = resolve(user, base)
     cfg = candidate(current, body)
+    old, new = library(current), library(cfg)
+    trusted = set()
+    if not problem:
+        for key in tested_ids(old) & new.providers.keys() & old.providers.keys():
+            previous = old.providers[key]
+            proposed = new.providers[key]
+            # Compare actual server-side credentials, never a client-supplied trust flag.
+            if (
+                previous.model_copy(
+                    update={"llm_model_pricing_json": proposed.llm_model_pricing_json}
+                )
+                == proposed
+            ):
+                trusted.add(key)
+    selections = []
+    for slot, key in (("fast", new.fast_id), ("deep", new.deep_id)):
+        if key not in trusted:
+            selections.append(
+                (slot, getattr(cfg, f"llm_{slot}_model"), getattr(cfg, f"llm_{slot}_thinking"))
+            )
+    if selections and not body.consent:
+        raise HTTPException(422, "Confirm the model test for new or changed connections.")
+    # This library is persisted only after all required probes succeed.
+    if cfg.provider_library:
+        cfg.provider_library.tested_ids = sorted(trusted | {new.fast_id, new.deep_id})
     await db.commit()
-    selections = [
-        ("fast", cfg.llm_fast_model, cfg.llm_fast_thinking),
-        ("deep", cfg.llm_deep_model, cfg.llm_deep_thinking),
-    ]
     catalogs = {}
     for slot, mid, mode in selections:
         route = cfg.for_slot(slot)

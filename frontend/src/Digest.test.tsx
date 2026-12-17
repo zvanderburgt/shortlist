@@ -103,10 +103,12 @@ it("keeps the scheduled report separate from current inbox results", async () =>
   );
   const browse = vi.fn();
   render(<MorningDigest browse={browse} />);
-  await user.click(await screen.findByText(/Top matches/));
+  await screen.findByText(/Top matches/);
   expect(screen.getByText(/budget cap reached/)).toBeTruthy();
   await user.click(screen.getByText("Review discovered jobs"));
-  expect(browse).toHaveBeenCalledOnce();
+  expect(browse).toHaveBeenCalledWith(undefined, 50);
   await user.click(screen.getByText("Preview last 24 hours"));
-  expect(screen.getByText(/0 new matches/)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /0 Matches scoring 50/ }),
+  ).toBeTruthy();
 });

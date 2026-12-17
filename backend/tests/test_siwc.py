@@ -553,7 +553,7 @@ async def test_existing_browser_registration_follows_assignments_without_login(w
             assert check.json()["fast_id"] == fast and check.json()["deep_id"] == deep
             assert set(check.json()["providers"]) == set(sources)
             assert KEY not in check.text and ACCESS not in check.text
-        assert chat.call_count == 3 and probe.call_count == 2
+        assert chat.call_count == 1 and probe.call_count == 1
         for route, secret in [(catalog, ACCESS), (chat, ACCESS), (probe, KEY)]:
             assert all(
                 call.request.headers["Authorization"] == "Bearer " + secret for call in route.calls

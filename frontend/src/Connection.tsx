@@ -49,6 +49,7 @@ interface ProviderInfo {
 
 export interface ConnectionInfo extends ProviderInfo {
   providers?: Record<string, ProviderInfo>;
+  tested_ids?: string[];
   fast_id?: string;
   deep_id?: string;
   ready: boolean;
@@ -722,6 +723,22 @@ export function Connection({
     return choices[slot + assigned[slot]] ?? { id: "", mode: "default" };
   }
 
+  const needsTest = slots.some((slot) => {
+    const e = selected(slot);
+    const known = initial.tested_ids ?? [
+      initial.fast_id ?? "p1",
+      initial.deep_id ?? "p1",
+    ];
+    return (
+      !initial.ready ||
+      !known.includes(e.id) ||
+      !e.original ||
+      !!e.secret.trim() ||
+      e.local !== e.original.llm_keyless_local ||
+      e.url !== entry(e.id, e.original).url ||
+      e.registration !== (e.original.registration ?? undefined)
+    );
+  });
   const blocked = slots.some((slot) => {
     const e = selected(slot),
       value = selection(slot);
@@ -894,7 +911,8 @@ export function Connection({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (consent && !testing && !blocked) void connect(e.currentTarget);
+            if ((!needsTest || consent) && !testing && !blocked)
+              void connect(e.currentTarget);
           }}
           onChange={(e) => {
             if (e.target.getAttribute("name") !== "consent") allow(false);
@@ -1175,22 +1193,25 @@ export function Connection({
                 {Number(requests) === 0
                   ? "Your daily request cap is zero. Enter a positive cap to enable testing. "
                   : ""}
-                All limits must be positive. Tests count against the limits
-                shown and send a short JSON check without your profile or
-                resume.
+                All limits must be positive.{" "}
+                {needsTest
+                  ? "Connection tests use a short JSON request and count against these limits."
+                  : "Saving these changes uses no model tokens."}
               </small>
             </div>
 
-            <label className="check">
-              <input
-                type="checkbox"
-                name="consent"
-                checked={consent}
-                onChange={(e) => allow(e.target.checked)}
-              />
-              I agree to test each provider’s distinct model and thinking
-              combination once and save only if both pass.
-            </label>
+            {needsTest && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  name="consent"
+                  checked={consent}
+                  onChange={(e) => allow(e.target.checked)}
+                />
+                I agree to test each selected model and thinking combination on
+                new or changed connections before saving.
+              </label>
+            )}
 
             {error && (
               <div className="warning" role="alert">
@@ -1204,8 +1225,18 @@ export function Connection({
                   Cancel
                 </button>
               )}
-              <button disabled={blocked || !consent || Number(requests) <= 0}>
-                {testing ? "Testing connection…" : "Test & save"}
+              <button
+                disabled={
+                  blocked || (needsTest && !consent) || Number(requests) <= 0
+                }
+              >
+                {needsTest
+                  ? testing
+                    ? "Testing connection…"
+                    : "Test & save"
+                  : testing
+                    ? "Saving…"
+                    : "Save changes"}
               </button>
             </div>
           </fieldset>

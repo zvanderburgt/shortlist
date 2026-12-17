@@ -120,7 +120,7 @@ export function MorningDigest({
   browse,
   readOnly,
 }: {
-  browse: (decision?: "watch") => void;
+  browse: (decision?: "watch", minFit?: number) => void;
   readOnly?: boolean;
 }) {
   const { data, reload, failed } = useDigest<{
@@ -148,10 +148,20 @@ export function MorningDigest({
           {date(report.start)} – {date(report.end)}
         </small>
       </div>
-      <strong>
-        {report.matches} new {report.matches === 1 ? "match" : "matches"}{" "}
-        scoring {report.min_fit}+ · {report.new} new jobs
-      </strong>
+      <div className="digest-totals">
+        <button onClick={() => browse()}>
+          <strong>{report.new}</strong>New jobs
+        </button>
+        <button onClick={() => browse(undefined, report.min_fit)}>
+          <strong>{report.matches}</strong>Matches scoring {report.min_fit}+
+        </button>
+        {report.watch_count !== undefined && (
+          <button onClick={() => browse("watch")}>
+            <strong>{report.watch_count}</strong>
+            <span>Watch for review</span>
+          </button>
+        )}
+      </div>
       <small>
         {report.fetched} listings checked · Workspace usage{" "}
         {report.tokens.toLocaleString()} tokens · {cost(String(report.usd))} USD
@@ -168,17 +178,17 @@ export function MorningDigest({
         </p>
       )}
       {!!report.top.length && (
-        <details>
+        <details open>
           <summary>
             Top matches ({report.top.length})<ChevronDown size={16} />
           </summary>
           <Recommendations items={report.top} />
-          <button onClick={() => browse()}>Review discovered jobs</button>
+          <button onClick={() => browse(undefined, report.min_fit)}>
+            Review discovered jobs
+          </button>
         </details>
       )}
-      {report.watch_count !== undefined && (
-        <strong>Watch · {report.watch_count} for review</strong>
-      )}
+
       {!!report.watch?.length && (
         <details>
           <summary>
@@ -249,8 +259,21 @@ const zones = Intl.supportedValuesOf?.("timeZone") ?? [
   Intl.DateTimeFormat().resolvedOptions().timeZone,
 ];
 const path = "/digests/settings";
-export function DigestSettings({ run }: { run: Run }) {
+export function DigestSettings({
+  run,
+  expanded,
+}: {
+  run: Run;
+  expanded?: boolean;
+}) {
   const [loaded, load] = useState(false);
+  if (expanded)
+    return (
+      <section className="card stack">
+        <h2>Morning digest &amp; email</h2>
+        <Settings run={run} />
+      </section>
+    );
   return (
     <details
       className="card"

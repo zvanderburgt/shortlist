@@ -60,7 +60,6 @@ function Export({ variant }: { variant: Variant }) {
 export function Tailor({
   data,
   job,
-  choose,
   run,
   active,
   jobs,
@@ -69,7 +68,6 @@ export function Tailor({
   markBuilt: (id: string) => void;
   data: Data;
   job: string;
-  choose: (id: string) => void;
   run: Run;
   active: boolean;
   jobs: () => void;
@@ -109,214 +107,185 @@ export function Tailor({
   const verified = data.claims.filter((c) => c.verified_by_user).length;
   return (
     <div className="stack">
-      {!data.jobs.length ? (
-        <div className="card stack">
-          <h2>Start with a job</h2>
-          <p>Choose a posting to tailor a resume using confirmed experience.</p>
-          <div>
-            <button onClick={jobs}>
-              Go to jobs <ArrowRight size={16} />
-            </button>
-          </div>
-        </div>
-      ) : (
-        <>
-          <section className="card stack">
-            <label>
-              Target job
-              <select
-                value={job}
-                onChange={(e) => {
-                  open();
-                  setHistory([]);
-                  choose(e.target.value);
-                }}
+      <div className="spread">
+        <button className="secondary" onClick={jobs}>
+          Back to application
+        </button>
+        <strong>
+          {data.jobs.find((j) => j.id === job)?.title} ·{" "}
+          {data.jobs.find((j) => j.id === job)?.company}
+        </strong>
+      </div>
+      <section className="card stack">
+        {job && (
+          <>
+            <p>
+              {verified
+                ? "Send the posting and confirmed profile details without contact information to the deep model for a new draft. Review each change before exporting."
+                : "Confirm a detail in My Profile before generating a draft."}
+            </p>
+            <div className="spread">
+              <button
+                disabled={!verified}
+                onClick={() =>
+                  run("Tailoring resume", async () =>
+                    store(await api<Variant>("/jobs/" + job + "/tailor", {})),
+                  )
+                }
               >
-                <option value="">Choose a job</option>
-                {data.jobs.map((j) => (
-                  <option key={j.id} value={j.id}>
-                    {j.title} · {j.company}
+                Generate draft <ArrowRight size={16} />
+              </button>
+              <label>
+                Variant history
+                <select
+                  value={variant?.id || ""}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (!id) open();
+                    else
+                      run("Opening variant", async () =>
+                        open(await api<Variant>("/variants/" + id)),
+                      );
+                  }}
+                >
+                  <option value="">
+                    {history.length ? "Choose version" : "No versions yet"}
                   </option>
-                ))}
-              </select>
-            </label>
-            {job && (
-              <>
-                <p>
-                  {verified
-                    ? "Send the posting and confirmed profile details without contact information to the deep model for a new draft. Review each change before exporting."
-                    : "Confirm a detail in My Profile before generating a draft."}
-                </p>
-                <div className="spread">
-                  <button
-                    disabled={!verified}
-                    onClick={() =>
-                      run("Tailoring resume", async () =>
-                        store(
-                          await api<Variant>("/jobs/" + job + "/tailor", {}),
-                        ),
-                      )
-                    }
-                  >
-                    Generate draft <ArrowRight size={16} />
-                  </button>
+                  {history.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      v{v.version_num} · {v.kind} · {date(v.created_at)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </>
+        )}
+      </section>
+      {variant && (
+        <>
+          <h2>
+            {variant.kind === "draft" ? "Review suggestions" : "ATS export"} · v
+            {variant.version_num}
+          </h2>
+          <p>
+            Profile v{variant.profile_version} · {date(variant.created_at)}
+          </p>
+          {variant.kind === "export" ? (
+            <Export key={variant.id} variant={variant} />
+          ) : (
+            <>
+              {variant.gap_flags_json.length > 0 && (
+                <div className="warning">
+                  <strong>Gaps to review</strong>
+                  {variant.gap_flags_json.map((g, i) => (
+                    <div key={i}>{readable(g)}</div>
+                  ))}
+                </div>
+              )}
+              {variant.validation_report_json.bullets.map((b) => (
+                <article className="card stack" key={b.id}>
+                  <div className="spread">
+                    <h3>
+                      {b.id === "summary" ? "Summary · " : ""}
+                      {b.employer_or_context}
+                    </h3>
+                    <span className="tag">{b.id}</span>
+                  </div>
+                  <div className="columns">
+                    <div>
+                      <span className="eyebrow">Original evidence</span>
+                      {b.originals.map((c, i) => (
+                        <div key={i}>
+                          {c.claim_text}
+                          <small className="block">
+                            {c.employer_or_context} · {c.id}
+                          </small>
+                        </div>
+                      ))}
+                      {!b.originals.length && <p>No confirmed source</p>}
+                    </div>
+                    <div>
+                      <span className="eyebrow">Proposed</span>
+                      <div>{b.proposed_text}</div>
+                    </div>
+                  </div>
+                  {!b.eligible && (
+                    <div className="row warning">
+                      <ShieldAlert size={18} />
+                      Blocked · {b.issues.map(readable).join(", ")}
+                    </div>
+                  )}
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      disabled={!b.eligible || stale}
+                      checked={ids.includes(b.id)}
+                      onChange={(e) =>
+                        select(
+                          e.target.checked
+                            ? [...ids, b.id]
+                            : ids.filter((id) => id !== b.id),
+                        )
+                      }
+                    />
+                    Approve {b.id} for export
+                  </label>
+                </article>
+              ))}
+              {stale ? (
+                <div className="warning">
+                  Evidence has changed. Review your experience and generate a
+                  new draft.
+                </div>
+              ) : (
+                <div className="card stack">
                   <label>
-                    Variant history
+                    Local contact header
                     <select
-                      value={variant?.id || ""}
-                      onChange={(e) => {
-                        const id = e.target.value;
-                        if (!id) open();
-                        else
-                          run("Opening variant", async () =>
-                            open(await api<Variant>("/variants/" + id)),
-                          );
-                      }}
+                      value={contact}
+                      onChange={(e) => setContact(e.target.value)}
                     >
-                      <option value="">
-                        {history.length ? "Choose version" : "No versions yet"}
-                      </option>
-                      {history.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          v{v.version_num} · {v.kind} · {date(v.created_at)}
+                      <option value="">No contact details</option>
+                      {data.docs.map((d) => (
+                        <option key={d.source_doc_id} value={d.source_doc_id}>
+                          {docName(d)}
                         </option>
                       ))}
                     </select>
                   </label>
+                  <div className="spread">
+                    <p>
+                      {ids.length} selected · Only approved text will appear.
+                    </p>
+                    <button
+                      disabled={!ids.length}
+                      onClick={() =>
+                        run("Checking evidence", async () => {
+                          try {
+                            store(
+                              await api<Variant>(
+                                "/variants/" + variant.id + "/render",
+                                {
+                                  approved_bullet_ids: ids,
+                                  contact_source_doc_id: contact || null,
+                                },
+                              ),
+                            );
+                          } catch (e) {
+                            if (e instanceof ApiError && e.status === 409) {
+                              select([]);
+                              setStale(true);
+                            }
+                            throw e;
+                          }
+                        })
+                      }
+                    >
+                      Create export <ArrowRight size={16} />
+                    </button>
+                  </div>
                 </div>
-              </>
-            )}
-          </section>
-          {variant && (
-            <>
-              <h2>
-                {variant.kind === "draft" ? "Review suggestions" : "ATS export"}{" "}
-                · v{variant.version_num}
-              </h2>
-              <p>
-                Profile v{variant.profile_version} · {date(variant.created_at)}
-              </p>
-              {variant.kind === "export" ? (
-                <Export key={variant.id} variant={variant} />
-              ) : (
-                <>
-                  {variant.gap_flags_json.length > 0 && (
-                    <div className="warning">
-                      <strong>Gaps to review</strong>
-                      {variant.gap_flags_json.map((g, i) => (
-                        <div key={i}>{readable(g)}</div>
-                      ))}
-                    </div>
-                  )}
-                  {variant.validation_report_json.bullets.map((b) => (
-                    <article className="card stack" key={b.id}>
-                      <div className="spread">
-                        <h3>
-                          {b.id === "summary" ? "Summary · " : ""}
-                          {b.employer_or_context}
-                        </h3>
-                        <span className="tag">{b.id}</span>
-                      </div>
-                      <div className="columns">
-                        <div>
-                          <span className="eyebrow">Original evidence</span>
-                          {b.originals.map((c, i) => (
-                            <div key={i}>
-                              {c.claim_text}
-                              <small className="block">
-                                {c.employer_or_context} · {c.id}
-                              </small>
-                            </div>
-                          ))}
-                          {!b.originals.length && <p>No confirmed source</p>}
-                        </div>
-                        <div>
-                          <span className="eyebrow">Proposed</span>
-                          <div>{b.proposed_text}</div>
-                        </div>
-                      </div>
-                      {!b.eligible && (
-                        <div className="row warning">
-                          <ShieldAlert size={18} />
-                          Blocked · {b.issues.map(readable).join(", ")}
-                        </div>
-                      )}
-                      <label className="check">
-                        <input
-                          type="checkbox"
-                          disabled={!b.eligible || stale}
-                          checked={ids.includes(b.id)}
-                          onChange={(e) =>
-                            select(
-                              e.target.checked
-                                ? [...ids, b.id]
-                                : ids.filter((id) => id !== b.id),
-                            )
-                          }
-                        />
-                        Approve {b.id} for export
-                      </label>
-                    </article>
-                  ))}
-                  {stale ? (
-                    <div className="warning">
-                      Evidence has changed. Review your experience and generate
-                      a new draft.
-                    </div>
-                  ) : (
-                    <div className="card stack">
-                      <label>
-                        Local contact header
-                        <select
-                          value={contact}
-                          onChange={(e) => setContact(e.target.value)}
-                        >
-                          <option value="">No contact details</option>
-                          {data.docs.map((d) => (
-                            <option
-                              key={d.source_doc_id}
-                              value={d.source_doc_id}
-                            >
-                              {docName(d)}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <div className="spread">
-                        <p>
-                          {ids.length} selected · Only approved text will
-                          appear.
-                        </p>
-                        <button
-                          disabled={!ids.length}
-                          onClick={() =>
-                            run("Checking evidence", async () => {
-                              try {
-                                store(
-                                  await api<Variant>(
-                                    "/variants/" + variant.id + "/render",
-                                    {
-                                      approved_bullet_ids: ids,
-                                      contact_source_doc_id: contact || null,
-                                    },
-                                  ),
-                                );
-                              } catch (e) {
-                                if (e instanceof ApiError && e.status === 409) {
-                                  select([]);
-                                  setStale(true);
-                                }
-                                throw e;
-                              }
-                            })
-                          }
-                        >
-                          Create export <ArrowRight size={16} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </>
               )}
             </>
           )}

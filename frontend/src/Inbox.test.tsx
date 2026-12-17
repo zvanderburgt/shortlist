@@ -174,6 +174,7 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
   await click("Save");
   await click("Saved");
   await click("Dismiss");
+  await click("Confirm dismissal");
   await click("Dismissed");
   await click("Restore to inbox");
   await click("Inbox");

@@ -87,6 +87,9 @@ it("saves a local schedule, queues a check and shows its result", async () => {
     }),
   );
   render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(
+    await screen.findByRole("button", { name: "Search & schedules" }),
+  );
   await screen.findByText("Worker online");
   await user.click(screen.getByLabelText("Daily schedule"));
   await user.selectOptions(screen.getByLabelText("Time zone"), "UTC");
@@ -201,6 +204,9 @@ it("shows the inherited next run and saves, pauses and removes a weekday board o
     }),
   );
   render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(
+    await screen.findByRole("button", { name: "Search & schedules" }),
+  );
   await user.selectOptions(
     await screen.findByLabelText("Board or source"),
     board.url,

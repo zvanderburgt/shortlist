@@ -474,10 +474,18 @@ async def test_migrate_split_credentials_keep_unused_and_isolate_saved_keys(work
         saved = await client.post("/api/connection", json=body)
         assert saved.status_code == 200, saved.text
         assert [c.request.headers["authorization"] for c in probe.calls] == [
-            "Bearer " + k for k in (KEY, second, second, KEY)
+            "Bearer " + k for k in (KEY, second)
         ]
-        assert "x-private" not in probe.calls[2].request.headers
-        assert probe.calls[3].request.headers["x-private"] == "fast-header"
+        assert "x-private" not in probe.calls[1].request.headers
+        assert probe.calls[0].request.headers["x-private"] == "fast-header"
+        assert saved.json()["tested_ids"] == ["p1", "p2"]
+        untested = body | {"fast_id": "p3", "consent": False}
+        assert (await client.post("/api/connection", json=untested)).status_code == 422
+        assert len(probe.calls) == 2
+        activated = await client.post("/api/connection", json=untested | {"consent": True})
+        assert activated.is_success
+        assert len(probe.calls) == 3
+        assert probe.calls.last.request.headers["authorization"] == "Bearer " + third
         listing = router.get(URL + "/models").respond(json={"data": [{"id": "any"}]})
         result = await client.post(DISCOVER, json={"llm_base_url": URL, "saved_id": "p3"})
         assert result.status_code == 200
@@ -553,3 +561,25 @@ async def test_discovery_reads_during_model_setup_require_auth(workspace, test_e
             await client.put(f"{paths[0]}/{row['id']}/review", json={"state": "saved"})
         ).status_code == 428
         assert not router.calls
+
+
+async def test_saved_provider_changes_skip_probes_until_credentials_change(workspace):
+    new, _ = workspace
+    async with new() as client, respx.mock() as router:
+        probe = router.post(URL + "/chat/completions").mock(return_value=response({"ok": True}))
+        path = "/api/connection"
+        assert (await client.post(path, json=BODY)).is_success
+        changed = BODY | {
+            "api_key": "",
+            "consent": False,
+            "llm_fast_model": "other",
+            "max_daily_tokens": 12345,
+        }
+        result = await client.post(path, json=changed)
+        assert result.is_success
+        assert result.json()["max_daily_tokens"] == 12345
+        assert result.json()["llm_fast_model"] == "other"
+        assert (
+            await client.post(path, json=changed | {"api_key": "another-key"})
+        ).status_code == 422
+        assert len(router.calls) == probe.call_count == 2

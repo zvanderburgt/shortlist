@@ -1186,3 +1186,76 @@ dialog.provider-dialog-wide {
     grid-column: 1 / -1;
   }
 }
+
+.section-switch,
+.digest-actions,
+.digest-totals {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.section-switch {
+  background: #e8efeb;
+  padding: 4px;
+  border-radius: 14px;
+  width: fit-content;
+}
+.section-switch button {
+  flex: 1 0 auto;
+  padding: 8px 14px;
+  border: 0;
+  background: transparent;
+  color: #45655a;
+}
+.section-switch button:hover {
+  background: #f4faf6;
+}
+.section-switch button[aria-pressed="true"] {
+  background: white;
+  color: var(--green);
+  box-shadow: 0 1px 4px #19322c24;
+}
+button.posting-title,
+button.posting-title:hover {
+  padding: 0;
+  text-align: left;
+  background: transparent;
+  color: var(--green);
+  font: inherit;
+  min-height: 32px;
+}
+button.posting-title:hover {
+  text-decoration: underline;
+}
+.feedback-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.digest-actions button,
+.digest-totals button {
+  flex: 1 1 180px;
+}
+.digest-totals button {
+  display: grid;
+  justify-content: start;
+  text-align: left;
+  background: #eef5f1;
+  color: #244f40;
+  padding: 18px;
+  gap: 4px;
+}
+.digest-totals button:nth-child(2) {
+  background: #deefcf;
+}
+.digest-totals button:nth-child(3) {
+  background: #fff1d9;
+  color: #764d15;
+}
+.digest-totals button:hover {
+  border-color: currentColor;
+}
+.digest-totals strong {
+  font:
+    800 32px/1.2 "Manrope Variable",
+    sans-serif;
+}

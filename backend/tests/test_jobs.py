@@ -313,3 +313,68 @@ async def test_manual_confirmation_and_new_extracted_conflict(test_env):
         }
         assert (await client.post(POST, json=posting)).json() == saved.json()
         assert endpoint.call_count == 1
+
+
+async def test_application_archive_and_reversible_feedback(test_env):
+    from app.db.models import Listing
+    from app.jobs.discovery import store_board
+    from app.jobs.ranking import rank
+    from app.jobs.sources import CATALOG
+
+    factory, alice, bob, settings = test_env
+    async with (
+        _make_client_for_user(factory, alice, settings) as client,
+        _make_client_for_user(factory, bob, settings) as other,
+        respx.mock() as router,
+    ):
+        probe = router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            return_value=completion()
+        )
+        result = (await client.post(POST, json=BASE)).json()
+        assert result["application_state"] == "in_progress"
+        path = "/api/jobs/" + result["id"]
+        update = path + "/application"
+        assert (await other.put(update, json={"state": "completed"})).status_code == 404
+        assert (await client.put(update, json={"state": "invalid"})).status_code == 422
+        assert (await client.put(update, json={"state": "completed"})).is_success
+        assert (await client.get("/api/jobs")).json()[0]["application_state"] == "completed"
+
+        async with factory.begin() as db:
+            await store_board(
+                db,
+                alice.id,
+                CATALOG[0],
+                {
+                    "1": ManualJob(**(BASE | {"company": "Elsewhere"})),
+                    "2": ManualJob(**(BASE | {"company": "Another", "title": "Analyst"})),
+                },
+            )
+
+        async def estimates():
+            await rank(factory, alice.id)
+            async with factory() as db:
+                return {r.external_id: r for r in await db.scalars(select(Listing))}
+
+        before = await estimates()
+        feedback = {"note": "private explanation", "lower": "title"}
+        assert (
+            await client.put(update, json={"state": "dismissed", "dismissal": feedback})
+        ).is_success
+        dismissed = (await client.get(path)).json()
+        assert dismissed["dismissal"] == feedback and dismissed["score"] == result["score"]
+        lowered = await estimates()
+        assert lowered["1"].fit == before["1"].fit - 10
+        assert lowered["2"].fit == before["2"].fit
+        assert "private explanation" not in str(lowered["1"].fit_detail)
+        reopened = await client.put(update, json={"state": "in_progress"})
+        assert reopened.json()["dismissal"] is None
+        assert (await estimates())["1"].fit == before["1"].fit
+        review = "/api/sources/listings/" + str(before["2"].id) + "/review"
+        assert (
+            await client.put(review, json={"state": "dismissed", "dismissal": feedback})
+        ).is_success
+        assert (await client.get("/api/sources/listings?view=dismissed")).json()["items"][0][
+            "dismissal"
+        ] == feedback
+        assert (await other.get("/api/sources/listings?view=dismissed")).json()["total"] == 0
+        assert probe.call_count == 1

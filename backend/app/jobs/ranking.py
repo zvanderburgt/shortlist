@@ -9,7 +9,7 @@ from typing import NamedTuple
 from sqlalchemy import select, update
 
 from app.config import get_settings
-from app.db.models import CandidateProfile, Listing, ListingReview, ProfileClaim, User
+from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
 from app.jobs import gaps, handled
 from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize
 from app.jobs.decisions import evaluate, fingerprint, known_skills
@@ -209,12 +209,42 @@ def estimate(posting, ctx, today, decision=None):
     }
 
 
+def feedback_key(value):
+    return " ".join(value.casefold().split())
+
+
+async def dismissal_preferences(db, owner):
+    """Collect only explicit ranking choices. Notes never enter scoring or prompts."""
+    jobs = select(Job.title, Job.company, Job.dismissal["lower"].as_string()).where(
+        Job.user_id == owner, Job.application_state == "dismissed"
+    )
+    listings = (
+        select(
+            Listing.posting["title"].as_string(),
+            Listing.posting["company"].as_string(),
+            ListingReview.dismissal["lower"].as_string(),
+        )
+        .join(ListingReview, ListingReview.group_id == Listing.group_id)
+        .where(
+            Listing.user_id == owner,
+            ListingReview.user_id == owner,
+            ListingReview.state == "dismissed",
+        )
+    )
+    preferences = {"title": set(), "company": set()}
+    for title, company, lower in await db.execute(jobs.union_all(listings)):
+        if lower:
+            preferences[lower].add(feedback_key(title if lower == "title" else company))
+    return preferences
+
+
 async def rank(factory, owner, settings=None):
     started = time.monotonic()
     settings = settings or get_settings()
     async with factory() as db:
         ctx = await context(db, owner)
         config = await db.scalar(select(User.matching).where(User.id == owner)) or {"mode": "off"}
+        lower = await dismissal_preferences(db, owner)
         dismissed = select(ListingReview.group_id).where(
             ListingReview.user_id == owner, ListingReview.state == "dismissed"
         )
@@ -259,8 +289,14 @@ async def rank(factory, owner, settings=None):
                         example = {k: posting.get(k) for k in ("title", "company", "url")}
                         observations.append((group, result["gaps"], example))
                 detail = estimate(posting, ctx, today, result)
+                penalty = 0
+                for field, values in lower.items():
+                    if values and feedback_key(posting[field]) in values:
+                        detail["lowered_for"] = field
+                        penalty = 10
+                        break
                 local = dict(
-                    fit=-1 if detail["filters"] else detail["rules"],
+                    fit=-1 if detail["filters"] else max(0, detail["rules"] - penalty),
                     fit_detail=detail,
                     decision=result["decision"] if result else None,
                     decision_detail=result,
@@ -309,6 +345,8 @@ async def rank(factory, owner, settings=None):
             item = row["fit_detail"]
             if "similarity" in item:
                 fit = round(0.75 * item["rules"] + 25 * item["similarity"])
+                if item.get("lowered_for"):
+                    fit = max(0, fit - 10)
                 blends.append(dict(id=row["id"], fit=fit, fit_detail=item))
         async with factory.begin() as db:
             if await current(db, owner, ctx):

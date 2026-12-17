@@ -1,8 +1,9 @@
-import { Bookmark, ChevronDown, RotateCcw, X } from "lucide-react";
+import { Bookmark, ChevronDown, RotateCcw } from "lucide-react";
 import { DiscoveryHistory } from "./DiscoveryHistory";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useState } from "react";
-import { api, date, readable } from "./api";
+import { DismissJob, FeedbackNote } from "./DismissJob";
+import { Feedback, api, date, readable } from "./api";
 
 export type Posting = {
   title: string;
@@ -29,6 +30,7 @@ type Page = {
   more: boolean;
   items: {
     id: string;
+    dismissal?: Feedback | null;
     expired?: boolean;
     expires_at?: string | null;
     source_metadata?: {
@@ -57,6 +59,7 @@ type Page = {
     } | null;
     fit?: number | null;
     fit_detail?: {
+      lowered_for?: string;
       rules: number;
       filters: string[];
       points: Record<string, number>;
@@ -72,17 +75,22 @@ type Page = {
 
 export function Inbox({
   score,
+  build,
   initialDecision = "",
+  initialMinFit,
   openRanked,
 }: {
+  build?: (p: Posting) => void;
   score?: (p: Posting) => void;
-  initialDecision?: "" | "watch";
+  initialDecision?: "" | "watch" | "match";
+  initialMinFit?: number;
   openRanked?: (id: string) => void;
 }) {
   const [view, show] = useState<View>("inbox");
   const [filters, change] = useState({
     ...defaults,
     decision: initialDecision as string,
+    min_fit: initialMinFit?.toString() ?? "",
   });
   const [pending, wait] = useState(false);
   const [error, report] = useState("");
@@ -90,6 +98,7 @@ export function Inbox({
     id: string;
     title: string;
     previous: View;
+    feedback?: Feedback | null;
     target: View;
   } | null>(null);
   function filter(update: Partial<typeof defaults>) {
@@ -102,16 +111,27 @@ export function Inbox({
     title: string,
     target: View,
     reverse = false,
+    dismissal?: Feedback,
   ) {
     wait(true);
     report("");
     try {
       await api(
         "/sources/listings/" + id + "/review",
-        { state: target },
+        { state: target, dismissal },
         "PUT",
       );
-      offer(reverse ? null : { id, title, previous: view, target });
+      offer(
+        reverse
+          ? null
+          : {
+              id,
+              title,
+              previous: view,
+              target,
+              feedback: data?.items.find((item) => item.id === id)?.dismissal,
+            },
+      );
       set(
         (current) =>
           current && {
@@ -173,20 +193,10 @@ export function Inbox({
       </div>
       {score && (
         <p>
-          Save jobs for later or dismiss them. Choose Rank existing jobs in
-          Sources after profile changes. Score with Fast extracts requirements
-          and saves a detailed assessment in Ranked jobs.
+          Open a title to review the posting. Building a package starts with a
+          Fast score, then you choose when to generate a draft.
         </p>
       )}
-      <DiscoveryHistory
-        readOnly={!score}
-        changed={() => {
-          set(undefined);
-          page(0);
-          refresh((v) => v + 1);
-        }}
-      />
-      {score && <Adzuna score={score} />}
       <div className="review-views" role="group" aria-label="Review status">
         {(Object.keys(views) as View[]).map((v) => (
           <button
@@ -217,90 +227,97 @@ export function Inbox({
           onChange={(e) => filter({ q: e.target.value })}
         />
       </label>
-      <div className="review-filters">
-        <label>
-          Discovery decision
-          <select
-            value={filters.decision}
-            onChange={(e) => filter({ decision: e.target.value })}
-          >
-            <option value="">All decisions</option>
-            <option value="match">Match</option>
-            <option value="watch">Watch</option>
-            <option value="reject">Reject</option>
-          </select>
-        </label>
-        <label>
-          Source
-          <select
-            value={filters.source}
-            onChange={(e) => filter({ source: e.target.value })}
-          >
-            <option value="">All sources</option>
-            {[
-              "Greenhouse",
-              "Lever",
-              "Ashby",
-              "Workable",
-              "Dayforce",
-              "We Work Remotely",
-              "Remotive",
-              "Himalayas",
-            ].map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Work mode
-          <select
-            value={filters.work_mode}
-            onChange={(e) => filter({ work_mode: e.target.value })}
-          >
-            <option value="">All modes</option>
-            <option value="remote">Remote</option>
-            <option value="hybrid">Hybrid</option>
-            <option value="onsite">On site</option>
-          </select>
-        </label>
-        <label>
-          Estimated fit
-          <select
-            value={filters.fit}
-            onChange={(e) => filter({ fit: e.target.value, min_fit: "" })}
-          >
-            <option value="all">All results</option>
-            <option value="eligible">Passed filters</option>
-            <option value="filtered">Filtered out</option>
-            <option value="pending">Not ranked yet</option>
-          </select>
-        </label>
-        <label>
-          Minimum fit
-          <input
-            type="number"
-            min="0"
-            max="100"
-            placeholder="Any"
-            disabled={["pending", "filtered"].includes(filters.fit)}
-            value={filters.min_fit}
-            onChange={(e) => {
-              if (e.target.validity.valid) filter({ min_fit: e.target.value });
-            }}
-          />
-        </label>
-        <label>
-          Sort by
-          <select
-            value={filters.sort}
-            onChange={(e) => filter({ sort: e.target.value })}
-          >
-            <option value="fit">Best fit</option>
-            <option value="newest">Newest first</option>
-            <option value="company">Company</option>
-          </select>
-        </label>
-      </div>
+      <details open={!!initialDecision || initialMinFit !== undefined}>
+        <summary>
+          Filters &amp; sorting {filtered && " · Active"}
+          <ChevronDown size={16} />
+        </summary>
+        <div className="review-filters">
+          <label>
+            Discovery decision
+            <select
+              value={filters.decision}
+              onChange={(e) => filter({ decision: e.target.value })}
+            >
+              <option value="">All decisions</option>
+              <option value="match">Match</option>
+              <option value="watch">Watch</option>
+              <option value="reject">Reject</option>
+            </select>
+          </label>
+          <label>
+            Source
+            <select
+              value={filters.source}
+              onChange={(e) => filter({ source: e.target.value })}
+            >
+              <option value="">All sources</option>
+              {[
+                "Greenhouse",
+                "Lever",
+                "Ashby",
+                "Workable",
+                "Dayforce",
+                "We Work Remotely",
+                "Remotive",
+                "Himalayas",
+              ].map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Work mode
+            <select
+              value={filters.work_mode}
+              onChange={(e) => filter({ work_mode: e.target.value })}
+            >
+              <option value="">All modes</option>
+              <option value="remote">Remote</option>
+              <option value="hybrid">Hybrid</option>
+              <option value="onsite">On site</option>
+            </select>
+          </label>
+          <label>
+            Estimated fit
+            <select
+              value={filters.fit}
+              onChange={(e) => filter({ fit: e.target.value, min_fit: "" })}
+            >
+              <option value="all">All results</option>
+              <option value="eligible">Passed filters</option>
+              <option value="filtered">Filtered out</option>
+              <option value="pending">Not ranked yet</option>
+            </select>
+          </label>
+          <label>
+            Minimum fit
+            <input
+              type="number"
+              min="0"
+              max="100"
+              placeholder="Any"
+              disabled={["pending", "filtered"].includes(filters.fit)}
+              value={filters.min_fit}
+              onChange={(e) => {
+                if (e.target.validity.valid)
+                  filter({ min_fit: e.target.value });
+              }}
+            />
+          </label>
+          <label>
+            Sort by
+            <select
+              value={filters.sort}
+              onChange={(e) => filter({ sort: e.target.value })}
+            >
+              <option value="fit">Best fit</option>
+              <option value="newest">Newest first</option>
+              <option value="company">Company</option>
+            </select>
+          </label>
+        </div>
+      </details>
       <div className="spread">
         <small>
           {data?.total != null &&
@@ -326,7 +343,15 @@ export function Inbox({
           <button
             disabled={pending}
             className="secondary"
-            onClick={() => move(undo.id, undo.title, undo.previous, true)}
+            onClick={() =>
+              move(
+                undo.id,
+                undo.title,
+                undo.previous,
+                true,
+                undo.feedback ?? undefined,
+              )
+            }
           >
             <RotateCcw size={16} />
             Undo
@@ -359,6 +384,7 @@ export function Inbox({
           last_seen,
           fit,
           fit_detail: detail,
+          dismissal,
           decision,
           decision_detail: result,
           expired,
@@ -373,7 +399,21 @@ export function Inbox({
           <article className="inset review-job" key={id}>
             <div className="spread">
               <div>
-                <h3>{p.title}</h3>
+                <h3>
+                  <button
+                    className="posting-title"
+                    aria-controls={"posting-" + id}
+                    onClick={() => {
+                      const details = document.getElementById(
+                        "posting-" + id,
+                      ) as HTMLDetailsElement;
+                      details.open = !details.open;
+                    }}
+                  >
+                    {p.title}
+                  </button>
+                </h3>
+                <FeedbackNote feedback={dismissal} />
                 <p>
                   {[p.company, p.location, p.work_mode, source]
                     .filter(Boolean)
@@ -435,14 +475,13 @@ export function Inbox({
                   </button>
                 )}
                 {view !== "dismissed" && (
-                  <button
+                  <DismissJob
+                    title={p.title}
                     disabled={pending}
-                    className="ghost"
-                    onClick={() => move(id, p.title, "dismissed")}
-                  >
-                    <X size={16} />
-                    Dismiss
-                  </button>
+                    dismiss={(feedback) =>
+                      move(id, p.title, "dismissed", false, feedback)
+                    }
+                  />
                 )}
                 {view !== "inbox" && (
                   <button
@@ -456,7 +495,7 @@ export function Inbox({
                 )}
               </div>
             )}
-            <details>
+            <details id={"posting-" + id}>
               <summary>
                 Review match and posting <ChevronDown size={18} />
               </summary>
@@ -502,6 +541,12 @@ export function Inbox({
                       {detail.points.mode}
                       /8
                     </p>
+                    {detail.lowered_for && (
+                      <p>
+                        Dismissal preference · up to 10 points off for this{" "}
+                        {detail.lowered_for}
+                      </p>
+                    )}
                     {detail.role && <p>Closest role · {detail.role}</p>}
                     <p>
                       Shared terms · {detail.matched.join(", ") || "None found"}
@@ -563,9 +608,19 @@ export function Inbox({
                       !external_package &&
                       !expired &&
                       view !== "dismissed" && (
-                        <button onClick={() => score(p)}>
-                          Score with Fast
-                        </button>
+                        <>
+                          <button
+                            className={build ? "secondary" : ""}
+                            onClick={() => score(p)}
+                          >
+                            Score with Fast
+                          </button>
+                          {build && (
+                            <button onClick={() => build(p)}>
+                              Build application package
+                            </button>
+                          )}
+                        </>
                       )
                     ))}
                 </div>
@@ -600,6 +655,15 @@ export function Inbox({
           </button>
         </div>
       )}
+      <DiscoveryHistory
+        readOnly={!score}
+        changed={() => {
+          set(undefined);
+          page(0);
+          refresh((v) => v + 1);
+        }}
+      />
+      {score && <Adzuna score={score} />}
     </section>
   );
 }

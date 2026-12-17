@@ -74,7 +74,13 @@ interface Skills {
   matches: Record<string, string[]>;
   gaps: string[];
 }
+export interface Feedback {
+  note: string;
+  lower: "company" | "title" | null;
+}
 export interface Job {
+  application_state?: "in_progress" | "completed" | "dismissed";
+  dismissal?: Feedback | null;
   package_built?: boolean;
   id: string;
   title: string;

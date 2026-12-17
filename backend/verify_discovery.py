@@ -128,6 +128,9 @@ def main():
             f"""
             INSERT INTO users(id,email) VALUES (gen_random_uuid(),'two@example.test');
             INSERT INTO candidate_profiles(id,user_id) VALUES(gen_random_uuid(),'{OWNER}');
+            INSERT INTO jobs(id,user_id,canonical_url_hash,title,company,normalized_company,
+                             description_plain)
+            VALUES(gen_random_uuid(),'{OWNER}','manual','Analyst','Lake','lake','Manual job');
             INSERT INTO listings(id,user_id,board_url,external_id,canonical_url_hash,
                                  search_text,posting,group_id,first_seen_at)
             VALUES (gen_random_uuid(),'{OWNER}','{CATALOG[0].url}','legacy','legacy','legacy',
@@ -147,6 +150,7 @@ def main():
                 DO $$ BEGIN
                   IF (SELECT count(*) FROM listings WHERE decision IS NULL
                       AND first_seen_at='{FIRST.isoformat()}') <> 1
+                      OR (SELECT application_state FROM jobs) IS DISTINCT FROM 'in_progress'
                       OR (SELECT state FROM listing_reviews) IS DISTINCT FROM 'saved'
                       OR (SELECT report FROM daily_digests)
                          IS DISTINCT FROM '{{"matches":0}}'::jsonb

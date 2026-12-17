@@ -187,7 +187,7 @@ async def review_listing(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await workspace.decide(db, user.id, listing_id, body.state)
+    return await workspace.decide(db, user.id, listing_id, body.state, body.dismissal)
 
 
 @router.post("/adzuna")

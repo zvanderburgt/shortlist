@@ -63,8 +63,13 @@ choose OpenCode Go and DeepSeek V4.1 Flash for Fast, then your existing ChatGPT
 connection and Astra for Deep if available. Changing assignments preserves
 sign-ins. Each selection has its own model and thinking level.
 
-**Test & save** checks the selected combinations and stores the connection
-list, including unused API keys, only after both selections pass. Use
+**Test & save** checks the selected models on new or changed connections.
+Previously tested connections offer **Save changes** when you edit models,
+thinking levels, rates or limits. Swapping tested connections between Fast
+and Deep also skips model tests. A model catalog lookup can still occur.
+Changing credentials or endpoints, selecting an unused connection for the
+first time or recovering a rejected setup requires testing. Shortlist saves
+the connection list, including unused keys, after required checks pass. Use
 **Remove connection** and save to drop an API key. Sign-ins and disconnections
 take effect immediately. Disconnect a signed-in account before removing it.
 Retries and JSON repairs stay on the original provider. The two historical
@@ -214,7 +219,7 @@ secret or third-party client ID is needed.
    ID and prices manually. Enter zero only for a known free rate.
 4. Choose a positive daily request limit or click **Use 20 requests per day**.
    Expand **Token and USD limits** to review the other caps. Zero pauses access.
-   Confirm **Test & save** to send one small JSON check per distinct combination
+   On new connections, confirm **Test & save** for one small JSON check per combination
    of provider, model and thinking setting. Different modes on one model use two checks.
    Only successful checks replace the saved connection. Each attempt counts
    against your limits and may incur charges. No resume or profile is included.
@@ -407,28 +412,34 @@ Existing `AUTH_MODE=passcode` installations can continue using their passcode.
    text before extraction. Every edit clears consent.
 2. Confirm individual details under **Experience & Skills**. Edits need another review. Use **Add detail**
    to enter facts locally without a model call.
-3. **Jobs** — Paste a job posting, score it and open its matches, missing skills
-   and filtering reasons. The optional reference URL is never fetched.
-4. **Tailor** — Generate a draft or reopen one from history. Compare originals
-   and proposals and approve each desired item. Blocked items stay excluded.
-   If supporting evidence changes, generate a new draft. Optionally select
-   a local header, create the export and download Markdown or print to PDF.
-5. **Sources** — Choose public sources and follow companies from the starter
-   catalog or a supported board URL. Choose **Run now** to retrieve postings.
-   Expand a run to see new and total postings, skipped records, expired listings and errors by source.
-   In **Jobs → Discovered jobs**, search by title, company, location or work mode.
-   Expand a posting to read it or open the original listing. **Score with Fast**
-   uses the same filters, model settings and budget as pasting a job. Scored jobs
-   move to **Ranked jobs**. Discovery runs rules automatically. Optional Cloud matching uses a separate embedding key.
+3. **Jobs** opens on untouched discoveries. Select a title to read the posting,
+   save it, dismiss it or choose **Build application package**. This runs Fast
+   scoring and opens tailoring. **Score with Fast** stops at the assessment.
+   Use **Add job** to paste a job manually. The optional URL is never fetched.
+4. **Jobs → In progress** includes all scored jobs, including those saved before
+   the upgrade. Select a job and choose **Review & tailor** to generate a draft
+   or reopen one from history. Compare originals and proposals and approve each
+   desired item. Blocked items stay excluded. If supporting evidence changes,
+   generate a new draft. Optionally select a local header, create the export and
+   download Markdown or print to PDF. Return to the application to **Mark complete**
+   or **Dismiss** it. Both move it into **Archive**, where you can reopen it.
+5. **Sources → Boards & feeds** lists employer platforms, feeds and followed
+   companies. Follow from the catalog or add a supported board URL. Under
+   **Search & schedules**, choose **Run now** to retrieve postings. Expand a
+   run to see new and total postings, skipped records, expired listings and
+   errors by source. Optional Cloud matching uses a separate embedding key.
 6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
 
 ### Morning digest
 
-Open **Jobs → Morning digest** for a rolling 24-hour preview and the latest
-scheduled report. The worker creates a daily snapshot at **07:00 America/Toronto**
-by default. Under **Sources → Morning digest & email**, choose the local time,
+**Digest** opens by default on sign-in once models are connected, preferences
+are saved and at least one experience detail is confirmed. It shows the latest
+scheduled report, a rolling 24-hour preview, applications in progress, details
+awaiting confirmation and recent delivery status. Select a total to open the
+current inbox. Its contents can change after the report was created. The worker creates a daily snapshot at **07:00 America/Toronto**
+by default. Under **Sources → Digest & email**, choose the local time,
 time zone, minimum fit (default 50) and top links per section (default 5, maximum 10).
 Schedule discovery before the report. Reports wait for a pending discovery run
 and use stored scores without calling a model. The first report covers 24 hours.
@@ -464,7 +475,7 @@ your backups. Select **No account** and save to remove the stored credentials.
 means the mail server accepted the message. Transient connection failures retry
 after one and five minutes. If submission may already have succeeded, check the
 inbox manually. Changing settings cancels pending deliveries. Reports remain
-available in Jobs if mail fails.
+available in Digest if mail fails.
 
 ### Running discovery
 
@@ -475,13 +486,13 @@ All six service memory limits total 1,424 MiB. Actual usage varies and can
 be checked with `docker stats --no-stream`.
 
 Let active discovery runs finish before upgrading. The API and worker use
-schema `0017_dayforce_progress`. For a source install, run
+schema `0018_application_state`. For a source install, run
 `uv run alembic upgrade head` in `backend/` before starting either process.
 Keep the [pre-upgrade backup](#test-an-upgrade-backup) private. For rollback,
 stop the worker and follow the [recovery instructions](#upgrade-an-existing-github-checkout)
 to restore into a separate database. Downgrading drops new discovery data.
 
-In **Sources → Default schedule**, turn on discovery and choose daily or
+In **Sources → Search & schedules → Default schedule**, turn on discovery and choose daily or
 weekdays, a local time and a time zone. Choose **Save schedule**. The default
 starts off, with a suggested time of 02:30 in America/Toronto.
 
@@ -528,7 +539,7 @@ order. Use a [Greenhouse](https://docs.greenhouse.io/job-board.html),
 [Workable](https://workable.readme.io/) board root (including EU Greenhouse and
 Lever boards). Exclude tokens, job IDs and tracking parameters.
 
-**Dayforce** is available by explicit follow only. Under **Sources → Followed
+**Dayforce** is available by explicit follow only. Under **Sources → Boards & feeds → Followed
 companies**, enter the employer name and an HTTPS board or posting link on
 `jobs.dayforcehcm.com`, for example
 `https://jobs.dayforcehcm.com/en-US/mydayforce/alljobs`. Shortlist keeps the
@@ -578,9 +589,20 @@ counter. A posting reappears if seen again. A group remains visible while any
 source still lists it. A rolling feed can drop an open position, so disappearance
 does not prove that the employer closed it.
 
+### Dismissal feedback
+
+When dismissing a listing or application, you can keep a private note of up
+to 500 characters. Shortlist stores it with your decision and excludes it from
+model prompts. By default dismissal only affects that job. You can also lower
+future discovery fit for the same title or employer. Matching ignores case
+and extra spaces. The next ranking run subtracts 10 points once, with a floor
+of zero. This leaves eligibility, Match/Watch/Reject and saved scores intact.
+Restoring or reopening clears that dismissal and its note. Rerank to see the
+updated estimates.
+
 ### Review discovered jobs
 
-Use **Jobs → Discovered jobs** to review the inbox. Filter by source, work mode,
+Use **Jobs → Discovered** to review the inbox. Filter by source, work mode,
 minimum fit or ranking status. Search matches title, company, location and work
 mode. Sort by fit, newest discovery or company. Filters apply across pages and
 stay in place when you change views. **Clear filters** resets them.
@@ -607,7 +629,7 @@ grades for one profile. No extra model scoring runs during review.
 
 ### Optional Adzuna Canada search
 
-Open **Jobs → Discovered jobs → Search Adzuna Canada**. Enter your own
+Open **Jobs → Discovered → Search Adzuna Canada**. Enter your own
 [Adzuna credentials](https://developer.adzuna.com/), keywords and optional
 location over a private, encrypted connection. Review the
 [account terms and limits](https://developer.adzuna.com/docs/terms_of_service).
@@ -618,9 +640,9 @@ Open the original listing and paste its full description to score and save a job
 
 ### Automatic ranking and semantic matching
 
-Each discovery run ranks active, unscored inbox and saved listings. Choose **Sources → Rank
+Each discovery run ranks active, unscored inbox and saved listings. Choose **Sources → Search & schedules → Rank
 existing jobs** after upgrading or editing your profile to run the same ranking
-without fetching postings. Open **Jobs → Discovered jobs** and refresh once the
+without fetching postings. Open **Jobs → Discovered** and refresh once the
 run completes. Expand a result to see the estimated fit and the terms it shares
 with confirmed experience. Filters move jobs to the bottom. **Score with Fast**
 remains a separate action for extracting requirements and saving a ranked snapshot.
@@ -631,7 +653,7 @@ Unknown evidence gets partial credit. Scores are estimates. Common terms can inf
 them, and a title or description may leave seniority, salary or eligibility unclear.
 The discovery pass does not infer required versus preferred skills or pay from prose.
 
-Under **Sources → Semantic matching**, choose an independent setting.
+Under **Sources → Search & schedules → Semantic matching**, choose an independent setting.
 
 - **Off** is the default. Rules run without embedding downloads, credentials or calls.
 - **Local** downloads the pinned [Potion Base 2M](https://huggingface.co/minishlab/potion-base-2M)
@@ -657,7 +679,7 @@ Cached vectors persist across mode changes. Treat backups as private. Cloud call
 reserve request, token and estimated cost capacity against the same Ops limits as
 Fast and Deep. Go rates estimate plan consumption. The worker uses rules if the
 budget runs out, the model fails or the provider returns an incompatible vector.
-Review **Sources → Recent runs** for fallback reasons and timings.
+Review **Sources → Search & schedules → Recent runs** for fallback reasons and timings.
 
 A development smoke test on 324 saved listings with a synthetic profile took
 211 ms for rules alone, 1,149 ms for Local including model download and 218 ms
@@ -738,7 +760,7 @@ Sources or wait for the next discovery run. The inbox shows a decision and
 its reason alongside estimated fit. Watch stays available for review even
 if semantic matching fails.
 
-Under **Jobs → Discovered jobs**, use **Discovery decision** to filter by
+Under **Jobs → Discovered**, use **Discovery decision** to filter by
 Match, Watch or Reject within Inbox, Saved or Dismissed. Open **Review match
 and posting** to see core and adjacent skills, gaps at assessment, location
 warnings and the fit breakdown. Saving or dismissing a job leaves its
@@ -780,7 +802,7 @@ missing from verified experience and its aliases. Jobs that clear eligibility
 checks count even with zero core overlap. Repeated scans and copies across
 boards count once per group and skill. Expiry leaves the observation intact.
 
-Open **Jobs → Discovered jobs → Skill gap history**. Both dates include
+Open **Jobs → Discovered → Skill gap history**. Both dates include
 the entire UTC day and filter by the first observation of each gap. Expand
 a skill for up to three examples. **Still missing** checks current verified
 evidence against each original pattern. The normalized skill name identifies

@@ -50,6 +50,7 @@ function parseBulkBoards(text: string): Board[] {
 }
 
 export function Sources({ run }: { run: Run }) {
+  const [panel, setPanel] = useState("Boards & feeds");
   const [data, set] = useState<SourcesData>();
   const [query, search] = useState("");
   const [providerFilter, setProviderFilter] = useState("");
@@ -151,202 +152,245 @@ export function Sources({ run }: { run: Run }) {
   }
   return (
     <div className="stack">
-      <Discovery
-        schedule={p.schedule}
-        version={p.version}
-        targets={targets}
-        overrides={p.overrides ?? {}}
-        saveOverrides={(overrides) => save({ overrides })}
-        save={(schedule) => save({ schedule })}
-        run={run}
-      />
-      <DigestSettings run={run} />
-      <section className="card stack">
-        <div className="title">
-          <Rss size={20} />
-          <h2>Job sources</h2>
-        </div>
-        <p>
-          Employer boards and remote feeds need no API key. Changes save
-          automatically.
-        </p>
-        <div className="columns">
-          {[...providers, ...feeds].map((source) => (
-            <label key={source} className="check">
-              <input
-                type="checkbox"
-                checked={!p.disabled.includes(source)}
-                onChange={() => toggle(source)}
-              />
-              {source}
-            </label>
-          ))}
-        </div>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={p.followed_only}
-            onChange={() => save({ followed_only: !p.followed_only })}
-          />
-          Search only companies I follow
-        </label>
-        {p.followed_only && (
-          <p>
-            Remote feeds and other companies will be excluded. Follow at least
-            one company with its source enabled.
-          </p>
-        )}
-      </section>
-      <section className="card stack">
-        <div className="title">
-          <Building2 size={20} />
-          <h2>Followed companies ({p.followed.length})</h2>
-        </div>
-        {p.followed.map((b) => board(b, true))}
-        {!p.followed.length && (
-          <p>
-            Follow employers from the catalog or add their public job board.
-          </p>
-        )}
-        <form
-          className="inset stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const form = e.currentTarget,
-              fields = new FormData(form);
-            save(
-              {
-                followed: [
-                  ...p.followed,
-                  {
-                    name: String(fields.get("company")),
-                    url: String(fields.get("board")),
-                  },
-                ],
-              },
-              form,
-            );
-          }}
-        >
-          <div className="columns">
-            <label>
-              Company name
-              <input name="company" required maxLength={120} />
-            </label>
-            <label>
-              Public job board URL
-              <input
-                type="url"
-                required
-                name="board"
-                maxLength={2048}
-                placeholder="https://jobs.lever.co/company"
-              />
-            </label>
-          </div>
-          <p>
-            Paste a Greenhouse, Lever, Ashby, Workable or Dayforce board or
-            listing link. Shortlist uses the board address to query the
-            provider’s public API during discovery.
-          </p>
-          <div className="end">
-            <button>
-              <Plus size={16} />
-              Follow company
+      <div className="section-switch" role="group" aria-label="Source settings">
+        {["Boards & feeds", "Search & schedules", "Digest & email"].map(
+          (name) => (
+            <button
+              key={name}
+              className="secondary"
+              aria-pressed={panel === name}
+              onClick={() => setPanel(name)}
+            >
+              {name}
             </button>
+          ),
+        )}
+      </div>
+      <div hidden={panel !== "Search & schedules"}>
+        <Discovery
+          schedule={p.schedule}
+          version={p.version}
+          targets={targets}
+          overrides={p.overrides ?? {}}
+          saveOverrides={(overrides) => save({ overrides })}
+          save={(schedule) => save({ schedule })}
+          run={run}
+        />
+      </div>
+      <div hidden={panel !== "Digest & email"}>
+        {panel === "Digest & email" && <DigestSettings run={run} expanded />}
+      </div>
+      <div className="stack" hidden={panel !== "Boards & feeds"}>
+        <div className="info">
+          {p.followed_only
+            ? "Following only"
+            : "Catalog and followed companies"}{" "}
+          ·{" "}
+          {
+            targets
+              .slice(providers.length + feeds.length)
+              .filter((t) => !t.excluded).length
+          }{" "}
+          active boards ·{" "}
+          {
+            targets
+              .slice(providers.length, providers.length + feeds.length)
+              .filter((t) => !t.excluded).length
+          }{" "}
+          remote feeds
+        </div>
+        <section className="card stack">
+          <div className="title">
+            <Rss size={20} />
+            <h2>Job sources</h2>
           </div>
-        </form>
-        <details className="inset stack">
-          <summary>Bulk import boards</summary>
+          <p>
+            Employer boards and remote feeds need no API key. Changes save
+            automatically.
+          </p>
+          <div className="columns">
+            {[providers, feeds].map((options, i) => (
+              <div key={i} className="stack">
+                <h3>{i === 0 ? "Employer platforms" : "Remote feeds"}</h3>
+                {options.map((source) => (
+                  <label key={source} className="check">
+                    <input
+                      type="checkbox"
+                      checked={!p.disabled.includes(source)}
+                      onChange={() => toggle(source)}
+                    />
+                    {source}
+                  </label>
+                ))}
+              </div>
+            ))}
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={p.followed_only}
+              onChange={() => save({ followed_only: !p.followed_only })}
+            />
+            Search only companies I follow
+          </label>
+          {p.followed_only && (
+            <p>
+              Remote feeds and other companies will be excluded. Follow at least
+              one company with its source enabled.
+            </p>
+          )}
+        </section>
+        <section className="card stack">
+          <div className="title">
+            <Building2 size={20} />
+            <h2>Followed companies ({p.followed.length})</h2>
+          </div>
+          {p.followed.map((b) => board(b, true))}
+          {!p.followed.length && (
+            <p>
+              Follow employers from the catalog or add their public job board.
+            </p>
+          )}
           <form
-            className="stack"
+            className="inset stack"
             onSubmit={(e) => {
               e.preventDefault();
-              const parsed = parseBulkBoards(bulk);
-              const existing = new Set(p.followed.map((b) => b.url));
-              const added: Board[] = [];
-              for (const item of parsed) {
-                if (!existing.has(item.url)) {
-                  existing.add(item.url);
-                  added.push(item);
-                }
-              }
-              if (!added.length) {
-                setBulkNote(
-                  "No new HTTPS board URLs found. Paste one URL per line.",
-                );
-                return;
-              }
-              setBulkNote("");
-              run("Importing companies", async () => {
-                const result = await api<SourcesData>(
-                  "/sources",
-                  { ...p, followed: [...p.followed, ...added] },
-                  "PUT",
-                );
-                set(result);
-                setBulk("");
-              });
+              const form = e.currentTarget,
+                fields = new FormData(form);
+              save(
+                {
+                  followed: [
+                    ...p.followed,
+                    {
+                      name: String(fields.get("company")),
+                      url: String(fields.get("board")),
+                    },
+                  ],
+                },
+                form,
+              );
             }}
           >
-            <label>
-              Board links (one per line)
-              <textarea
-                rows={4}
-                value={bulk}
-                onChange={(e) => setBulk(e.target.value)}
-                placeholder={
-                  "Acme, https://job-boards.greenhouse.io/acme\nhttps://jobs.ashbyhq.com/example"
-                }
-              />
-            </label>
+            <div className="columns">
+              <label>
+                Company name
+                <input name="company" required maxLength={120} />
+              </label>
+              <label>
+                Public job board URL
+                <input
+                  type="url"
+                  required
+                  name="board"
+                  maxLength={2048}
+                  placeholder="https://jobs.lever.co/company"
+                />
+              </label>
+            </div>
             <p>
-              Enter <code>Company, https://...</code> or just a board URL (the
-              company name is inferred from the board slug).
+              Paste a Greenhouse, Lever, Ashby, Workable or Dayforce board or
+              listing link. Shortlist uses the board address to query the
+              provider’s public API during discovery.
             </p>
-            {bulkNote && <p role="alert">{bulkNote}</p>}
             <div className="end">
-              <button type="submit">Import boards</button>
+              <button>
+                <Plus size={16} />
+                Follow company
+              </button>
             </div>
           </form>
-        </details>
-        <h3>
-          Employer catalog ({filtered.length} of {available.length})
-        </h3>
-        {!p.followed_only && (
-          <p>
-            All catalog companies with an enabled source are already searched
-            automatically. Follow companies to keep them if you switch to
-            “Search only companies I follow”.
-          </p>
-        )}
-        <div className="columns">
-          <label>
-            Find a company
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => search(e.target.value)}
-            />
-          </label>
-          <label>
-            Provider
-            <select
-              value={providerFilter}
-              onChange={(e) => setProviderFilter(e.target.value)}
+          <details className="inset stack">
+            <summary>Bulk import boards</summary>
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const parsed = parseBulkBoards(bulk);
+                const existing = new Set(p.followed.map((b) => b.url));
+                const added: Board[] = [];
+                for (const item of parsed) {
+                  if (!existing.has(item.url)) {
+                    existing.add(item.url);
+                    added.push(item);
+                  }
+                }
+                if (!added.length) {
+                  setBulkNote(
+                    "No new HTTPS board URLs found. Paste one URL per line.",
+                  );
+                  return;
+                }
+                setBulkNote("");
+                run("Importing companies", async () => {
+                  const result = await api<SourcesData>(
+                    "/sources",
+                    { ...p, followed: [...p.followed, ...added] },
+                    "PUT",
+                  );
+                  set(result);
+                  setBulk("");
+                });
+              }}
             >
-              <option value="">All providers</option>
-              {providers.map((prov) => (
-                <option key={prov} value={prov}>
-                  {prov}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {filtered.map((b) => board(b, false))}
-        {!filtered.length && <p>No other companies match.</p>}
-      </section>
+              <label>
+                Board links (one per line)
+                <textarea
+                  rows={4}
+                  value={bulk}
+                  onChange={(e) => setBulk(e.target.value)}
+                  placeholder={
+                    "Acme, https://job-boards.greenhouse.io/acme\nhttps://jobs.ashbyhq.com/example"
+                  }
+                />
+              </label>
+              <p>
+                Enter <code>Company, https://...</code> or just a board URL (the
+                company name is inferred from the board slug).
+              </p>
+              {bulkNote && <p role="alert">{bulkNote}</p>}
+              <div className="end">
+                <button type="submit">Import boards</button>
+              </div>
+            </form>
+          </details>
+          <h3>
+            Employer catalog ({filtered.length} of {available.length})
+          </h3>
+          {!p.followed_only && (
+            <p>
+              All catalog companies with an enabled source are already searched
+              automatically. Follow companies to keep them if you switch to
+              “Search only companies I follow”.
+            </p>
+          )}
+          <div className="columns">
+            <label>
+              Find a company
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => search(e.target.value)}
+              />
+            </label>
+            <label>
+              Provider
+              <select
+                value={providerFilter}
+                onChange={(e) => setProviderFilter(e.target.value)}
+              >
+                <option value="">All providers</option>
+                {providers.map((prov) => (
+                  <option key={prov} value={prov}>
+                    {prov}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {filtered.map((b) => board(b, false))}
+          {!filtered.length && <p>No other companies match.</p>}
+        </section>
+      </div>
     </div>
   );
 }

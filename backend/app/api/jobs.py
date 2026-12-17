@@ -21,6 +21,7 @@ from app.db.session import get_db
 from app.jobs.decisions import evaluate, fingerprint
 from app.jobs.handled import built
 from app.jobs.schemas import (
+    ApplicationUpdate,
     ExtractedJob,
     Facts,
     JobDetail,
@@ -52,6 +53,8 @@ def owned(user_id: uuid.UUID):
 def summary(job: Job, score: JobScore, package_built: bool = False) -> JobView:
     return JobView(
         id=job.id,
+        application_state=job.application_state,
+        dismissal=job.dismissal,
         package_built=package_built,
         title=job.title,
         company=job.company,
@@ -96,6 +99,28 @@ async def job_detail(
     if row is None:
         raise HTTPException(404, "Job not found.")
     return detail(*row)
+
+
+@router.put("/{job_id}/application")
+async def update_application(
+    job_id: uuid.UUID,
+    body: ApplicationUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobView:
+    row = (
+        await db.execute(owned(user.id).where(Job.id == job_id).with_for_update(of=Job))
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Job not found.")
+    job = row[0]
+    job.application_state = body.state
+    job.dismissal = (
+        body.dismissal.model_dump() if body.state == "dismissed" and body.dismissal else None
+    )
+    result = summary(*row)
+    await db.commit()
+    return result
 
 
 async def extract(

@@ -13,6 +13,7 @@ from app.db.models import CandidateProfile, Job, Listing, ListingReview, Profile
 from app.jobs import handled
 from app.jobs.feeds import FEEDS
 from app.jobs.ranking import clean, expand_terms, terms
+from app.jobs.schemas import Dismissal
 from app.jobs.sources import HOSTS
 
 View = Literal["inbox", "saved", "dismissed"]
@@ -21,9 +22,10 @@ PROVIDERS = {**HOSTS, **{urlsplit(f.url).hostname: f.name for f in FEEDS}}
 
 class Decision(BaseModel):
     state: View
+    dismissal: Dismissal | None = None
 
 
-async def decide(db, owner, listing_id: uuid.UUID, state: View):
+async def decide(db, owner, listing_id: uuid.UUID, state: View, dismissal: Dismissal | None = None):
     # Serialize decisions even if two tabs pick different copies of the same job.
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
     group = await db.scalar(
@@ -35,10 +37,12 @@ async def decide(db, owner, listing_id: uuid.UUID, state: View):
     if state == "inbox":
         if review:
             await db.delete(review)
-    elif review:
-        review.state = state
     else:
-        db.add(ListingReview(user_id=owner, group_id=group, state=state))
+        if not review:
+            review = ListingReview(user_id=owner, group_id=group)
+            db.add(review)
+        review.state = state
+        review.dismissal = dismissal.model_dump() if state == "dismissed" and dismissal else None
     await db.commit()
     return {"state": state}
 
@@ -143,6 +147,17 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
         )
     )
     groups = [r.group_id for r in rows]
+    feedback = {}
+    if groups and view == "dismissed":
+        feedback = dict(
+            (
+                await db.execute(
+                    select(ListingReview.group_id, ListingReview.dismissal).where(
+                        ListingReview.user_id == owner, ListingReview.group_id.in_(groups)
+                    )
+                )
+            ).all()
+        )
     evidence = await current_evidence(db, owner, rows)
     links = {}
     scores = {}
@@ -185,6 +200,7 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
             dict(
                 id=r.id,
                 posting=r.posting,
+                dismissal=feedback.get(r.group_id),
                 source_metadata=r.source_metadata,
                 expires_at=r.expires_at,
                 fit=r.fit,

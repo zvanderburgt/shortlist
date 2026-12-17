@@ -7,7 +7,7 @@ import {
   BookmarkCheck,
   UserRound,
   BriefcaseBusiness,
-  FilePenLine,
+  Newspaper,
   Activity,
   Rss,
   LockKeyhole,
@@ -29,11 +29,17 @@ import {
 import { useHealth } from "./hooks/useHealth";
 import { ProfilePage } from "./Profile";
 import { Connection, ConnectionInfo } from "./Connection";
-import { Jobs } from "./Jobs";
+import { Jobs, JobsView } from "./Jobs";
 import { Tailor } from "./Tailor";
 
-const pages = ["My Profile", "Jobs", "Tailor", "Sources", "Ops"];
-const icons = [UserRound, BriefcaseBusiness, FilePenLine, Rss, Activity];
+const pages = {
+  Digest: Newspaper,
+  Jobs: BriefcaseBusiness,
+  "My Profile": UserRound,
+  Sources: Rss,
+  Ops: Activity,
+};
+type Page = keyof typeof pages | "Tailor";
 function Brand() {
   return (
     <div className="brand">
@@ -51,6 +57,7 @@ function LocalDiscovery({
   back: () => void;
   lock?: () => void;
 }) {
+  const [minFit, setMinFit] = useState<number>();
   const [inbox, show] = useState<"all" | "watch" | null>("all");
   return (
     <main className="setup stack">
@@ -76,7 +83,10 @@ function LocalDiscovery({
         <button
           aria-pressed={!!inbox}
           className={inbox ? "" : "secondary"}
-          onClick={() => show("all")}
+          onClick={() => {
+            setMinFit(undefined);
+            show("all");
+          }}
         >
           Postings
         </button>
@@ -89,12 +99,19 @@ function LocalDiscovery({
         </button>
       </div>
       {inbox ? (
-        <Inbox key={inbox} initialDecision={inbox === "watch" ? "watch" : ""} />
+        <Inbox
+          initialMinFit={minFit}
+          key={inbox}
+          initialDecision={inbox === "watch" ? "watch" : ""}
+        />
       ) : (
         <>
           <MorningDigest
             readOnly
-            browse={(decision) => show(decision ?? "all")}
+            browse={(decision, minimum) => {
+              setMinFit(minimum);
+              show(decision ?? "all");
+            }}
           />
           <DeliveryHistory />
         </>
@@ -112,10 +129,19 @@ export function App() {
     [auth, setAuth] = useState("");
   const [busy, setBusy] = useState("Opening workspace"),
     [error, setError] = useState("");
-  const [view, setView] = useState(0),
+  const [jobsView, setJobsView] = useState<{
+    section: JobsView;
+    minFit?: number;
+    revision: number;
+  }>({ section: "discovered", revision: 0 });
+  function browse(section: JobsView = "discovered", minFit?: number) {
+    setJobsView((prev) => ({ section, minFit, revision: prev.revision + 1 }));
+    navigate("Jobs");
+  }
+  const [view, setView] = useState<Page>("My Profile"),
     [job, setJob] = useState("");
   const heading = useRef<HTMLHeadingElement>(null);
-  function navigate(i: number) {
+  function navigate(i: Page) {
     setView(i);
     setError("");
     window.scrollTo(0, 0);
@@ -127,7 +153,8 @@ export function App() {
     setSetup(undefined);
     setLocked(true);
     setData(undefined);
-    setView(0);
+    setView("My Profile");
+    setJobsView({ section: "discovered", revision: 0 });
     setJob("");
     setError("");
   }
@@ -187,6 +214,12 @@ export function App() {
           api<string[]>("/profile/locations"),
         ],
       );
+      if (!data)
+        setView(
+          profile.version > 1 && claims.some((c) => c.verified_by_user)
+            ? "Digest"
+            : "My Profile",
+        );
       setData({
         highClaimLimits: status.high_claim_limits,
         profile,
@@ -281,20 +314,19 @@ export function App() {
   const patch = (part: Partial<Data>) => setData((d) => d && { ...d, ...part });
   const nav = (
     <nav aria-label="Workspace">
-      {pages.map((page, i) => {
-        const Icon = icons[i];
+      {(Object.keys(pages) as (keyof typeof pages)[]).map((page) => {
+        const Icon = pages[page];
         return (
           <button
             key={page}
-            aria-current={view === i ? "page" : undefined}
+            aria-current={
+              (view === "Tailor" ? "Jobs" : view) === page ? "page" : undefined
+            }
             disabled={!!busy}
-            onClick={() => navigate(i)}
+            onClick={() => (page === "Jobs" ? browse() : navigate(page))}
           >
             <Icon size={19} />
             {page}
-            {i === 1 && data.jobs.length > 0 && (
-              <small>{data.jobs.length}</small>
-            )}
           </button>
         );
       })}
@@ -309,7 +341,7 @@ export function App() {
       <main className="workspace">
         <header className="spread">
           <h1 ref={heading} tabIndex={-1}>
-            {pages[view]}
+            {view}
           </h1>
           <div className="row">
             <span className="privacy">
@@ -344,28 +376,31 @@ export function App() {
             profile details and export reviewed drafts.
           </div>
         )}
-        <fieldset disabled={!!busy} aria-label={pages[view]} aria-busy={!!busy}>
-          <div hidden={view !== 0}>
+        <fieldset disabled={!!busy} aria-label={view} aria-busy={!!busy}>
+          <div hidden={view !== "My Profile"}>
             <ProfilePage
               data={data}
               patch={patch}
               run={run}
-              next={() => navigate(1)}
+              next={() => navigate("Jobs")}
             />
           </div>
-          <div hidden={view !== 1}>
+          <div hidden={view !== "Jobs"}>
             <Jobs
-              active={view === 1}
+              key={jobsView.revision}
+              initial={jobsView.section}
+              minimum={jobsView.minFit}
+              active={view === "Jobs"}
               data={data}
               patch={patch}
               run={run}
               tailor={(id) => {
                 setJob(id);
-                navigate(2);
+                navigate("Tailor");
               }}
             />
           </div>
-          <div hidden={view !== 2}>
+          <div hidden={view !== "Tailor"}>
             <Tailor
               markBuilt={(id) =>
                 patch({
@@ -376,14 +411,63 @@ export function App() {
               }
               data={data}
               job={job}
-              choose={setJob}
+              key={job}
               run={run}
-              active={view === 2}
-              jobs={() => navigate(1)}
+              active={view === "Tailor"}
+              jobs={() => navigate("Jobs")}
             />
           </div>
-          {view === 3 && <Sources run={run} />}
-          {view === 4 && (
+          {view === "Digest" && (
+            <div className="stack">
+              <div className="digest-actions">
+                <button onClick={() => browse()}>
+                  <BriefcaseBusiness size={20} />
+                  Review inbox
+                </button>
+                <button
+                  className="secondary"
+                  onClick={() => browse("in_progress")}
+                >
+                  Applications in progress ·{" "}
+                  {
+                    data.jobs.filter(
+                      (j) =>
+                        (j.application_state ?? "in_progress") ===
+                        "in_progress",
+                    ).length
+                  }
+                </button>
+                <button
+                  className="secondary"
+                  onClick={() => navigate("Sources")}
+                >
+                  <Rss size={17} />
+                  Manage sources
+                </button>
+              </div>
+              <MorningDigest browse={browse} />
+              {data.claims.some((c) => !c.verified_by_user) && (
+                <div className="card spread">
+                  <div>
+                    <h3>Experience awaiting review</h3>
+                    <p>
+                      {data.claims.filter((c) => !c.verified_by_user).length}{" "}
+                      details need confirmation before tailoring.
+                    </p>
+                  </div>
+                  <button
+                    className="secondary"
+                    onClick={() => navigate("My Profile")}
+                  >
+                    Review experience
+                  </button>
+                </div>
+              )}
+              <DeliveryHistory />
+            </div>
+          )}
+          {view === "Sources" && <Sources run={run} />}
+          {view === "Ops" && (
             <section className="stack">
               <DeliveryHistory />
               <div className="spread">

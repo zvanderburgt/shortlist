@@ -69,7 +69,7 @@ class Connection(Credentials):
     max_daily_tokens: int = Field(ge=0)
     daily_usd_cap: Decimal = Field(ge=0)
     monthly_usd_cap: Decimal = Field(ge=0)
-    consent: Literal[True]
+    consent: bool = Field(default=False, strict=True)
 
 
 def key_valid(key: str) -> bool:
@@ -288,6 +288,11 @@ def library(cfg: Settings) -> ProviderLibrary:
     )
 
 
+def tested_ids(saved: ProviderLibrary):
+    # Older saves tested both assigned routes but could include unused providers.
+    return set(saved.tested_ids if saved.tested_ids is not None else [saved.fast_id, saved.deep_id])
+
+
 def provider_list(cfg: Settings, user_id) -> dict:
     saved = library(cfg)
     entries = {
@@ -323,7 +328,12 @@ def provider_list(cfg: Settings, user_id) -> dict:
             if endpoint_issue(r.llm_base_url, r.llm_keyless_local)
             else r.llm_base_url,
         )
-    return dict(providers=providers, fast_id=saved.fast_id, deep_id=saved.deep_id)
+    return dict(
+        providers=providers,
+        fast_id=saved.fast_id,
+        deep_id=saved.deep_id,
+        tested_ids=sorted(tested_ids(saved) & entries.keys()),
+    )
 
 
 def credentials(current: Settings, body: Credentials, slot="fast") -> Settings:

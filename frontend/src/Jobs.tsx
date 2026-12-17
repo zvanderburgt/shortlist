@@ -1,4 +1,5 @@
-import { MorningDigest } from "./Digest";
+import { DismissJob, FeedbackNote } from "./DismissJob";
+export type JobsView = "discovered" | "watch" | "in_progress" | "archive";
 import { Inbox } from "./Inbox";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -8,7 +9,7 @@ import {
   ChevronDown,
   BriefcaseBusiness,
 } from "lucide-react";
-import { api, Data, Job, JobDetail, readable, Run } from "./api";
+import { api, Data, Feedback, Job, JobDetail, readable, Run } from "./api";
 
 type Warning = {
   warnings: string[];
@@ -18,6 +19,8 @@ type Warning = {
 
 export function Jobs({
   active,
+  initial = "discovered",
+  minimum,
   data,
   patch,
   run,
@@ -25,16 +28,44 @@ export function Jobs({
 }: {
   data: Data;
   active?: boolean;
+  initial?: JobsView;
+  minimum?: number;
   patch: (p: Partial<Data>) => void;
   run: Run;
   tailor: (id: string) => void;
 }) {
-  const [adding, add] = useState(!data.jobs.length),
+  const [adding, add] = useState(false),
     [job, show] = useState<JobDetail>();
-  const [inbox, toggleInbox] = useState<false | true | "watch">(false);
+  const [section, select] = useState<JobsView>(initial);
+  const inbox = section === "discovered" || section === "watch";
+  const visible = data.jobs.filter(
+    (j) =>
+      ((j.application_state ?? "in_progress") === "in_progress") ===
+      (section === "in_progress"),
+  );
+  const count = data.jobs.filter(
+    (j) => (j.application_state ?? "in_progress") === "in_progress",
+  ).length;
+  function changeState(
+    id: string,
+    state: Job["application_state"],
+    dismissal?: Feedback,
+  ) {
+    run("Updating application", async () => {
+      const saved = await api<Job>(
+        "/jobs/" + id + "/application",
+        { state, dismissal },
+        "PUT",
+      );
+      patch({ jobs: data.jobs.map((j) => (j.id === id ? saved : j)) });
+      show(undefined);
+      select(state === "in_progress" ? "in_progress" : "archive");
+      window.scrollTo(0, 0);
+    });
+  }
   const dialog = useRef<HTMLDialogElement>(null);
   const [pending, confirm] = useState<
-    Warning & { posting: object; form?: HTMLFormElement }
+    Warning & { posting: object; form?: HTMLFormElement; build: boolean }
   >();
   useEffect(() => {
     const el = dialog.current;
@@ -46,6 +77,7 @@ export function Jobs({
     posting: object,
     form?: HTMLFormElement,
     confirmation?: string,
+    build = false,
   ) {
     run("Scoring job", async () => {
       confirm(undefined);
@@ -54,19 +86,29 @@ export function Jobs({
         confirmation,
       });
       if ("warnings" in result) {
-        confirm({ ...result, posting, form });
+        confirm({ ...result, posting, form, build });
         return;
       }
       form?.reset();
       open(result);
-      patch({ jobs: await api<Job[]>("/jobs") });
+      patch({ jobs: [result, ...data.jobs.filter((j) => j.id !== result.id)] });
+      if (
+        build &&
+        (result.application_state ?? "in_progress") === "in_progress"
+      )
+        tailor(result.id);
     });
   }
   const prefs = data.profile.preferences;
   const b = job?.score.breakdown_json;
   function open(detail?: JobDetail) {
     show(detail);
-    toggleInbox(false);
+    if (detail)
+      select(
+        (detail.application_state ?? "in_progress") === "in_progress"
+          ? "in_progress"
+          : "archive",
+      );
     add(false);
     window.scrollTo(0, 0);
   }
@@ -76,11 +118,31 @@ export function Jobs({
         <div className="spread">
           <button className="ghost" onClick={() => open()}>
             <ArrowLeft size={16} />
-            Ranked jobs
+            {section === "archive" ? "Archive" : "In progress"}
           </button>
-          <button onClick={() => tailor(job.id)}>
-            Review & tailor <ArrowRight size={16} />
-          </button>
+          {section === "archive" ? (
+            <button onClick={() => changeState(job.id, "in_progress")}>
+              Reopen application
+            </button>
+          ) : (
+            <div className="row">
+              <DismissJob
+                title={job.title}
+                dismiss={(feedback) =>
+                  changeState(job.id, "dismissed", feedback)
+                }
+              />
+              <button
+                className="secondary"
+                onClick={() => changeState(job.id, "completed")}
+              >
+                Mark complete
+              </button>
+              <button onClick={() => tailor(job.id)}>
+                Review & tailor <ArrowRight size={16} />
+              </button>
+            </div>
+          )}
         </div>
         <section className="card stack">
           <div className="spread">
@@ -100,6 +162,12 @@ export function Jobs({
           {(job.package_built ||
             data.jobs.find((item) => item.id === job.id)?.package_built) && (
             <span className="tag">Package built</span>
+          )}
+          {section === "archive" && (
+            <>
+              <strong className="capitalize">{job.application_state}</strong>
+              <FeedbackNote feedback={job.dismissal} />
+            </>
           )}
           <p>Profile v{job.score.profile_version} · Saved at intake</p>
           {b.preflight?.outcome === "overridden" && (
@@ -220,13 +288,33 @@ export function Jobs({
 
   return (
     <div className="stack">
-      <div className="row">
-        <button
-          className="secondary"
-          aria-expanded={!!inbox}
-          onClick={() => toggleInbox(!inbox)}
-        >
-          {inbox ? "Back to my jobs" : "Discovered jobs"}
+      <div className="spread">
+        <div className="section-switch" role="group" aria-label="Job lists">
+          {(["discovered", "in_progress", "archive"] as const).map((key, i) => (
+            <button
+              key={key}
+              className="secondary"
+              aria-pressed={
+                !adding && (key === "discovered" ? inbox : section === key)
+              }
+              onClick={() => {
+                select(key);
+                add(false);
+              }}
+            >
+              {["Discovered", "In progress · " + count, "Archive"][i]}
+            </button>
+          ))}
+        </div>
+        <button className="secondary" onClick={() => add(!adding)}>
+          {adding ? (
+            "Back to list"
+          ) : (
+            <>
+              <Plus size={16} />
+              Add job
+            </>
+          )}
         </button>
       </div>
       {pending && (
@@ -253,7 +341,12 @@ export function Jobs({
             </button>
             <button
               onClick={() =>
-                score(pending.posting, pending.form, pending.confirmation)
+                score(
+                  pending.posting,
+                  pending.form,
+                  pending.confirmation,
+                  pending.build,
+                )
               }
             >
               Score anyway
@@ -261,12 +354,18 @@ export function Jobs({
           </div>
         </dialog>
       )}
-      {active && !inbox && (
-        <MorningDigest browse={(decision) => toggleInbox(decision ?? true)} />
-      )}
-      {inbox && (
+      {active && inbox && !adding && (
         <Inbox
-          initialDecision={inbox === "watch" ? "watch" : ""}
+          key={section}
+          build={(posting) => score(posting, undefined, undefined, true)}
+          initialMinFit={minimum}
+          initialDecision={
+            section === "watch"
+              ? "watch"
+              : minimum !== undefined && prefs.criteria
+                ? "match"
+                : ""
+          }
           openRanked={(id) =>
             run("Opening job", async () =>
               open(await api<JobDetail>("/jobs/" + id)),
@@ -275,20 +374,14 @@ export function Jobs({
           score={(posting) => score(posting)}
         />
       )}
-      <div className="stack" hidden={!!inbox}>
-        <div className="spread">
-          <h2>{adding ? "Add a job" : "Ranked jobs · " + data.jobs.length}</h2>
-          <button className="secondary" onClick={() => add(!adding)}>
-            {adding ? (
-              "View list"
-            ) : (
-              <>
-                <Plus size={16} />
-                Add job
-              </>
-            )}
-          </button>
-        </div>
+      <div className="stack" hidden={inbox && !adding}>
+        <h2>
+          {adding
+            ? "Add a job"
+            : section === "archive"
+              ? "Archived applications"
+              : "Applications in progress"}
+        </h2>
         <form
           hidden={!adding}
           className="card stack"
@@ -367,14 +460,15 @@ export function Jobs({
             </button>
           </div>
         </form>
-        {!adding && !data.jobs.length && (
+        {!adding && !visible.length && (
           <div className="card">
-            No jobs yet. Add a posting to see how it matches your confirmed
-            experience.
+            {section === "archive"
+              ? "Completed and dismissed applications will appear here."
+              : "Choose a discovered job or add a posting to start an application."}
           </div>
         )}
         {!adding &&
-          data.jobs.map((item) => (
+          visible.map((item) => (
             <button
               className="card job"
               key={item.id}
@@ -387,6 +481,11 @@ export function Jobs({
               <BriefcaseBusiness size={20} />
               <span>
                 <strong>{item.title}</strong>
+                {section === "archive" && (
+                  <span className="tag capitalize">
+                    {item.application_state}
+                  </span>
+                )}
                 {item.package_built && (
                   <span className="tag">Package built</span>
                 )}

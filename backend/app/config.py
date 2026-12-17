@@ -29,6 +29,7 @@ class ProviderConfig(BaseModel):
 
 
 class ProviderLibrary(BaseModel):
+    tested_ids: list[str] | None = None
     providers: dict[str, ProviderConfig]
     fast_id: str
     deep_id: str

@@ -551,11 +551,21 @@ describe("Draft approval", () => {
     ];
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await button("Tailor"));
-    await user.selectOptions(
-      screen.getByRole("combobox", { name: /Target job/ }),
-      "j",
-    );
+    responses["/jobs/j"] = {
+      id: "j",
+      title: "Developer",
+      company: "Lab",
+      score: {
+        final_score: 75,
+        breakdown_json: { filter_reasons: [], unknowns: [] },
+      },
+      extracted_json: {},
+    };
+    expect(screen.queryByRole("button", { name: "Tailor" })).toBeNull();
+    await user.click(await button("Jobs"));
+    await user.click(await button(/In progress/));
+    await user.click(await button(/Developer/));
+    await user.click(await button("Review & tailor"));
     const generate = await button("Generate draft");
     await waitFor(() => expect(generate.matches(":disabled")).toBe(false));
     await user.click(generate);
@@ -632,6 +642,7 @@ it("posts only the pasted job and shows ranking evidence and gaps", async () => 
   responses["/claims"] = [claim];
   render(<App />);
   await user.click(await button("Jobs"));
+  await user.click(await button("Add job"));
   await user.type(
     screen.getByRole("textbox", { name: "Job title" }),
     "Developer",
@@ -651,7 +662,7 @@ it("posts only the pasted job and shows ranking evidence and gaps", async () => 
     description: "Build APIs",
     url: null,
   });
-  await user.click(await button("Ranked jobs"));
+  await user.click(await button("In progress"));
   await user.click(await button(/Developer/));
   expect(await screen.findByText("Python · matched")).toBeTruthy();
 });
@@ -1313,6 +1324,7 @@ it("keeps the paste on cancel and confirms each scoring warning with its own tok
   };
   render(<App />);
   await user.click(await button("Jobs"));
+  await user.click(await button("Add job"));
   await user.type(screen.getByLabelText("Job title"), "Senior Developer");
   await user.type(screen.getByLabelText("Company"), "Lake");
   await user.type(screen.getByLabelText("Job description"), "Build APIs");
@@ -1403,7 +1415,9 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
   await user.click(screen.getByText("Skill gap history"));
   expect(await screen.findByText("AWS · 1 job")).toBeTruthy();
   await user.click(await button("Reports"));
-  expect(await screen.findByText("Watch · 1 for review")).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: /1 Watch for review/ }),
+  ).toBeTruthy();
   await user.click(screen.getByText("Watch jobs (1)"));
   expect(screen.getByText("thin stack signal")).toBeTruthy();
   await user.click(await button("Review Watch jobs"));
@@ -1422,4 +1436,102 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
   ).toBe(true);
   await user.click(await button("Back to model setup"));
   expect(await button("Test & save")).toBeTruthy();
+});
+
+it("opens Digest after setup and starts, archives and reopens a discovered application", async () => {
+  const user = userEvent.setup();
+  const now = "2026-12-17T07:00:00Z";
+  const posting = {
+    title: "Engineer",
+    company: "Aspen",
+    description: "Make tools",
+    url: "https://jobs.lever.co/aspen/1",
+  };
+  const detail = {
+    ...posting,
+    id: "j",
+    description_plain: posting.description,
+    extracted_json: {},
+    application_state: "in_progress",
+    score: {
+      final_score: 80,
+      breakdown_json: { filter_reasons: [], unknowns: [] },
+    },
+  };
+  responses["/profile"] = { ...profile, version: 2 };
+  responses["/claims"] = [claim];
+  responses["/digests"] = {
+    latest: null,
+    next_at: now,
+    preview: {
+      start: now,
+      end: now,
+      matches: 0,
+      new: 1,
+      top: [],
+      tokens: 0,
+      usd: 0,
+      min_fit: 50,
+      fetched: 1,
+      warnings: [],
+      watch_count: 1,
+    },
+  };
+  responses["/digests/history"] = [];
+  responses[
+    "/sources/listings?view=inbox&offset=0&decision=watch&fit=all&sort=fit"
+  ] = {
+    items: [{ posting, id: "post", source: "Lever", last_seen: now }],
+    more: false,
+  };
+  responses["/jobs/manual"] = detail;
+  render(<App />);
+  await screen.findByRole("heading", { name: "Digest" });
+  await user.click(await button(/1 Watch for review/));
+  await user.click(await button("Engineer"));
+  await user.click(await button("Build application package"));
+  await screen.findByRole("button", { name: "Generate draft" });
+  expect(calls.some((c) => c.path.endsWith("/tailor"))).toBe(false);
+  await user.click(await button("Back to application"));
+  const archived = { ...detail, application_state: "completed" };
+  responses["/jobs/j/application"] = archived;
+  await user.click(await button("Mark complete"));
+  await screen.findByText("Archived applications");
+  responses["/jobs/j"] = archived;
+  await user.click(await button(/Engineer/));
+  responses["/jobs/j/application"] = detail;
+  await user.click(await button("Reopen application"));
+  await screen.findByText("Applications in progress");
+  expect(
+    calls
+      .filter((c) => c.path.endsWith("/application"))
+      .map((c) => c.body?.state),
+  ).toEqual(["completed", "in_progress"]);
+});
+
+it("saves limits on a known provider without requesting test consent", async () => {
+  const user = userEvent.setup();
+  responses["/connection"] = {
+    ...firstRun,
+    ready: true,
+    has_key: true,
+    problem: null,
+    max_daily_requests: 7,
+    tested_ids: ["p1"],
+  };
+  render(<App />);
+  await user.click(await button("Ops"));
+  await user.click(await button("Model connection"));
+  const requests = await screen.findByLabelText("Requests per day");
+  await user.clear(requests);
+  await user.type(requests, "17");
+  expect(screen.queryByText(/I agree/)).toBeNull();
+  const save = await button("Save changes");
+  await waitFor(() => expect(save.disabled).toBe(false));
+  await user.click(save);
+  await waitFor(() =>
+    expect(
+      calls.find((c) => c.path === "/connection" && c.body)?.body,
+    ).toMatchObject({ consent: false, max_daily_requests: "17" }),
+  );
 });
