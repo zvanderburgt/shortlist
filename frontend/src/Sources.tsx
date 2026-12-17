@@ -70,7 +70,12 @@ export function Sources({ run }: { run: Run }) {
   }, [retry]);
   if (failed)
     return (
-      <button onClick={() => refresh(retry + 1)}>Retry loading sources</button>
+      <div className="warning spread">
+        <p role="status">Couldn’t load sources.</p>
+        <button className="secondary" onClick={() => refresh(retry + 1)}>
+          Retry loading sources
+        </button>
+      </div>
     );
   if (!data) return <p role="status">Loading sources…</p>;
   const { catalog, hosts, preferences: p } = data;

@@ -36,7 +36,6 @@ h3,
 }
 h1 {
   font-size: 30px;
-  outline: none !important;
 }
 h2 {
   font-size: 22px;
@@ -133,6 +132,7 @@ aside {
   position: sticky;
   top: 0;
   height: 100dvh;
+  overflow-y: auto;
   padding: 34px 20px 22px;
   display: flex;
   flex-direction: column;
@@ -764,7 +764,7 @@ iframe {
     padding: 12px;
   }
   .chips button {
-    min-height: 40px;
+    min-height: 44px;
     padding: 8px 12px;
   }
 }
@@ -842,12 +842,6 @@ dialog.delete-claims {
   padding-top: 10px;
   margin-top: 10px;
 }
-.delete-confirm {
-  background: #a32c28;
-}
-.delete-confirm:hover {
-  background: #84201e;
-}
 .source-board {
   border-top: 1px solid var(--border);
   padding-top: 14px;
@@ -873,6 +867,18 @@ dialog.delete-claims {
   display: grid;
   gap: 12px;
   overflow-wrap: anywhere;
+}
+.posting-placeholder {
+  grid-template-columns: 1fr 18%;
+}
+.posting-placeholder span {
+  height: 20px;
+  border-radius: 8px;
+  background: #e8eeeb;
+}
+.posting-placeholder span:last-child {
+  width: 65%;
+  height: 14px;
 }
 .review-job summary {
   min-height: 44px;
@@ -981,9 +987,7 @@ dialog.delete-claims {
   gap: 7px;
 }
 .provider-card-sub {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .provider-card-actions {
   display: flex;
@@ -1161,7 +1165,15 @@ dialog.provider-dialog-wide {
     align-items: stretch;
   }
   .provider-card-actions {
+    flex-wrap: wrap;
     justify-content: flex-end;
+  }
+  .provider-card-actions button,
+  .provider-status-bar button,
+  .icon-btn,
+  button.posting-title {
+    min-height: 44px;
+    min-width: 44px;
   }
   .provider-picker-grid {
     grid-template-columns: 1fr;
@@ -1222,7 +1234,6 @@ button.posting-title:hover {
   background: transparent;
   color: var(--green);
   font: inherit;
-  min-height: 32px;
 }
 button.posting-title:hover {
   text-decoration: underline;

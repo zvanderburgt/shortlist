@@ -137,7 +137,6 @@ export function Inbox({
     target: View;
   } | null>(null);
   function filter(update: Partial<typeof defaults>) {
-    set(undefined);
     change({ ...filters, ...update });
     page(0);
   }
@@ -183,11 +182,12 @@ export function Inbox({
   }
   const [offset, page] = useState(0);
   const [data, set] = useState<Page>();
-  const [failed, fail] = useState(false);
+  const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
+  const loading = state === "loading";
   const [retry, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    fail(false);
+    setState("loading");
     const params = new URLSearchParams({ view, offset: String(offset) });
     for (const [key, value] of Object.entries(filters))
       if (value) params.set(key, value);
@@ -205,11 +205,12 @@ export function Inbox({
             return;
           }
           set(result);
+          setState("ready");
           if (result.run_active)
             timer = window.setTimeout(() => refresh((v) => v + 1), 5000);
         })
         .catch(() => {
-          if (!controller.signal.aborted) fail(true);
+          if (!controller.signal.aborted) setState("failed");
         });
     }, 200);
     return () => {
@@ -242,7 +243,7 @@ export function Inbox({
           </button>
           {score && !confirmClear && (
             <button
-              className="secondary"
+              className="secondary danger-text"
               disabled={pending}
               onClick={() => {
                 setCleared(false);
@@ -255,7 +256,7 @@ export function Inbox({
         </div>
       </div>
       {score && confirmClear && (
-        <div className="stack" role="alert">
+        <div className="stack warning">
           <strong>Clear all discovered jobs? This can’t be undone.</strong>
           <p>
             This removes every listing across all pages and filters, including
@@ -269,14 +270,18 @@ export function Inbox({
           </p>
           <div className="row">
             <button
-              className="secondary"
+              className="ghost"
               disabled={pending}
               onClick={() => setConfirmClear(false)}
             >
               Cancel
             </button>
-            <button disabled={pending} onClick={clearAll}>
-              Permanently clear all
+            <button
+              className="secondary danger-text"
+              disabled={pending}
+              onClick={clearAll}
+            >
+              {pending ? "Clearing…" : "Permanently clear all"}
             </button>
           </div>
         </div>
@@ -411,7 +416,8 @@ export function Inbox({
       </details>
       <div className="spread">
         <small>
-          {data?.total != null &&
+          {state === "ready" &&
+            data?.total != null &&
             data.total + " " + (data.total === 1 ? "job" : "jobs")}
         </small>
         {filtered && (
@@ -449,11 +455,15 @@ export function Inbox({
           </button>
         </div>
       )}
-      {failed ? (
-        <p role="alert">Couldn’t load postings. Try refreshing.</p>
-      ) : !data ? (
-        <p role="status">Loading postings…</p>
-      ) : !data.items.length ? (
+      {state === "failed" ? (
+        <p className="warning" role="status">
+          Couldn’t load postings.{" "}
+          {data?.items.length ? "Showing previous results. " : ""}Try
+          refreshing.
+        </p>
+      ) : loading ? (
+        <p role="status">{data ? "Updating postings…" : "Loading postings…"}</p>
+      ) : !data?.items.length ? (
         <p>
           {filtered
             ? "No jobs match these filters."
@@ -466,313 +476,341 @@ export function Inbox({
                   : "Your inbox is empty."}
         </p>
       ) : null}
-      {data?.items.map(
-        ({
-          id,
-          posting: p,
-          source,
-          links,
-          last_seen,
-          fit,
-          fit_detail: detail,
-          dismissal,
-          decision,
-          decision_detail: result,
-          expired,
-          expires_at,
-          source_metadata: metadata,
-          evidence,
-          package_built,
-          external_package,
-          possible_package,
-          job_id,
-        }) => (
-          <article className="inset review-job" key={id}>
-            <div className="spread">
-              <div>
-                <h3>
-                  <button
-                    className="posting-title"
-                    aria-controls={"posting-" + id}
-                    onClick={() => {
-                      const details = document.getElementById(
-                        "posting-" + id,
-                      ) as HTMLDetailsElement;
-                      details.open = !details.open;
-                    }}
-                  >
-                    {p.title}
-                  </button>
-                </h3>
-                <FeedbackNote feedback={dismissal} />
+      <div
+        className="stack"
+        role="region"
+        aria-label="Postings"
+        aria-busy={loading}
+      >
+        {loading &&
+          !data &&
+          [1, 2, 3].map((key) => (
+            <div
+              key={key}
+              className="inset review-job posting-placeholder"
+              aria-hidden="true"
+            >
+              <span />
+              <span />
+              <span />
+            </div>
+          ))}
+        {data?.items.map(
+          ({
+            id,
+            posting: p,
+            source,
+            links,
+            last_seen,
+            fit,
+            fit_detail: detail,
+            dismissal,
+            decision,
+            decision_detail: result,
+            expired,
+            expires_at,
+            source_metadata: metadata,
+            evidence,
+            package_built,
+            external_package,
+            possible_package,
+            job_id,
+          }) => (
+            <article className="inset review-job" key={id}>
+              <div className="spread">
+                <div>
+                  <h3>
+                    <button
+                      className="posting-title"
+                      aria-controls={"posting-" + id}
+                      onClick={() => {
+                        const details = document.getElementById(
+                          "posting-" + id,
+                        ) as HTMLDetailsElement;
+                        details.open = !details.open;
+                      }}
+                    >
+                      {p.title}
+                    </button>
+                  </h3>
+                  <FeedbackNote feedback={dismissal} />
+                  <p>
+                    {[p.company, p.location, p.work_mode, source]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                </div>
+                <div className="row">
+                  {expired && <span className="tag">No longer listed</span>}
+                  {decision && (
+                    <span className="tag capitalize">{decision}</span>
+                  )}
+                  {job_id && (
+                    <span className="status-pill status-ready">
+                      {package_built ? "Package built" : "Scored"}
+                    </span>
+                  )}
+                  {external_package && (
+                    <span className="tag">External package</span>
+                  )}
+                  {detail?.mode === "pending" && (
+                    <span className="status-pill status-pending">
+                      Fast pending
+                    </span>
+                  )}
+                  {fit != null && (
+                    <span className={fit < 0 ? "tag" : "score"}>
+                      {fit < 0
+                        ? "Filtered"
+                        : (detail?.mode === "fast"
+                            ? "Fast · "
+                            : "Local estimate · ") +
+                          fit +
+                          " / 100"}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {possible_package && !external_package && !package_built && (
+                <p className="warning">
+                  Possible external package · Check the company and title before
+                  applying.
+                </p>
+              )}
+              {result && (
                 <p>
-                  {[p.company, p.location, p.work_mode, source]
+                  {[
+                    readable(result.reason),
+                    ...(result.reasons ?? [])
+                      .filter((r) => r !== result.reason)
+                      .map(readable),
+                    ...result.requirements,
+                    result.region_note &&
+                      result.region_note !== result.reason &&
+                      readable(result.region_note),
+                    result.stack_score != null &&
+                      "Stack " + result.stack_score + " / 100",
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </p>
-              </div>
-              <div className="row">
-                {expired && <span className="tag">No longer listed</span>}
-                {decision && <span className="tag capitalize">{decision}</span>}
-                {job_id && (
-                  <span className="tag">
-                    {package_built ? "Package built" : "Scored"}
-                  </span>
-                )}
-                {external_package && (
-                  <span className="tag">External package</span>
-                )}
-                {detail?.mode === "pending" && (
-                  <span className="tag">Fast pending</span>
-                )}
-                {fit != null && (
-                  <span className="tag">
-                    {fit < 0
-                      ? "Filtered"
-                      : (detail?.mode === "fast"
-                          ? "Fast · "
-                          : "Local estimate · ") +
-                        fit +
-                        " / 100"}
-                  </span>
-                )}
-              </div>
-            </div>
-            {possible_package && !external_package && !package_built && (
-              <p className="warning">
-                Possible external package · Check the company and title before
-                applying.
-              </p>
-            )}
-            {result && (
-              <p>
-                {[
-                  readable(result.reason),
-                  ...(result.reasons ?? [])
-                    .filter((r) => r !== result.reason)
-                    .map(readable),
-                  ...result.requirements,
-                  result.region_note &&
-                    result.region_note !== result.reason &&
-                    readable(result.region_note),
-                  result.stack_score != null &&
-                    "Stack " + result.stack_score + " / 100",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </p>
-            )}
-            {score && (
-              <div className="row">
-                {view !== "saved" && (
-                  <button
-                    disabled={pending}
-                    className="secondary"
-                    onClick={() => move(id, p.title, "saved")}
-                  >
-                    <Bookmark size={16} />
-                    Save
-                  </button>
-                )}
-                {view !== "dismissed" && (
-                  <DismissJob
-                    title={p.title}
-                    disabled={pending}
-                    dismiss={(feedback) =>
-                      move(id, p.title, "dismissed", false, feedback)
-                    }
-                  />
-                )}
-                {view !== "inbox" && (
-                  <button
-                    disabled={pending}
-                    className="ghost"
-                    onClick={() => move(id, p.title, "inbox")}
-                  >
-                    <RotateCcw size={16} />
-                    {job_id || expired ? "Clear decision" : "Restore to inbox"}
-                  </button>
-                )}
-              </div>
-            )}
-            <details id={"posting-" + id}>
-              <summary>
-                Review match and posting <ChevronDown size={18} />
-              </summary>
-              <div className="stack">
-                {!!result?.core?.length && (
-                  <p>Core skills · {result.core.join(", ")}</p>
-                )}
-                {!!result?.adjacent?.length && (
-                  <p>Adjacent skills · {result.adjacent.join(", ")}</p>
-                )}
-                {!!result?.gaps?.length && (
-                  <p>Gaps at assessment · {result.gaps.join(", ")}</p>
-                )}
-                {(metadata?.confirm_location ||
-                  result?.region_note === "confirm_remote_eligibility" ||
-                  result?.region_note === "confirm_location") && (
-                  <p className="warning">
-                    Confirm location and remote eligibility with the employer.
-                  </p>
-                )}
-                {metadata?.virtual && <p>Virtual location listed</p>}
-                {metadata?.requisition_id && (
-                  <p>Requisition {metadata.requisition_id}</p>
-                )}
-                {expires_at && <p>Posting expires {date(expires_at)}</p>}
-                {detail && (
-                  <div className="info">
-                    <strong>
-                      {detail.mode === "fast"
-                        ? "Fast assessment"
-                        : detail.mode === "pending"
-                          ? "Fast pending"
-                          : "Estimated fit"}{" "}
-                      · Profile v{detail.profile_version}
-                    </strong>
-                    {detail.filters.length > 0 && (
-                      <p>
-                        Filtered ·{" "}
-                        {detail.filters
-                          .map((f) => f.replaceAll("_", " "))
-                          .join(", ")}
-                      </p>
-                    )}
-                    {detail.assessment && (
-                      <>
+              )}
+              {score && (
+                <div className="row">
+                  {view !== "saved" && (
+                    <button
+                      disabled={pending}
+                      className="secondary"
+                      onClick={() => move(id, p.title, "saved")}
+                    >
+                      <Bookmark size={16} />
+                      Save
+                    </button>
+                  )}
+                  {view !== "dismissed" && (
+                    <DismissJob
+                      title={p.title}
+                      disabled={pending}
+                      dismiss={(feedback) =>
+                        move(id, p.title, "dismissed", false, feedback)
+                      }
+                    />
+                  )}
+                  {view !== "inbox" && (
+                    <button
+                      disabled={pending}
+                      className="ghost"
+                      onClick={() => move(id, p.title, "inbox")}
+                    >
+                      <RotateCcw size={16} />
+                      {job_id || expired
+                        ? "Clear decision"
+                        : "Restore to inbox"}
+                    </button>
+                  )}
+                </div>
+              )}
+              <details id={"posting-" + id}>
+                <summary>
+                  Review match and posting <ChevronDown size={18} />
+                </summary>
+                <div className="stack">
+                  {!!result?.core?.length && (
+                    <p>Core skills · {result.core.join(", ")}</p>
+                  )}
+                  {!!result?.adjacent?.length && (
+                    <p>Adjacent skills · {result.adjacent.join(", ")}</p>
+                  )}
+                  {!!result?.gaps?.length && (
+                    <p>Gaps at assessment · {result.gaps.join(", ")}</p>
+                  )}
+                  {(metadata?.confirm_location ||
+                    result?.region_note === "confirm_remote_eligibility" ||
+                    result?.region_note === "confirm_location") && (
+                    <p className="warning">
+                      Confirm location and remote eligibility with the employer.
+                    </p>
+                  )}
+                  {metadata?.virtual && <p>Virtual location listed</p>}
+                  {metadata?.requisition_id && (
+                    <p>Requisition {metadata.requisition_id}</p>
+                  )}
+                  {expires_at && <p>Posting expires {date(expires_at)}</p>}
+                  {detail && (
+                    <div className="info">
+                      <strong>
+                        {detail.mode === "fast"
+                          ? "Fast assessment"
+                          : detail.mode === "pending"
+                            ? "Fast pending"
+                            : "Estimated fit"}{" "}
+                        · Profile v{detail.profile_version}
+                      </strong>
+                      {detail.filters.length > 0 && (
                         <p>
-                          Application score · {detail.assessment.score}/100 ·
-                          Role {detail.assessment.role}
+                          Filtered ·{" "}
+                          {detail.filters
+                            .map((f) => f.replaceAll("_", " "))
+                            .join(", ")}
                         </p>
-                        {Object.entries(detail.assessment.points).map(
-                          ([label, n]) => (
-                            <p key={label} className="capitalize">
-                              {label} · {n}/{detail.assessment!.weights[label]}
-                            </p>
-                          ),
-                        )}
-                        {(["required", "preferred"] as const).map((k) => (
-                          <div key={k}>
-                            <strong className="capitalize">{k} skills</strong>
-                            <p>
-                              Matched ·{" "}
-                              {detail.assessment![k].matches.join(", ") ||
-                                "None"}
-                            </p>
-                            <p>
-                              Gaps ·{" "}
-                              {detail.assessment![k].gaps.join(", ") || "None"}
-                            </p>
-                          </div>
-                        ))}
-                      </>
-                    )}
-                    {detail.mode === "pending" && (
-                      <p>
-                        Waiting for Fast. The next ranking run retries pending
-                        jobs. You can also score this job manually.
-                      </p>
-                    )}
-                    {!detail.mode && (
-                      <p>
-                        Rules {detail.rules}/100 · Role {detail.points.role}/45
-                        · Confirmed terms {detail.points.evidence}/35 · Location{" "}
-                        {detail.points.location}/12 · Work mode{" "}
-                        {detail.points.mode}
-                        /8
-                      </p>
-                    )}
-                    {detail.lowered_for && (
-                      <p>
-                        Dismissal preference · up to 10 points off for this{" "}
-                        {detail.lowered_for}
-                      </p>
-                    )}
-                    {!detail.mode && (
-                      <>
-                        {detail.role && <p>Closest role · {detail.role}</p>}
-                        <p>
-                          Shared terms ·{" "}
-                          {detail.matched.join(", ") || "None found"}
-                        </p>
-                        {evidence && detail.matched.length > 0 && (
-                          <details>
-                            <summary>
-                              Confirmed experience <ChevronDown size={16} />
-                            </summary>
-                            {detail.matched.map((term) => {
-                              const claim = evidence[term];
-                              return (
-                                <p key={term}>
-                                  <strong>{term}</strong> ·{" "}
-                                  {claim ? (
-                                    <>
-                                      {claim.alias ? "Alias · " : ""}
-                                      {claim.context} · {claim.text}
-                                    </>
-                                  ) : (
-                                    "Evidence changed. Rank existing jobs again."
-                                  )}
-                                </p>
-                              );
-                            })}
-                          </details>
-                        )}
-                      </>
-                    )}
-                  </div>
-                )}
-                <small>
-                  {source} · Last seen {date(last_seen)}
-                </small>
-                <div className="spread">
-                  <div className="row">
-                    {(links ?? [{ source, url: p.url }]).map((link) => (
-                      <a
-                        key={link.url}
-                        href={link.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        View on {link.source} ↗
-                      </a>
-                    ))}
-                  </div>
-                  {score &&
-                    (job_id ? (
-                      <button onClick={() => openRanked?.(job_id)}>
-                        Open ranked job
-                      </button>
-                    ) : (
-                      !external_package &&
-                      !expired &&
-                      view !== "dismissed" && (
+                      )}
+                      {detail.assessment && (
                         <>
-                          <button
-                            className={build ? "secondary" : ""}
-                            onClick={() => score(p)}
-                          >
-                            {detail?.mode === "fast"
-                              ? "Save assessment"
-                              : "Score with Fast"}
-                          </button>
-                          {build && (
-                            <button onClick={() => build(p)}>
-                              Build application package
-                            </button>
+                          <p>
+                            Application score · {detail.assessment.score}/100 ·
+                            Role {detail.assessment.role}
+                          </p>
+                          {Object.entries(detail.assessment.points).map(
+                            ([label, n]) => (
+                              <p key={label} className="capitalize">
+                                {label} · {n}/
+                                {detail.assessment!.weights[label]}
+                              </p>
+                            ),
+                          )}
+                          {(["required", "preferred"] as const).map((k) => (
+                            <div key={k}>
+                              <strong className="capitalize">{k} skills</strong>
+                              <p>
+                                Matched ·{" "}
+                                {detail.assessment![k].matches.join(", ") ||
+                                  "None"}
+                              </p>
+                              <p>
+                                Gaps ·{" "}
+                                {detail.assessment![k].gaps.join(", ") ||
+                                  "None"}
+                              </p>
+                            </div>
+                          ))}
+                        </>
+                      )}
+                      {detail.mode === "pending" && (
+                        <p>
+                          Waiting for Fast. The next ranking run retries pending
+                          jobs. You can also score this job manually.
+                        </p>
+                      )}
+                      {!detail.mode && (
+                        <p>
+                          Rules {detail.rules}/100 · Role {detail.points.role}
+                          /45 · Confirmed terms {detail.points.evidence}/35 ·
+                          Location {detail.points.location}/12 · Work mode{" "}
+                          {detail.points.mode}
+                          /8
+                        </p>
+                      )}
+                      {detail.lowered_for && (
+                        <p>
+                          Dismissal preference · up to 10 points off for this{" "}
+                          {detail.lowered_for}
+                        </p>
+                      )}
+                      {!detail.mode && (
+                        <>
+                          {detail.role && <p>Closest role · {detail.role}</p>}
+                          <p>
+                            Shared terms ·{" "}
+                            {detail.matched.join(", ") || "None found"}
+                          </p>
+                          {evidence && detail.matched.length > 0 && (
+                            <details>
+                              <summary>
+                                Confirmed experience <ChevronDown size={16} />
+                              </summary>
+                              {detail.matched.map((term) => {
+                                const claim = evidence[term];
+                                return (
+                                  <p key={term}>
+                                    <strong>{term}</strong> ·{" "}
+                                    {claim ? (
+                                      <>
+                                        {claim.alias ? "Alias · " : ""}
+                                        {claim.context} · {claim.text}
+                                      </>
+                                    ) : (
+                                      "Evidence changed. Rank existing jobs again."
+                                    )}
+                                  </p>
+                                );
+                              })}
+                            </details>
                           )}
                         </>
-                      )
-                    ))}
+                      )}
+                    </div>
+                  )}
+                  <small>
+                    {source} · Last seen {date(last_seen)}
+                  </small>
+                  <div className="spread">
+                    <div className="row">
+                      {(links ?? [{ source, url: p.url }]).map((link) => (
+                        <a
+                          key={link.url}
+                          href={link.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >
+                          View on {link.source} ↗
+                        </a>
+                      ))}
+                    </div>
+                    {score &&
+                      (job_id ? (
+                        <button onClick={() => openRanked?.(job_id)}>
+                          Open ranked job
+                        </button>
+                      ) : (
+                        !external_package &&
+                        !expired &&
+                        view !== "dismissed" && (
+                          <>
+                            <button
+                              className={build ? "secondary" : ""}
+                              onClick={() => score(p)}
+                            >
+                              {detail?.mode === "fast"
+                                ? "Save assessment"
+                                : "Score with Fast"}
+                            </button>
+                            {build && (
+                              <button onClick={() => build(p)}>
+                                Build application package
+                              </button>
+                            )}
+                          </>
+                        )
+                      ))}
+                  </div>
+                  <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
                 </div>
-                <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
-              </div>
-            </details>
-          </article>
-        ),
-      )}
-      {(offset > 0 || data?.more) && (
+              </details>
+            </article>
+          ),
+        )}
+      </div>
+      {state === "ready" && (offset > 0 || data?.more) && (
         <div className="spread">
           <button
             className="secondary"

@@ -1,11 +1,28 @@
 import { afterEach, it, expect, vi } from "vitest";
 import { render, screen, cleanup } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { DigestSettings, MorningDigest } from "./Digest";
+import { DeliveryHistory, DigestSettings, MorningDigest } from "./Digest";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("shows an empty delivery history only after a successful retry", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(Response.json([])),
+  );
+  render(<DeliveryHistory />);
+  expect(screen.getByText("Loading delivery history…")).toBeTruthy();
+  await screen.findByText(/Couldn’t load delivery history/);
+  expect(screen.queryByText("No reports or tests yet.")).toBeNull();
+  await user.click(screen.getByText("Retry"));
+  await screen.findByText("No reports or tests yet.");
 });
 
 it("saves Resend with daily delivery off and only tests on request", async () => {

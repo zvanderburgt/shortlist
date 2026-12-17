@@ -129,7 +129,7 @@ export function Upgrade() {
                 You may need to sign in again.
               </p>
               <div className="row">
-                <button className="secondary" onClick={() => setConfirm(false)}>
+                <button className="ghost" onClick={() => setConfirm(false)}>
                   Cancel
                 </button>
                 <button onClick={start}>Confirm upgrade</button>

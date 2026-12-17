@@ -80,7 +80,7 @@ function GapReport() {
       {error ? (
         <p role="alert">{error}</p>
       ) : !items ? (
-        <p>Loading gaps…</p>
+        <p role="status">Loading gaps…</p>
       ) : !items.length ? (
         <p>
           No gaps recorded for this selection. Enable discovery criteria and
@@ -253,7 +253,7 @@ function ExternalPackages({ changed }: { changed: () => void }) {
               <p key={i}>{description(row)}</p>
             ))}
             <div className="row">
-              <button className="secondary" onClick={() => review(undefined)}>
+              <button className="ghost" onClick={() => review(undefined)}>
                 Cancel
               </button>
               {!!preview.entries.length && (
@@ -274,7 +274,7 @@ function ExternalPackages({ changed }: { changed: () => void }) {
           <div className="spread" key={row.id}>
             <span style={{ overflowWrap: "anywhere" }}>{description(row)}</span>
             <button
-              className="secondary"
+              className="secondary danger-text"
               aria-label={"Remove " + description(row)}
               onClick={() => submit(row.id)}
             >

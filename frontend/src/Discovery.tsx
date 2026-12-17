@@ -222,7 +222,7 @@ function ScheduleEditor({
         <div className="end">
           <button
             type="button"
-            className="secondary"
+            className="ghost"
             onClick={() => {
               setMode(own ? (own.enabled ? "custom" : "paused") : "inherit");
               edit(effective);
@@ -402,7 +402,7 @@ export function Discovery({
           <div className="end">
             <button
               type="button"
-              className="secondary"
+              className="ghost"
               onClick={() => edit(schedule)}
             >
               Cancel

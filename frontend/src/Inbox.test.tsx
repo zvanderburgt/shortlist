@@ -9,6 +9,39 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("keeps previous postings during filtering and distinguishes failure from no matches", async () => {
+  const user = userEvent.setup();
+  const load = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({
+        items: [
+          {
+            id: "1",
+            posting: { title: "Designer", url: "https://example.com/job" },
+            last_seen: "2026-01-01",
+          },
+        ],
+      }),
+    )
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(Response.json({ items: [] }));
+  vi.stubGlobal("fetch", load);
+  render(<Inbox />);
+  const results = screen.getByRole("region", { name: "Postings" });
+  expect(results.getAttribute("aria-busy")).toBe("true");
+  await screen.findByText("Designer");
+  await user.type(screen.getByRole("searchbox"), "x");
+  expect(screen.getByText("Updating postings…")).toBeTruthy();
+  expect(screen.getByText("Designer")).toBeTruthy();
+  await screen.findByText(/Showing previous results/);
+  expect(results.getAttribute("aria-busy")).toBe("false");
+  expect(screen.queryByText(/No jobs match/)).toBeNull();
+  await user.click(screen.getByText("Refresh"));
+  await screen.findByText(/No jobs match/);
+  expect(screen.queryByText("Designer")).toBeNull();
+});
+
 it("refreshes until the background run finishes", async () => {
   vi.useFakeTimers();
   const fetchPage = vi.fn(async () =>

@@ -1006,7 +1006,7 @@ export function Connection({
                         {entries.length > 1 && !item.connected && (
                           <button
                             type="button"
-                            className="ghost icon-btn"
+                            className="secondary danger-text icon-btn"
                             aria-label={`Remove ${providerTitle(item)}`}
                             onClick={() => remove(item)}
                           >
@@ -1221,7 +1221,7 @@ export function Connection({
 
             <div className="end">
               {cancel && (
-                <button className="secondary" type="button" onClick={cancel}>
+                <button className="ghost" type="button" onClick={cancel}>
                   Cancel
                 </button>
               )}

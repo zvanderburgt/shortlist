@@ -450,15 +450,25 @@ export function CriteriaEditor({
                     </button>
                     <button
                       type="button"
-                      className="ghost"
+                      className={deleting ? "ghost" : "secondary danger-text"}
                       onClick={() => confirm(!deleting)}
                     >
                       {deleting ? "Cancel deletion" : "Delete preset"}
                     </button>
                     {deleting && (
-                      <button type="button" onClick={remove}>
-                        Confirm deletion of {editing.name}
-                      </button>
+                      <>
+                        <p>
+                          Deleting this preset can’t be undone. Your current
+                          rules won’t change.
+                        </p>
+                        <button
+                          type="button"
+                          className="secondary danger-text"
+                          onClick={remove}
+                        >
+                          Confirm deletion of {editing.name}
+                        </button>
+                      </>
                     )}
                   </>
                 )}

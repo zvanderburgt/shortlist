@@ -336,7 +336,7 @@ export function Jobs({
             ))}
           </ul>
           <div className="end">
-            <button className="secondary" onClick={() => confirm(undefined)}>
+            <button className="ghost" onClick={() => confirm(undefined)}>
               Cancel
             </button>
             <button

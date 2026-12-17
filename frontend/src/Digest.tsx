@@ -64,30 +64,50 @@ function outcome(d: Delivery) {
 
 function useDigest<T>(path: string) {
   const [data, set] = useState<T>(),
-    [failed, fail] = useState(false),
+    [state, setState] = useState<"loading" | "ready" | "failed">("loading"),
     [revision, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    fail(false);
+    setState("loading");
     api<T>("/digests" + path, undefined, "GET", controller.signal)
       .then((value) => {
-        if (!controller.signal.aborted) set(value);
+        if (controller.signal.aborted) return;
+        set(value);
+        setState("ready");
       })
       .catch(() => {
-        if (!controller.signal.aborted) fail(true);
+        if (!controller.signal.aborted) setState("failed");
       });
     return () => controller.abort();
   }, [path, revision]);
-  const reload = (
-    <button
-      type="button"
-      className="ghost"
-      onClick={() => refresh((x) => x + 1)}
-    >
-      {failed ? "Unavailable · Retry" : "Refresh digest"}
-    </button>
-  );
-  return { data, reload, failed };
+  const name =
+    path === "/history"
+      ? "delivery history"
+      : path === "/settings"
+        ? "digest settings"
+        : "digest";
+  const reload =
+    state === "loading" ? (
+      <p role="status">
+        {data ? "Updating" : "Loading"} {name}…
+      </p>
+    ) : (
+      <>
+        {state === "failed" && (
+          <p role="status" className="warning">
+            Couldn’t load {name}. {data && "Showing previous results."}
+          </p>
+        )}
+        <button
+          type="button"
+          className="ghost"
+          onClick={() => refresh((x) => x + 1)}
+        >
+          {state === "failed" ? "Retry" : "Refresh digest"}
+        </button>
+      </>
+    );
+  return { data, reload };
 }
 
 function Recommendations({ items }: { items: Recommendation[] }) {
@@ -123,13 +143,13 @@ export function MorningDigest({
   browse: (decision?: "watch", minFit?: number) => void;
   readOnly?: boolean;
 }) {
-  const { data, reload, failed } = useDigest<{
+  const { data, reload } = useDigest<{
     latest: Report | null;
     preview: Report;
     next_at: string;
   }>("");
   const [live, preview] = useState(false);
-  if (!data) return failed ? <div>Morning digest {reload}</div> : null;
+  if (!data) return <div className="spread">{reload}</div>;
   const report = live || !data.latest ? data.preview : data.latest;
   return (
     <section className="card stack">
@@ -290,14 +310,8 @@ export function DigestSettings({
   );
 }
 function Settings({ run }: { run: Run }) {
-  const { data, reload, failed } = useDigest<Config>("/settings");
-  return data ? (
-    <Form initial={data} run={run} />
-  ) : failed ? (
-    reload
-  ) : (
-    <p>Loading digest settings…</p>
-  );
+  const { data, reload } = useDigest<Config>("/settings");
+  return data ? <Form initial={data} run={run} /> : reload;
 }
 function Form({ initial, run }: { initial: Config; run: Run }) {
   const [saved, save] = useState(initial),

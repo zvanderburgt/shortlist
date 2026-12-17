@@ -890,10 +890,14 @@ function DeleteClaimsDialog({
           " You won’t be able to export drafts that rely on deleted details."}
       </p>
       <div className="end">
-        <button type="button" className="secondary" onClick={cancel}>
+        <button type="button" className="ghost" onClick={cancel}>
           Cancel
         </button>
-        <button type="button" className="delete-confirm" onClick={confirm}>
+        <button
+          type="button"
+          className="secondary danger-text"
+          onClick={confirm}
+        >
           Delete {count}
         </button>
       </div>
@@ -1112,7 +1116,7 @@ function Claims({ data, patch, run, next }: Props) {
                   {claims.filter((c) => !c.verified_by_user).length})
                 </button>
                 <button
-                  className="ghost"
+                  className="secondary danger-text"
                   disabled={editing !== undefined}
                   onClick={() => setDeletion({ label, items: claims })}
                 >
@@ -1141,7 +1145,7 @@ function Claims({ data, patch, run, next }: Props) {
                 <div className="end">
                   <button
                     aria-label={"Delete " + c.claim_text}
-                    className="ghost"
+                    className="secondary danger-text icon-btn"
                     disabled={editing !== undefined}
                     onClick={() => setDeletion({ label, items: [c] })}
                   >

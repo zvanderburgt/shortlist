@@ -68,7 +68,7 @@ export function DismissJob({
             <div className="end">
               <button
                 type="button"
-                className="secondary"
+                className="ghost"
                 onClick={() => show(false)}
               >
                 Cancel

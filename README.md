@@ -1169,6 +1169,8 @@ uv run alembic upgrade head
 
 ### Frontend
 
+Before making or reviewing UI changes, follow the [Shortlist UI design guide](docs/design-guide.md) and its pre-merge checklist.
+
 ```bash
 cd frontend
 npm ci

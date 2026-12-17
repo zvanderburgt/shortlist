@@ -314,8 +314,8 @@ export function ChatGPT({
       {(error || session.message) && (
         <p role="alert">{error || session.message}</p>
       )}
-      <dialog ref={dialog} className="card">
-        <h2>You’re using your ChatGPT plan</h2>
+      <dialog ref={dialog} className="card" aria-labelledby="plan-title">
+        <h2 id="plan-title">You’re using your ChatGPT plan</h2>
         <p>
           Eligible requests for the models you connect will use your plan or
           credits. Manage usage in ChatGPT settings.
