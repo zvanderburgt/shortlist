@@ -72,7 +72,15 @@ export function ModelField({
             ))}
           </select>
         ) : (
-          <div className="searchbox">
+          <div
+            className="searchbox"
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                show(false);
+                highlight(-1);
+              }
+            }}
+          >
             <input
               role="combobox"
               name={slot}
@@ -94,10 +102,6 @@ export function ModelField({
                 search("");
               }}
               onClick={() => show(true)}
-              onBlur={() => {
-                show(false);
-                highlight(-1);
-              }}
               onChange={(e) => {
                 const value = e.target.value.trim();
                 change({ id: value, mode: "default" });
@@ -149,6 +153,7 @@ export function ModelField({
                     id={id + "-" + i}
                     key={m.id}
                     role="option"
+                    tabIndex={-1}
                     aria-selected={i === active}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => choose(m.id)}
