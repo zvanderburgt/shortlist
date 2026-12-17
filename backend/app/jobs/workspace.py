@@ -138,7 +138,7 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
         select(func.count()).select_from(grouped).where(grouped.c.position == 1)
     )
     if sort == "fit":
-        stmt = stmt.order_by(Listing.fit.desc().nulls_last())
+        stmt = stmt.order_by(func.coalesce(Listing.fit, -0.5).desc())
     elif sort == "company":
         stmt = stmt.order_by(func.lower(Listing.posting["company"].as_string()))
     rows = list(

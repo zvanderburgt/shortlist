@@ -1,22 +1,35 @@
-"""Discovery estimates. Keep manual extraction, scores and tailoring independent."""
+"""Local eligibility followed by optional Fast extraction and shared application scoring."""
 
 import asyncio
 import re
 import time
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from typing import NamedTuple
+from uuid import UUID
 
 from sqlalchemy import select, update
 
 from app.config import get_settings
-from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
-from app.jobs import gaps, handled
+from app.db.models import (
+    CandidateProfile,
+    DiscoveryExtraction,
+    Job,
+    Listing,
+    ListingReview,
+    ProfileClaim,
+    User,
+)
+from app.jobs import extraction, gaps, handled
 from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize
 from app.jobs.decisions import evaluate, fingerprint, known_skills
-from app.jobs.embeddings import digest, vectors
-from app.jobs.schemas import ManualJob
-from app.jobs.scoring import LEVELS, geography, hard_rules
+from app.jobs.schemas import ExtractedJob, Facts, ManualJob
+from app.jobs.scoring import LEVELS, baseline, geography, hard_rules
+from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError
+from app.llm.ledger import LlmBudgetLedger
+from app.llm.openai_compat import OpenAICompatClient
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema
 
@@ -55,10 +68,11 @@ class RankingContext(NamedTuple):
     preferences: ProfilePreferencesSchema
     adjacent: list[str]
     vocabulary: set[str]
-    preview: str
+    profile: CandidateProfileUpdateRequest
     version: int
     skills: str
     signature: str
+    claims: list[ProfileClaim]
 
 
 async def profile_inputs(db, owner, *, lock=False):
@@ -80,12 +94,15 @@ async def profile_inputs(db, owner, *, lock=False):
         else CandidateProfileUpdateRequest()
     )
     claims = (
-        select(ProfileClaim.claim_text)
+        select(ProfileClaim)
+        .execution_options(populate_existing=True)
         .where(ProfileClaim.user_id == owner, ProfileClaim.verified_by_user.is_(True))
         .order_by(ProfileClaim.id)
     )
     confirmed = list(await db.scalars(claims.with_for_update(read=True) if lock else claims))
-    signature = fingerprint(profile.model_dump(mode="json"), confirmed)
+    signature = fingerprint(
+        profile.model_dump(mode="json"), [(c.id, c.claim_text) for c in confirmed]
+    )
     return profile, confirmed, p.version if p else 0, signature
 
 
@@ -98,26 +115,21 @@ async def context(db, owner):
     profile, confirmed, version, signature = await profile_inputs(db, owner)
     adjacent = profile.expanded_roles.get("adjacent", [])
     adjacent = [s for s in adjacent if isinstance(s, str)] if isinstance(adjacent, list) else []
-    targets = profile.preferences.target_roles
-    evidence = clean("\n".join(confirmed))
-    preview = clean("\n".join([*targets, *adjacent, evidence]))[:3200]
+    texts = [claim.claim_text for claim in confirmed]
     vocabulary = set()
-    for claim in confirmed:
+    for claim in texts:
         vocabulary.update(expand_terms(terms(clean(claim)), profile.skill_aliases))
-    skills = known_skills(confirmed, profile.skill_aliases) if profile.preferences.criteria else ""
+    skills = known_skills(texts, profile.skill_aliases) if profile.preferences.criteria else ""
     return RankingContext(
         profile.preferences,
         adjacent,
         vocabulary,
-        preview,
+        profile,
         version,
         skills,
         signature,
+        confirmed,
     )
-
-
-def excerpt(posting):
-    return clean(posting["title"] + "\n" + posting["description"][:1600])[:1000]
 
 
 def legacy_filters(job, prefs, title, today):
@@ -238,12 +250,170 @@ async def dismissal_preferences(db, owner):
     return preferences
 
 
+@dataclass
+class Candidate:
+    uid: UUID
+    key: str
+    values: dict
+    ids: list[UUID]
+
+
+def apply_fast(candidate, posting, metadata, extracted, ctx, today):
+    job = restore_posting(posting)
+    facts = extraction.merge(extracted, job)
+    prefs = ctx.preferences
+    values = candidate.values
+    detail = values["fit_detail"]
+    if prefs.criteria:
+        merged = job.model_copy(update=facts.model_dump(include=set(Facts.model_fields)))
+        decision = evaluate(merged, prefs.criteria, prefs, ctx.skills, today, metadata)
+        # The stored hash describes the local decision, not extracted conflicts.
+        if decision != values["decision_detail"]:
+            values.update(
+                decision=decision["decision"], decision_detail=decision, decision_hash=None
+            )
+        reasons = (
+            (decision["reasons"] or [decision["reason"]])
+            if decision["decision"] == "reject"
+            else []
+        )
+    else:
+        reasons = hard_rules(job, facts, prefs, today)
+    detail.update(mode="fast", filters=reasons)
+    if reasons:
+        values["fit"] = -1
+        return
+    result = baseline(facts, ctx.profile, ctx.claims, posting=job)
+    score = round(sum(result["points"].values()), 2)
+    detail["assessment"] = {
+        "score": score,
+        "points": result["points"],
+        "weights": result["weights"],
+        "role": result["role"],
+        **{
+            k: {"matches": list(result[k]["matches"]), "gaps": result[k]["gaps"]}
+            for k in ("required", "preferred")
+        },
+    }
+    values["fit"] = max(0, round(score) - (10 if detail.get("lowered_for") else 0))
+
+
+async def hydrate(db, owner, candidates, ctx, today):
+    """Load cached facts and descriptions in bounded batches before publishing any scores."""
+    pending = []
+    for start in range(0, len(candidates), 64):
+        batch = candidates[start : start + 64]
+        facts = dict(
+            (
+                await db.execute(
+                    select(DiscoveryExtraction.input_hash, DiscoveryExtraction.facts).where(
+                        DiscoveryExtraction.user_id == owner,
+                        DiscoveryExtraction.input_hash.in_([c.key for c in batch]),
+                    )
+                )
+            ).all()
+        )
+        hits = {c.uid: c for c in batch if c.key in facts}
+        if hits:
+            for uid, posting, metadata in await db.execute(
+                select(Listing.id, Listing.posting, Listing.source_metadata).where(
+                    Listing.user_id == owner, Listing.id.in_(hits)
+                )
+            ):
+                candidate = hits[uid]
+                apply_fast(
+                    candidate,
+                    posting,
+                    metadata,
+                    ExtractedJob.model_validate(facts[candidate.key]),
+                    ctx,
+                    today,
+                )
+        pending.extend(c for c in batch if c.key not in facts)
+    return pending
+
+
+def discovery_client(factory, cfg):
+    # Leave at least a fifth of each shared cap available for interactive work.
+    cfg = cfg.model_copy(
+        update={
+            "max_daily_requests": cfg.max_daily_requests * 4 // 5,
+            "max_daily_tokens": cfg.max_daily_tokens * 4 // 5,
+            "daily_usd_cap": cfg.daily_usd_cap * Decimal("0.8"),
+            "monthly_usd_cap": cfg.monthly_usd_cap * Decimal("0.8"),
+            "llm_max_retries": 0,
+        }
+    )
+    return OpenAICompatClient(cfg, LlmBudgetLedger(factory, cfg, discovery=True))
+
+
+FAST_BATCH = 8
+
+
+async def score_pending(factory, owner, candidates, ctx, cfg, report, started, today):
+    client = discovery_client(factory, cfg)
+    for candidate in candidates:
+        if report["computed"] >= FAST_BATCH or (
+            report["computed"] and time.monotonic() - started >= 25
+        ):
+            report["resume"] = True
+            return
+        async with factory() as db:
+            row = await db.get(Listing, candidate.uid)
+            if (
+                not row
+                or row.user_id != owner
+                or extraction.input_hash(row.posting, cfg.llm_fast_model) != candidate.key
+            ):
+                continue
+            posting, metadata = row.posting, row.source_metadata
+            existing = await db.get(DiscoveryExtraction, (owner, candidate.key))
+        if existing:
+            facts = ExtractedJob.model_validate(existing.facts)
+            report["cached"] += 1
+        else:
+            try:
+                async with asyncio.timeout(40):
+                    facts = await extraction.extract(
+                        restore_posting(posting), owner, client, cfg.llm_fast_model, timeout=35
+                    )
+            except BudgetExceededError:
+                report["fallback"] = "budget"
+                return
+            except Exception:
+                report["fallback"] = "fast_unavailable"
+                return
+            report["computed"] += 1
+            async with factory.begin() as db:
+                await db.merge(
+                    DiscoveryExtraction(
+                        user_id=owner, input_hash=candidate.key, facts=facts.model_dump(mode="json")
+                    )
+                )
+        async with factory.begin() as db:
+            if not await current(db, owner, ctx):
+                report["fallback"] = "profile_changed"
+                return
+            apply_fast(candidate, posting, metadata, facts, ctx, today)
+            await db.execute(
+                update(Listing)
+                .where(Listing.user_id == owner, Listing.id.in_(candidate.ids))
+                .values(**candidate.values)
+            )
+        report["pending"] -= 1
+
+
 async def rank(factory, owner, settings=None):
     started = time.monotonic()
     settings = settings or get_settings()
     async with factory() as db:
         ctx = await context(db, owner)
-        config = await db.scalar(select(User.matching).where(User.id == owner)) or {"mode": "off"}
+        user = await db.get(User, owner)
+        config = extraction.preferences(user.matching)
+        fast = config.mode == "fast"
+        if fast:
+            cfg, problem = resolve(user, settings)
+        candidates = []
         lower = await dismissal_preferences(db, owner)
         dismissed = select(ListingReview.group_id).where(
             ListingReview.user_id == owner, ListingReview.state == "dismissed"
@@ -268,7 +438,7 @@ async def rank(factory, owner, settings=None):
         )
         rows = await db.stream(stmt.execution_options(yield_per=64))
         groups = {}
-        changes = []
+        copies = {}
         observations = []
         now = datetime.now(UTC)
         today = now.date()
@@ -303,55 +473,46 @@ async def rank(factory, owner, settings=None):
                     decision_hash=signature,
                     evaluated_at=stamp,
                 )
-                groups[group] = (local, posting["title"], posting["description"][:1600])
-            changes.append(dict(id=uid, **groups[group][0]))
+                groups[group] = local
+                copies[group] = []
+                if fast and local["fit"] >= 0:
+                    detail["mode"] = "pending"
+                    local["fit"] = None
+                    candidates.append(
+                        Candidate(
+                            uid,
+                            extraction.input_hash(posting, cfg.llm_fast_model),
+                            local,
+                            copies[group],
+                        )
+                    )
+            copies[group].append(uid)
+        candidates.sort(
+            key=lambda c: (c.values["decision"] == "watch", -c.values["fit_detail"]["rules"])
+        )
+        pending = await hydrate(db, owner, candidates, ctx, today)
+        changes = [dict(id=uid, **groups[group]) for group, ids in copies.items() for uid in ids]
         if changes:
             if not await current(db, owner, ctx):
-                return dict(count=0, mode=config["mode"], compared=0, fallback="profile_changed")
+                return dict(count=0, mode=config.mode, fallback="profile_changed")
             for offset in range(0, len(changes), 128):
                 await db.execute(update(Listing), changes[offset : offset + 128])
             if observations:
                 await gaps.observe(db, owner, observations, prefs.criteria, now)
             await db.commit()
     rules_ms = round((time.monotonic() - started) * 1000)
-    report = {"count": len(groups), "mode": config["mode"], "rules_ms": rules_ms, "compared": 0}
-    eligible = sorted((v for v in groups.values() if v[0]["fit"] >= 0), key=lambda v: -v[0]["fit"])[
-        :32
-    ]
-    preview = ctx.preview
-    if config["mode"] != "off" and eligible:
-        if not preview:
-            report["fallback"] = "missing_profile"
-        elif config["mode"] == "cloud" and digest(preview) != config.get("approved_hash"):
-            report["fallback"] = "review_profile"
+    report = dict(
+        count=len(groups),
+        mode=config.mode,
+        rules_ms=rules_ms,
+        computed=0,
+        cached=len(candidates) - len(pending),
+        pending=len(pending),
+    )
+    if pending:
+        if problem:
+            report["fallback"] = "fast_unavailable"
         else:
-            try:
-                texts = [preview] + [excerpt(dict(title=t, description=d)) for _, t, d in eligible]
-                async with asyncio.timeout(28):
-                    encoded, misses = await vectors(factory, settings, owner, config, texts)
-                for (local, _, _), vec in zip(eligible, encoded[1:], strict=True):
-                    detail = local["fit_detail"]
-                    detail["similarity"] = round(max(0, min(1, float(encoded[0] @ vec))), 4)
-                    detail["mode"] = config["mode"]
-                report.update(compared=len(eligible), computed=misses)
-            except BudgetExceededError:
-                report["fallback"] = "budget"
-            except Exception:
-                # Never include remote payloads, credentials or personal input in reports.
-                report["fallback"] = "embedding_unavailable"
-    if report["compared"]:
-        blends = []
-        for row in changes:
-            item = row["fit_detail"]
-            if "similarity" in item:
-                fit = round(0.75 * item["rules"] + 25 * item["similarity"])
-                if item.get("lowered_for"):
-                    fit = max(0, fit - 10)
-                blends.append(dict(id=row["id"], fit=fit, fit_detail=item))
-        async with factory.begin() as db:
-            if await current(db, owner, ctx):
-                await db.execute(update(Listing), blends)
-            else:
-                report["fallback"] = "profile_changed"
+            await score_pending(factory, owner, pending, ctx, cfg, report, started, today)
     report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return report

@@ -60,7 +60,10 @@ class LlmBudgetLedger:
         self,
         session_factory: async_sessionmaker[AsyncSession],
         settings: Settings,
+        *,
+        discovery: bool = False,
     ) -> None:
+        self._discovery = discovery
         self._session_factory = session_factory
         self._settings = settings
 
@@ -149,6 +152,28 @@ class LlmBudgetLedger:
             )
         return None
 
+    async def _discovery_limit(self, session, user_id, now, estimated_cost):
+        # Read live consent and caps under the same owner lock as the reservation.
+        config = await session.scalar(select(User.matching).where(User.id == user_id))
+        if not config or config.get("mode") != "fast":
+            return ("discovery_disabled", "Automatic Fast scoring is disabled.")
+        start, _ = self._window_starts(now)
+        count, spend = (
+            await session.execute(
+                select(func.count(LlmRun.id), func.coalesce(func.sum(LlmRun.cost_usd), 0)).where(
+                    LlmRun.user_id == user_id,
+                    LlmRun.task_type.in_(["discovery_jd", "discovery_jd:repair"]),
+                    LlmRun.created_at >= start,
+                    LlmRun.status.notin_(_NON_CONSUMED_STATUSES),
+                )
+            )
+        ).one()
+        if count >= config["daily_requests"] or Decimal(str(spend)) + estimated_cost > Decimal(
+            str(config["daily_usd"])
+        ):
+            return ("discovery_daily", "Daily discovery limit reached.")
+        return None
+
     async def reserve_attempt(
         self,
         *,
@@ -167,6 +192,8 @@ class LlmBudgetLedger:
         Fails closed under concurrency by serializing per-user checks with an in-process
         asyncio.Lock plus PostgreSQL row-level `SELECT ... FOR UPDATE` on `users`.
         """
+        if self._discovery:
+            task_type = task_type.replace("extract_jd", "discovery_jd")
         route = self._settings.for_slot(slot)
         route_id = provider_id(
             user_id, slot, bool(route.plan_slot), route.codex_device, is_go(route.llm_base_url)
@@ -203,6 +230,8 @@ class LlmBudgetLedger:
                     estimated_input_tokens=estimated_input_tokens + estimated_output_tokens,
                     estimated_cost=estimated_cost,
                 )
+                if self._discovery and violation is None:
+                    violation = await self._discovery_limit(session, user_id, now, estimated_cost)
                 if violation is not None:
                     cap_type, detail = violation
                     blocked_run = LlmRun(

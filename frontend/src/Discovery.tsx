@@ -27,7 +27,8 @@ type Activity = {
           ranking?: {
             count?: number;
             mode?: string;
-            compared?: number;
+            pending?: number;
+            cached?: number;
             computed?: number;
             elapsed_ms?: number;
             rules_ms?: number;
@@ -59,12 +60,10 @@ type Activity = {
 };
 
 const fallback: Record<string, string> = {
-  budget: "Embedding budget reached. Used rules.",
-  embedding_unavailable:
-    "Embedding unavailable. Used rules. Check the model and connection.",
-  missing_profile: "Add target roles or confirm experience. Used rules.",
-  review_profile:
-    "Profile changed. Approve your updated text in Semantic matching. Used rules.",
+  budget:
+    "Discovery or workspace limit reached. Unscored jobs stay pending until the next run.",
+  fast_unavailable:
+    "Fast could not finish scoring. Check the connection in Ops and retry Rank existing jobs.",
   profile_changed:
     "Your profile changed during ranking. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
@@ -328,9 +327,9 @@ export function Discovery({
         </button>
       </div>
       <p>
-        Discovery ranks jobs automatically. Only optional Cloud matching uses
-        embedding credits. Browse results in Jobs → Discovered jobs. Listings
-        leave the inbox after three complete searches miss them.
+        Discovery checks eligibility and groups duplicate postings before
+        scoring. Review results in Jobs → Discovered. Starting an application is
+        always your choice.
       </p>
       <Matching run={run} />
       <div className="end">
@@ -474,19 +473,21 @@ export function Discovery({
             <>
               {r.report.ranking.count !== undefined && (
                 <p>
-                  {r.report.ranking.count} ranked ·{" "}
-                  {r.report.ranking.mode === "off"
-                    ? "rules only"
-                    : r.report.ranking.mode +
-                      " · " +
-                      r.report.ranking.compared +
-                      " compared"}{" "}
+                  {r.report.ranking.count} checked ·{" "}
+                  {r.report.ranking.mode === "fast"
+                    ? `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${r.report.ranking.pending} pending`
+                    : r.report.ranking.mode === "off"
+                      ? "Local rules"
+                      : "Previous ranking"}{" "}
                   · {r.report.ranking.elapsed_ms} ms total ·{" "}
                   {r.report.ranking.rules_ms} ms rules
                 </p>
               )}
               {r.report.ranking.fallback && (
-                <p className="warning">{fallback[r.report.ranking.fallback]}</p>
+                <p className="warning">
+                  {fallback[r.report.ranking.fallback] ??
+                    "Previous ranking was incomplete."}
+                </p>
               )}
             </>
           )}

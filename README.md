@@ -427,7 +427,7 @@ Existing `AUTH_MODE=passcode` installations can continue using their passcode.
    companies. Follow from the catalog or add a supported board URL. Under
    **Search & schedules**, choose **Run now** to retrieve postings. Expand a
    run to see new and total postings, skipped records, expired listings and
-   errors by source. Optional Cloud matching uses a separate embedding key.
+   errors by source. Automatic scoring uses the Fast connection only after opt-in.
 6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
@@ -486,7 +486,7 @@ All six service memory limits total 1,424 MiB. Actual usage varies and can
 be checked with `docker stats --no-stream`.
 
 Let active discovery runs finish before upgrading. The API and worker use
-schema `0018_application_state`. For a source install, run
+schema `0019_fast_discovery`. For a source install, run
 `uv run alembic upgrade head` in `backend/` before starting either process.
 Keep the [pre-upgrade backup](#test-an-upgrade-backup) private. For rollback,
 stop the worker and follow the [recovery instructions](#upgrade-an-existing-github-checkout)
@@ -602,6 +602,14 @@ updated estimates.
 
 ### Review discovered jobs
 
+To reset test data, choose **Jobs → Discovered → Clear all discovered jobs**
+when no search or ranking run is queued or running. Confirming permanently removes
+all your listings (including saved, dismissed and expired copies), listing feedback,
+skill-gap observations and cached Fast extractions. It keeps applications, drafts,
+external package records, past digests, usage records and source settings. Searches
+can rediscover postings and incur new Fast charges. Pause schedules first if you
+want the inbox to stay empty.
+
 Use **Jobs → Discovered** to review the inbox. Filter by source, work mode,
 minimum fit or ranking status. Search matches title, company, location and work
 mode. Sort by fit, newest discovery or company. Filters apply across pages and
@@ -638,54 +646,31 @@ results. Shortlist does not store the credentials, enqueue Adzuna searches or
 save the result list. [Adzuna returns snippets](https://developer.adzuna.com/docs/search).
 Open the original listing and paste its full description to score and save a job.
 
-### Automatic ranking and semantic matching
+### Automatic discovery scoring
 
-Each discovery run ranks active, unscored inbox and saved listings. Choose **Sources → Search & schedules → Rank
-existing jobs** after upgrading or editing your profile to run the same ranking
-without fetching postings. Open **Jobs → Discovered** and refresh once the
-run completes. Expand a result to see the estimated fit and the terms it shares
-with confirmed experience. Filters move jobs to the bottom. **Score with Fast**
-remains a separate action for extracting requirements and saving a ranked snapshot.
+Choose **Sources → Search & schedules → Discovery scoring → Fast**, review the
+limits and save. Use **Rank existing jobs** to score stored listings without
+fetching boards, or wait for the next search. New and upgraded accounts use
+**Local estimates only** until you opt in. Embeddings no longer affect ranking.
+Local estimates use title, shared terms, location and work mode, not extracted
+requirements. They can differ substantially from application scores.
 
-Rules use target and adjacent title overlap (45 points), shared terms from confirmed
-details and their aliases (35), location or soft commute (12) and work mode (8).
-Unknown evidence gets partial credit. Scores are estimates. Common terms can inflate
-them, and a title or description may leave seniority, salary or eligibility unclear.
-The discovery pass does not infer required versus preferred skills or pay from prose.
+Discovery groups duplicates and filters locally before sending eligible job
+titles, companies and descriptions to your Fast connection. Shortlist compares
+extracted requirements with your profile locally using the application scorer.
+Expand a job to see the breakdown. Discovery rounds scores to whole points and
+can apply a 10-point dismissal preference; the application score is unadjusted.
+Automatic scoring never starts an application.
 
-Under **Sources → Search & schedules → Semantic matching**, choose an independent setting.
+PostgreSQL caches facts per account, exact extraction input, prompt and model ID.
+Profile edits only need a rerank. **Save assessment** reuses matching facts when
+you start an application. Changed descriptions or models can require new calls.
 
-- **Off** is the default. Rules run without embedding downloads, credentials or calls.
-- **Local** downloads the pinned [Potion Base 2M](https://huggingface.co/minishlab/potion-base-2M)
-  tokenizer and weights on first use (about 8 MB). The worker checks both hashes
-  and keeps the files in the `matching_models` volume. It computes 64-dimensional
-  vectors on CPU. No application text is sent to Hugging Face.
-- **Cloud** supports [OpenCode Go](https://opencode.ai/docs/console/go/),
-  OpenAI API and OpenRouter. Enter your own embedding key, confirm the model and
-  rate, review the preview, and consent. The initial test uses synthetic text.
-  Keys are encrypted with the server key. Switching to Off or Local removes the
-  saved embedding credential. A ChatGPT sign-in does not supply an embedding key.
-
-Local and Cloud compare up to 32 eligible groups with the highest rule scores.
-Those estimates combine 75% rules and 25% nonnegative cosine similarity. Other
-postings keep their rules estimates. Cloud sends up to 3,200 characters of target
-roles, adjacent roles and confirmed details, plus up to 1,000 characters of title
-and description per selected posting. Contact headers, drafts, location preferences
-and commute settings are excluded. Review the scrubbed profile for remaining
-personal details. Changing the preview pauses Cloud until you approve it again.
-
-PostgreSQL caches vectors by user, provider, model, dimensions and text hash.
-Cached vectors persist across mode changes. Treat backups as private. Cloud calls
-reserve request, token and estimated cost capacity against the same Ops limits as
-Fast and Deep. Go rates estimate plan consumption. The worker uses rules if the
-budget runs out, the model fails or the provider returns an incompatible vector.
-Review **Sources → Search & schedules → Recent runs** for fallback reasons and timings.
-
-A development smoke test on 324 saved listings with a synthetic profile took
-211 ms for rules alone, 1,149 ms for Local including model download and 218 ms
-for Local with all 33 vectors cached. These single-run worker measurements exclude
-queue time and job fetching. They do not establish relevance quality or performance
-on other hardware.
+Discovery defaults to 50 requests and $0.50 estimated spend per day. Configure
+model pricing for accurate estimates. Automatic calls also stop at 80% of shared
+request, token and spending limits, leaving capacity for interactive work.
+If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
+until a later ranking run. Check **Recent runs** for counts and fallback reasons.
 
 ### Private deployment and live checks
 
@@ -758,7 +743,7 @@ The preview runs locally on the Shortlist server without calling a model or
 creating a job. After saving your profile, use **Rank existing jobs** in
 Sources or wait for the next discovery run. The inbox shows a decision and
 its reason alongside estimated fit. Watch stays available for review even
-if semantic matching fails.
+if automatic Fast scoring fails.
 
 Under **Jobs → Discovered**, use **Discovery decision** to filter by
 Match, Watch or Reject within Inbox, Saved or Dismissed. Open **Review match
@@ -1058,7 +1043,7 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
   `preferences.max_seniority` using intern, junior, intermediate, senior, lead,
   principal or executive. Add top-level `"expanded_roles":{"adjacent":["Backend Developer"]}`
   and `"skill_aliases":{"Postgres":["PostgreSQL","PG"]}` alongside preferences.
-- With embeddings off, proportional weights are 46.67 required, 20 preferred,
+- Fast scoring weights are 46.67 required, 20 preferred,
   20 alignment and 13.33 practical. Skill coverage counts distinct matches in
   verified claim text, with required skills taking precedence. Alignment gives
   two-thirds to role (75% credit for adjacent) and one-third to level. Practical

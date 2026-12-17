@@ -259,8 +259,8 @@ export function Jobs({
                 ))}
               </div>
               <p>
-                Unknown factors get half credit. With embeddings off, points are
-                shared proportionally across the four categories.
+                Unknown factors get half credit. Required and preferred skills
+                account for up to 66.67 points.
               </p>
             </>
           )}
@@ -327,7 +327,7 @@ export function Jobs({
           <h2 id="score-review">Review scoring warnings</h2>
           <p>
             {pending.stage === "preflight"
-              ? "Fast has not run. Check these warnings before spending tokens."
+              ? "Review these warnings before saving. A new extraction may use Fast tokens."
               : "Fast found an additional conflict. Confirm to reuse this extraction and save the score."}
           </p>
           <ul>

@@ -1,7 +1,9 @@
 from datetime import date
 from math import log2
 
-from app.db.models import ProfileClaim
+from sqlalchemy import select
+
+from app.db.models import DiscoveryExtraction, Listing, ListingReview, ProfileClaim
 from app.jobs.discovery import store_board
 from app.jobs.feeds import FEEDS
 from app.jobs.ranking import estimate, rank, terms
@@ -11,6 +13,37 @@ from app.resume.schemas import ProfilePreferencesSchema
 from tests.conftest import _make_client_for_user
 
 URL = "/api/sources/listings"
+
+
+async def test_clear_discovery_scoped_confirmed_and_idle(test_env):
+    factory, owner, other, settings = test_env
+    board = CATALOG[0]
+    posting = ManualJob(
+        title="Dispatcher",
+        company="Pine",
+        description="Coordinate trucks",
+        url=board.url + "/jobs/123",
+    )
+    async with factory.begin() as db:
+        for user in (owner, other):
+            await store_board(db, user.id, board, {"a": posting})
+            db.add(DiscoveryExtraction(user_id=user.id, input_hash="a" * 64, facts={}))
+    async with _make_client_for_user(factory, owner, settings) as client:
+        item = (await client.get(URL)).json()["items"][0]
+        await client.put(f"{URL}/{item['id']}/review", json={"state": "saved"})
+        assert (await client.delete(URL)).status_code == 422
+        assert (await client.get(URL + "?view=saved")).json()["items"]
+        assert (await client.delete(URL + "?confirm=all")).status_code == 204
+        async with factory() as db:
+            for model in (Listing, DiscoveryExtraction):
+                assert (await db.scalars(select(model.user_id))).all() == [other.id]
+            assert not await db.scalar(select(ListingReview))
+        async with factory.begin() as db:
+            await store_board(db, owner.id, board, {"a": posting})
+        assert (await client.get(URL)).json()["items"]
+        assert (await client.post("/api/sources/rank")).status_code == 202
+        assert (await client.delete(URL + "?confirm=all")).status_code == 409
+        assert (await client.get(URL)).json()["items"]
 
 
 async def test_group_review_survives_expiry_and_scoring(test_env):
@@ -70,6 +103,7 @@ async def test_group_review_survives_expiry_and_scoring(test_env):
         assert (await page("saved"))[0]["job_id"] == job["id"]
         await client.put(path, json={"state": "inbox"})
         assert not await page() and not await page("saved")
+        assert (await client.delete(URL + "?confirm=all")).status_code == 204
         assert len((await client.get("/api/jobs")).json()) == 1
 
 

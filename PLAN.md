@@ -188,7 +188,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 1. **Stage 1 — Hard-Rule Gate (0 tokens):** Filters geography/Canada eligibility, blocked companies/terms, stale postings (>30 days), and seniority bounds. Logs `filter_reason` for every exclusion.
 2. **Stage 2 — Deterministic + Vector Baseline (0–100):**
    - `fast_triage` extracts structured JSON once per new job (`required_skills`, `preferred_skills`, `role_family`, `seniority`, `work_mode`, `salary_min/max`, `canada_eligible`).
-   - Weighted formula: **Required skills (35%)** + **Semantic similarity via `pgvector` (25%, redistributed if embeddings disabled)** + **Preferred skills (15%)** + **Expanded role-family & seniority alignment (15%)** + **Practical fit (10%)**.
+   - Weighted formula: **Required skills (46.67%)** + **Preferred skills (20%)** + **Expanded role-family & seniority alignment (20%)** + **Practical fit (13.33%)**.
 3. **Stage 3 — Calibrated LLM Rubric Audit (top 15 nightly survivors only):**
    - Evaluates `transferable_experience`, `domain_relevance`, `growth_fit`, and `red_flags` with mandatory JD quote + `claim_id` evidence.
    - **Python-enforced clamp** to `[-10, +10]` points over Stage 2 plus a 2-sentence rationale.
@@ -271,13 +271,11 @@ existing upgrade script. Check real resource use on the shared home server.
    sources and followed-only mode. Test redirects, rate limits and source failures.
 4. **Coverage.** Add attributed remote feeds, optional personal Adzuna credentials,
    deduplication and expiry after three successful misses. Never ship shared secrets.
-5. **Ranking.** Offer Off, Local and Cloud semantic matching independently of Fast and
-   Deep. Benchmark a small CPU model in the worker against the rules-only baseline.
-   Keep Off available without downloads or credentials. Cloud requires explicit consent
-   and a tested embedding endpoint, model and user-owned credential. Show which
-   confirmed details and job requirements leave the server. Omit contact headers.
-   Apply budget checks before calls. Cache by user, provider, model, dimensions and
-   text hash. Rebuild incompatible vectors. Fall back to rules on failure.
+5. **Ranking.** Fast-first discovery supersedes the original embedding design.
+   Filter and deduplicate locally. After opt-in, extract posting facts using Fast
+   under discovery and shared budgets. Cache by user, prompt, model ID and input.
+   Apply the same local scorer as applications. Show pending jobs when calls fail.
+   Retain local-only estimates for accounts without automatic Fast scoring.
 6. **Jobs workspace.** Review, save, dismiss and filter matches with source links and
    evidence. Review ranking quality on known listings before adding extra LLM scoring.
 7. **Morning digest.** Keep the dashboard usable without email. Offer existing SMTP,
@@ -292,7 +290,7 @@ existing upgrade script. Check real resource use on the shared home server.
 
 **Acceptance.** A scheduled run finds new jobs within the 1 GB stack memory target,
 reports per-source errors and usage, and produces an in-app digest. An opted-in SMTP
-recipient gets one report. A failed email or embedding call leaves the dashboard usable.
+recipient gets one report. A failed email or Fast call leaves the dashboard usable.
 
 ### Phase 3 (~16–18 hrs) — Grounding Guard & Apply Workspace
 - **Deliverables:**
@@ -381,7 +379,7 @@ Cut strictly top to bottom—**never** cut the Protected Core:
 3. **Cut #3:** Screening-question Q&A helper (cover-letter prompt pack already handles most application questions).
 4. **Cut #4:** Adzuna Canada adapter (if Day-1 audit shows snippet-only truncation and low signal compared to ATS boards + Manual Paste-JD).
 5. **Cut #5:** OpenCode Go `/v1/usage` widget (built-in `llm_runs` token/USD ledger already tracks spend locally).
-- **Protected Core (DO NOT CUT):** Verified `profile_claims` + PII redaction preview, Manual Paste-JD + ATS boards, Redis/ARQ overnight worker + morning digest, Postgres/`pgvector` untyped-`embeddings` hybrid explainable scoring, Grounding Guard + side-by-side human diff, ATS print-to-PDF export, offline `respx` tests + 12–15 JD golden eval harness.
+- **Protected Core (DO NOT CUT):** Verified `profile_claims` + PII redaction preview, Manual Paste-JD + ATS boards, Redis/ARQ overnight worker + morning digest, shared explainable Fast scoring, Grounding Guard + side-by-side human diff, ATS print-to-PDF export, offline `respx` tests + 12–15 JD golden eval harness.
 
 ---
 

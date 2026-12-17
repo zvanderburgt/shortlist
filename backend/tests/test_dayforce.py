@@ -200,7 +200,7 @@ async def test_expiry_across_views_and_reopening(test_env):
         assert "source_metadata" not in item["posting"]
         assert await save(now - timedelta(seconds=1)) == 0
         assert not (await client.get(path)).json()["items"]
-        assert (await client.get("/api/sources/matching")).json()["sample"] is None
+        assert (await client.get("/api/sources/matching")).json()["config"]["mode"] == "off"
         assert (await client.get("/api/digests")).json()["preview"]["matches"] == 0
         await client.put(f"{path}/{item['id']}/review", json={"state": "saved"})
         saved = (await client.get(path + "?view=saved")).json()["items"][0]

@@ -11,16 +11,31 @@ from redis.exceptions import RedisError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_db_session_factory
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
-from app.db.models import DiscoveryRun, HandledPosting, Listing, SourceSchedule, User
+from app.db.models import (
+    DiscoveryExtraction,
+    DiscoveryRun,
+    HandledPosting,
+    Listing,
+    ListingGap,
+    ListingReview,
+    SourceSchedule,
+    User,
+)
 from app.db.session import get_db
-from app.jobs import adzuna, embeddings, gaps, handled, local_model, ranking, workspace
-from app.jobs.discovery import HEALTH_KEY, effective_key, queue_run, schedule_rows, selected, utc
+from app.jobs import adzuna, gaps, handled, workspace
+from app.jobs.discovery import (
+    ACTIVE,
+    HEALTH_KEY,
+    effective_key,
+    queue_run,
+    schedule_rows,
+    selected,
+    utc,
+)
+from app.jobs.extraction import DiscoveryScoring, preferences
 from app.jobs.sources import CATALOG, HOSTS, Preferences, Schedule, Source, Sources, SourceSettings
-from app.llm.errors import BudgetExceededError
-from app.llm.vault import cipher
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 local_router = APIRouter(prefix="/api/sources", tags=["sources"])
@@ -180,6 +195,28 @@ async def listings(
     )
 
 
+@router.delete("/listings", status_code=204)
+async def clear_listings(
+    confirm: Literal["all"],
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    # Serialize with run creation and review changes. A running worker may be
+    # between transactions fetching a board or extracting posting facts.
+    owner = user.id
+    await db.scalar(select(User.id).where(User.id == owner).with_for_update())
+    active = await db.scalar(
+        select(DiscoveryRun.id)
+        .where(DiscoveryRun.user_id == owner, DiscoveryRun.status.in_(ACTIVE))
+        .limit(1)
+    )
+    if active:
+        raise HTTPException(409, "Wait for discovery and ranking to finish, then try again.")
+    for model in (ListingReview, ListingGap, DiscoveryExtraction, Listing):
+        await db.execute(delete(model).where(model.user_id == owner))
+    await db.commit()
+
+
 @router.put("/listings/{listing_id}/review")
 async def review_listing(
     listing_id: uuid.UUID,
@@ -199,97 +236,22 @@ async def search_canada(body: adzuna.Search, user: User = Depends(get_current_us
 
 
 @router.get("/matching")
-async def matching(
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-):
-    row = await db.get(User, user.id)
-    config = (row.matching if row else None) or {"mode": "off"}
-    preview = (await ranking.context(db, user.id)).preview
-    sample = await db.scalar(
-        select(Listing.posting)
-        .where(Listing.user_id == user.id, Listing.available(datetime.now(UTC)))
-        .order_by(Listing.fit.desc().nulls_last(), Listing.id)
-        .limit(1)
-    )
-    return {
-        "config": config,
-        "preview": preview,
-        "hash": embeddings.digest(preview),
-        "sample": ranking.excerpt(sample) if sample else None,
-        "endpoints": embeddings.ENDPOINTS,
-        "go_rates": embeddings.GO_RATES,
-        "connections": embeddings.saved_connections(row, settings) if row else [],
-    }
+async def matching(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    raw = await db.scalar(select(User.matching).where(User.id == user.id))
+    return {"config": preferences(raw)}
 
 
 @router.put("/matching")
 async def save_matching(
-    body: embeddings.Matching,
+    body: DiscoveryScoring,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-    settings: Settings = Depends(get_settings),
-    factory=Depends(get_db_session_factory),
 ):
-    owner = user.id
-    config = {"mode": body.mode}
-    secret = None
-    if body.mode == "local":
-        config.update(provider="local", model=local_model.MODEL, dimensions=64)
-    if body.mode == "cloud":
-        preview = (await ranking.context(db, owner)).preview
-        if not body.consent or not preview or embeddings.digest(preview) != body.approved_hash:
-            raise HTTPException(409, "Review and approve your current profile preview first.")
-        if body.provider == "go" and embeddings.GO_RATES.get(body.model) != body.price:
-            raise HTTPException(422, "Refresh the OpenCode Go model list and price.")
-        if body.price <= 0:
-            raise HTTPException(422, "Enter an embedding key and a positive input price.")
-        raw_key = body.key.get_secret_value().strip()
-        if body.saved_id:
-            if raw_key:
-                raise HTTPException(422, "Choose a saved connection or enter a separate API key.")
-            owner_row = await db.get(User, owner)
-            key = (
-                embeddings.saved_connection_key(owner_row, settings, body.saved_id, body.provider)
-                if owner_row
-                else None
-            )
-            if not key:
-                raise HTTPException(
-                    422, "Saved connection unavailable. Refresh settings or enter an API key."
-                )
-        else:
-            key = raw_key
-            if not key or not key.isascii() or not key.isprintable() or " " in key:
-                raise HTTPException(422, "Enter an embedding key and a positive input price.")
-        config.update(
-            provider=body.provider,
-            model=body.model,
-            price=body.price,
-            approved_hash=body.approved_hash,
-        )
-        if body.saved_id:
-            config["saved_id"] = body.saved_id
-        await db.commit()
-        try:
-            if not body.saved_id:
-                secret = cipher(settings, create=True).encrypt(key.encode()).decode()
-            result = await embeddings.cloud(
-                factory, settings, owner, config, key, ["Shortlist connection test"]
-            )
-        except BudgetExceededError as exc:
-            raise HTTPException(429, str(exc)) from None
-        except Exception:
-            raise HTTPException(
-                502, "Embedding test failed. Check provider, key and model."
-            ) from None
-        config["dimensions"] = len(result[0])
-    row = await db.get(User, owner, with_for_update=True, populate_existing=True)
-    row.matching = config
-    row.embedding_secret = secret
+    row = await db.get(User, user.id, with_for_update=True, populate_existing=True)
+    row.matching = body.model_dump(mode="json")
+    row.embedding_secret = None
     await db.commit()
-    return config
+    return body
 
 
 @router.post("/rank", status_code=202)

@@ -3,7 +3,7 @@ import { DiscoveryHistory } from "./DiscoveryHistory";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useState } from "react";
 import { DismissJob, FeedbackNote } from "./DismissJob";
-import { Feedback, api, date, readable } from "./api";
+import { ApiError, Feedback, api, date, readable } from "./api";
 
 export type Posting = {
   title: string;
@@ -66,7 +66,14 @@ type Page = {
       matched: string[];
       role: string;
       mode?: string;
-      similarity?: number;
+      assessment?: {
+        score: number;
+        role: string;
+        points: Record<string, number>;
+        weights: Record<string, number>;
+        required: { matches: string[]; gaps: string[] };
+        preferred: { matches: string[]; gaps: string[] };
+      };
       profile_version: number;
     } | null;
     posting: Posting;
@@ -94,6 +101,33 @@ export function Inbox({
   });
   const [pending, wait] = useState(false);
   const [error, report] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clears, setClears] = useState(0);
+  const [cleared, setCleared] = useState(false);
+  async function clearAll() {
+    wait(true);
+    report("");
+    try {
+      await api("/sources/listings?confirm=all", undefined, "DELETE");
+      offer(null);
+      show("inbox");
+      change(defaults);
+      page(0);
+      set(undefined);
+      setClears((n) => n + 1);
+      setCleared(true);
+      refresh((n) => n + 1);
+    } catch (err) {
+      report(
+        err instanceof ApiError && err.status === 409
+          ? "Wait for discovery and ranking to finish, then try again."
+          : "Couldn’t clear discovered jobs. Refresh and try again.",
+      );
+    } finally {
+      setConfirmClear(false);
+      wait(false);
+    }
+  }
   const [undo, offer] = useState<{
     id: string;
     title: string;
@@ -187,10 +221,59 @@ export function Inbox({
     <section className="card stack">
       <div className="spread">
         <h2>Discovered jobs</h2>
-        <button className="secondary" onClick={() => refresh((v) => v + 1)}>
-          Refresh
-        </button>
+        <div className="row">
+          <button
+            className="secondary"
+            disabled={pending}
+            onClick={() => {
+              setCleared(false);
+              refresh((v) => v + 1);
+            }}
+          >
+            Refresh
+          </button>
+          {score && !confirmClear && (
+            <button
+              className="secondary"
+              disabled={pending}
+              onClick={() => {
+                setCleared(false);
+                setConfirmClear(true);
+              }}
+            >
+              Clear all discovered jobs
+            </button>
+          )}
+        </div>
       </div>
+      {score && confirmClear && (
+        <div className="stack" role="alert">
+          <strong>Clear all discovered jobs? This can’t be undone.</strong>
+          <p>
+            This removes every listing across all pages and filters, including
+            Saved and Dismissed, plus listing feedback, skill-gap history and
+            cached Fast results. Applications, drafts, past digests and sources
+            stay intact.
+          </p>
+          <p>
+            Future searches can find these jobs again and may use Fast credits
+            to rescore them.
+          </p>
+          <div className="row">
+            <button
+              className="secondary"
+              disabled={pending}
+              onClick={() => setConfirmClear(false)}
+            >
+              Cancel
+            </button>
+            <button disabled={pending} onClick={clearAll}>
+              Permanently clear all
+            </button>
+          </div>
+        </div>
+      )}
+      {cleared && <p role="status">Discovered jobs cleared.</p>}
       {score && (
         <p>
           Open a title to review the posting. Building a package starts with a
@@ -287,7 +370,7 @@ export function Inbox({
               <option value="all">All results</option>
               <option value="eligible">Passed filters</option>
               <option value="filtered">Filtered out</option>
-              <option value="pending">Not ranked yet</option>
+              <option value="pending">Pending score</option>
             </select>
           </label>
           <label>
@@ -431,9 +514,18 @@ export function Inbox({
                 {external_package && (
                   <span className="tag">External package</span>
                 )}
+                {detail?.mode === "pending" && (
+                  <span className="tag">Fast pending</span>
+                )}
                 {fit != null && (
                   <span className="tag">
-                    {fit < 0 ? "Filtered" : fit + " / 100"}
+                    {fit < 0
+                      ? "Filtered"
+                      : (detail?.mode === "fast"
+                          ? "Fast · "
+                          : "Local estimate · ") +
+                        fit +
+                        " / 100"}
                   </span>
                 )}
               </div>
@@ -524,7 +616,12 @@ export function Inbox({
                 {detail && (
                   <div className="info">
                     <strong>
-                      Estimated fit · Profile v{detail.profile_version}
+                      {detail.mode === "fast"
+                        ? "Fast assessment"
+                        : detail.mode === "pending"
+                          ? "Fast pending"
+                          : "Estimated fit"}{" "}
+                      · Profile v{detail.profile_version}
                     </strong>
                     {detail.filters.length > 0 && (
                       <p>
@@ -534,52 +631,87 @@ export function Inbox({
                           .join(", ")}
                       </p>
                     )}
-                    <p>
-                      Rules {detail.rules}/100 · Role {detail.points.role}/45 ·
-                      Confirmed terms {detail.points.evidence}/35 · Location{" "}
-                      {detail.points.location}/12 · Work mode{" "}
-                      {detail.points.mode}
-                      /8
-                    </p>
+                    {detail.assessment && (
+                      <>
+                        <p>
+                          Application score · {detail.assessment.score}/100 ·
+                          Role {detail.assessment.role}
+                        </p>
+                        {Object.entries(detail.assessment.points).map(
+                          ([label, n]) => (
+                            <p key={label} className="capitalize">
+                              {label} · {n}/{detail.assessment!.weights[label]}
+                            </p>
+                          ),
+                        )}
+                        {(["required", "preferred"] as const).map((k) => (
+                          <div key={k}>
+                            <strong className="capitalize">{k} skills</strong>
+                            <p>
+                              Matched ·{" "}
+                              {detail.assessment![k].matches.join(", ") ||
+                                "None"}
+                            </p>
+                            <p>
+                              Gaps ·{" "}
+                              {detail.assessment![k].gaps.join(", ") || "None"}
+                            </p>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                    {detail.mode === "pending" && (
+                      <p>
+                        Waiting for Fast. The next ranking run retries pending
+                        jobs. You can also score this job manually.
+                      </p>
+                    )}
+                    {!detail.mode && (
+                      <p>
+                        Rules {detail.rules}/100 · Role {detail.points.role}/45
+                        · Confirmed terms {detail.points.evidence}/35 · Location{" "}
+                        {detail.points.location}/12 · Work mode{" "}
+                        {detail.points.mode}
+                        /8
+                      </p>
+                    )}
                     {detail.lowered_for && (
                       <p>
                         Dismissal preference · up to 10 points off for this{" "}
                         {detail.lowered_for}
                       </p>
                     )}
-                    {detail.role && <p>Closest role · {detail.role}</p>}
-                    <p>
-                      Shared terms · {detail.matched.join(", ") || "None found"}
-                    </p>
-                    {evidence && detail.matched.length > 0 && (
-                      <details>
-                        <summary>
-                          Confirmed experience <ChevronDown size={16} />
-                        </summary>
-                        {detail.matched.map((term) => {
-                          const claim = evidence[term];
-                          return (
-                            <p key={term}>
-                              <strong>{term}</strong> ·{" "}
-                              {claim ? (
-                                <>
-                                  {claim.alias ? "Alias · " : ""}
-                                  {claim.context} · {claim.text}
-                                </>
-                              ) : (
-                                "Evidence changed. Rank existing jobs again."
-                              )}
-                            </p>
-                          );
-                        })}
-                      </details>
-                    )}
-                    {detail.similarity != null && (
-                      <p>
-                        {detail.mode} similarity ·{" "}
-                        {Math.round(detail.similarity * 100)}% · 75% rules + 25%
-                        similarity
-                      </p>
+                    {!detail.mode && (
+                      <>
+                        {detail.role && <p>Closest role · {detail.role}</p>}
+                        <p>
+                          Shared terms ·{" "}
+                          {detail.matched.join(", ") || "None found"}
+                        </p>
+                        {evidence && detail.matched.length > 0 && (
+                          <details>
+                            <summary>
+                              Confirmed experience <ChevronDown size={16} />
+                            </summary>
+                            {detail.matched.map((term) => {
+                              const claim = evidence[term];
+                              return (
+                                <p key={term}>
+                                  <strong>{term}</strong> ·{" "}
+                                  {claim ? (
+                                    <>
+                                      {claim.alias ? "Alias · " : ""}
+                                      {claim.context} · {claim.text}
+                                    </>
+                                  ) : (
+                                    "Evidence changed. Rank existing jobs again."
+                                  )}
+                                </p>
+                              );
+                            })}
+                          </details>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -613,7 +745,9 @@ export function Inbox({
                             className={build ? "secondary" : ""}
                             onClick={() => score(p)}
                           >
-                            Score with Fast
+                            {detail?.mode === "fast"
+                              ? "Save assessment"
+                              : "Score with Fast"}
                           </button>
                           {build && (
                             <button onClick={() => build(p)}>
@@ -656,6 +790,7 @@ export function Inbox({
         </div>
       )}
       <DiscoveryHistory
+        key={clears}
         readOnly={!score}
         changed={() => {
           set(undefined);

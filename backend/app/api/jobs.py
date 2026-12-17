@@ -19,6 +19,8 @@ from app.config import Settings
 from app.db.models import CandidateProfile, Job, JobScore, Listing, ProfileClaim, User
 from app.db.session import get_db
 from app.jobs.decisions import evaluate, fingerprint
+from app.jobs.extraction import cached as cached_extraction
+from app.jobs.extraction import extract, merge
 from app.jobs.handled import built
 from app.jobs.schemas import (
     ApplicationUpdate,
@@ -26,7 +28,6 @@ from app.jobs.schemas import (
     Facts,
     JobDetail,
     JobView,
-    ManualJob,
     ManualSubmission,
     ScoringWarning,
 )
@@ -34,7 +35,6 @@ from app.jobs.scoring import baseline, hard_rules
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.openai_compat import OpenAICompatClient
-from app.prompts.loader import load_prompt
 from app.resume.schemas import CandidateProfileUpdateRequest
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -121,30 +121,6 @@ async def update_application(
     result = summary(*row)
     await db.commit()
     return result
-
-
-async def extract(
-    body: ManualJob, user_id: uuid.UUID, client: OpenAICompatClient, model: str
-) -> ExtractedJob:
-    prompt = load_prompt("extract_jd", "v2")
-    job_json = body.model_dump_json(include={"title", "company", "description"})
-    job_json = job_json.replace("<", r"\u003c").replace(">", r"\u003e")
-    try:
-        result = await client.complete_structured(
-            user_id=user_id,
-            model=model,
-            slot="fast",
-            task_type=prompt.task_type,
-            messages=prompt.render_messages(job_json=job_json),
-            response_schema=ExtractedJob,
-            prompt_version=prompt.version,
-            prompt_hash=prompt.prompt_hash,
-        )
-    except BudgetExceededError as exc:
-        raise HTTPException(429, str(exc)) from exc
-    except LLMError as exc:
-        raise HTTPException(502, f"Job extraction failed ({exc.error_code}).") from exc
-    return result.parsed
 
 
 # Ephemeral key for the single API worker. Keep pending facts out of URLs,
@@ -240,8 +216,18 @@ async def manual_job(
             if cached:
                 facts = ExtractedJob.model_validate(cached)
             else:
-                facts = await extract(body, uid, client, settings.llm_fast_model)
-                facts = facts.model_copy(update=supplied)
+                extracted = await cached_extraction(db, uid, body, settings.llm_fast_model)
+                await db.commit()
+                if extracted is None:
+                    try:
+                        extracted = await extract(body, uid, client, settings.llm_fast_model)
+                    except BudgetExceededError as exc:
+                        raise HTTPException(429, str(exc)) from exc
+                    except LLMError as exc:
+                        raise HTTPException(
+                            502, f"Job extraction failed ({exc.error_code})."
+                        ) from exc
+                facts = merge(extracted, body)
             latest = await db.scalar(
                 select(CandidateProfile.version)
                 .where(CandidateProfile.user_id == uid)

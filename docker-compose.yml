@@ -74,6 +74,7 @@ services:
       retries: 5
 
   worker:
+    group_add: ["10001"]
     build: *backend
     command: ["python", "-m", "app.worker"]
     init: true
@@ -87,12 +88,20 @@ services:
       MAX_DAILY_REQUESTS: ${MAX_DAILY_REQUESTS:-300}
       DAILY_USD_CAP: ${DAILY_USD_CAP:-2.00}
       MONTHLY_USD_CAP: ${MONTHLY_USD_CAP:-25.00}
-      MATCH_MODEL_DIR: /var/lib/matching
-      OPENBLAS_NUM_THREADS: "1"
-      TOKENIZERS_PARALLELISM: "false"
+      SIWC_CONTAINER: "true"
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_KEYLESS_LOCAL: ${LLM_KEYLESS_LOCAL:-false}
+      LLM_FAST_MODEL: ${LLM_FAST_MODEL:-gpt-4o-mini}
+      LLM_FAST_THINKING: ${LLM_FAST_THINKING:-default}
+      LLM_EXTRACT_JD_TOKENS: ${LLM_EXTRACT_JD_TOKENS:-4096}
+      LLM_CUSTOM_HEADERS_JSON: ${LLM_CUSTOM_HEADERS_JSON:-}
+      LLM_MODEL_PRICING_JSON: ${LLM_MODEL_PRICING_JSON:-}
+      LLM_DEFAULT_INPUT_USD_PER_1M: ${LLM_DEFAULT_INPUT_USD_PER_1M:-0}
+      LLM_DEFAULT_OUTPUT_USD_PER_1M: ${LLM_DEFAULT_OUTPUT_USD_PER_1M:-0}
     volumes:
-      - shortlist_keys:/var/lib/shortlist:ro
-      - matching_models:/var/lib/matching
+      - shortlist_keys:/var/lib/shortlist
+      - codex_socket:/run/shortlist:ro
     depends_on:
       api:
         condition: service_healthy
@@ -156,7 +165,6 @@ services:
 
 volumes:
   shortlist_pgdata:
-  matching_models:
   shortlist_keys:
   codex_socket:
   codex_state:

@@ -7,6 +7,29 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+it("confirms clearing all pages and hides the action in read-only mode", async () => {
+  const user = userEvent.setup();
+  const deleted: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "DELETE") {
+      deleted.push(url);
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ items: [], more: false });
+  });
+  const { rerender } = render(<Inbox />);
+  const action = "Clear all discovered jobs";
+  expect(screen.queryByText(action)).toBeNull();
+  rerender(<Inbox score={vi.fn()} />);
+  await user.click(screen.getByText(action));
+  await user.click(screen.getByText("Cancel"));
+  expect(deleted).toEqual([]);
+  await user.click(screen.getByText(action));
+  await user.click(screen.getByText("Permanently clear all"));
+  await screen.findByText("Discovered jobs cleared.");
+  expect(deleted).toEqual(["/api/sources/listings?confirm=all"]);
+});
+
 it("searches unranked postings and scores only an explicitly chosen posting", async () => {
   const posting = {
     title: "Maintenance lead",

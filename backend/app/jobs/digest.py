@@ -73,13 +73,14 @@ async def summary(db, owner, prefs, start, end):
             section.label("section"),
             func.count().over(partition_by=section).label("total"),
             func.row_number()
-            .over(partition_by=section, order_by=(Listing.fit.desc(), Listing.id))
+            .over(partition_by=section, order_by=(Listing.fit.desc().nulls_last(), Listing.id))
             .label("position"),
         )
         .join(groups, Listing.id == groups.c.id)
         .where(
             groups.c.pos == 1,
-            (eligible & (Listing.fit >= prefs.min_fit)) | (watching & (Listing.fit >= 0)),
+            (eligible & (Listing.fit >= prefs.min_fit))
+            | (watching & ((Listing.fit >= 0) | Listing.fit.is_(None))),
         )
         .subquery()
     )

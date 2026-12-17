@@ -98,7 +98,8 @@ def append_items(lines, items):
     for item in items:
         lines.extend(
             [
-                f"{item['title']} · {item['company']} · {item['fit']}/100",
+                f"{item['title']} · {item['company']} · "
+                + (f"{item['fit']}/100" if item["fit"] is not None else "Fast pending"),
                 f"{item['source']} · {item['url']}",
             ]
         )

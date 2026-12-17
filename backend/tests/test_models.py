@@ -21,6 +21,7 @@ EXPECTED_PHASE1_TABLES = {
     "handled_postings",
     "daily_digests",
     "embeddings",
+    "discovery_extractions",
     "source_documents",
     "candidate_profiles",
     "criteria_presets",
@@ -85,8 +86,9 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0018_application_state"]
-    assert script.get_revision(heads[0]).down_revision == "0017_dayforce_progress"
+    assert heads == ["0019_fast_discovery"]
+    assert script.get_revision(heads[0]).down_revision == "0018_application_state"
+    assert script.get_revision("0018_application_state").down_revision == "0017_dayforce_progress"
     assert script.get_revision("0016_source_schedules").down_revision == "0015_gaps_handled"
     assert script.get_revision("0015_gaps_handled").down_revision == "0014_criteria_presets"
     assert script.get_revision("0014_criteria_presets").down_revision == "0013_listing_decisions"

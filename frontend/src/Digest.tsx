@@ -9,7 +9,7 @@ type Recommendation = {
   title: string;
   company: string;
   url: string;
-  fit: number;
+  fit: number | null;
   source: string;
   terms?: string[];
 };
@@ -94,7 +94,7 @@ function Recommendations({ items }: { items: Recommendation[] }) {
   return items.map((item) => (
     <div className="inset" key={item.url}>
       <strong>
-        {item.fit}/100 · {item.title}
+        {item.fit == null ? "Fast pending" : item.fit + "/100"} · {item.title}
       </strong>
       <p>
         {item.company} ·{" "}

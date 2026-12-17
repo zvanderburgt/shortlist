@@ -209,6 +209,14 @@ async def selection(db, owner, scheduled, manual_targets):
     return prefs, available
 
 
+async def fast_enabled(factory, owner):
+    async with factory() as db:
+        return (
+            await db.scalar(select(User.matching["mode"].as_string()).where(User.id == owner))
+            == "fast"
+        )
+
+
 async def check_sources(ctx, run_id: str):
 
     uid = uuid.UUID(run_id)
@@ -334,8 +342,19 @@ async def check_sources(ctx, run_id: str):
             if resume:
                 return
     # Rank saved listings even if a remote source is temporarily unavailable.
+    # A Fast slice can take up to 65s. Start a fresh worker slice after a slow fetch.
+    previous = report.get("ranking", {})
     try:
-        report["ranking"] = await rank(factory, owner, ctx.get("settings"))
+        if time.monotonic() > deadline - 30 and await fast_enabled(factory, owner):
+            report["ranking"] = {"resume": True}
+        else:
+            result = await rank(factory, owner, ctx.get("settings"))
+            if previous.get("resume") and result.get("mode") == "fast":
+                computed = previous.get("computed", 0)
+                result["computed"] += computed
+                result["cached"] = max(0, result["cached"] - computed)
+                result["elapsed_ms"] += previous.get("elapsed_ms", 0)
+            report["ranking"] = result
     except Exception:
         report["ranking"] = {"fallback": "ranking_failed"}
     async with factory.begin() as db:
@@ -343,6 +362,10 @@ async def check_sources(ctx, run_id: str):
         if run and run.status == "running" and run.attempts == attempt:
             run.report = report
             run.dayforce_progress = None
+            if report["ranking"].get("resume"):
+                run.status = "queued"
+                run.attempts -= 1
+                return
             failed = sum("error" in item for item in report["results"])
             searched = sum(not item.get("excluded") for item in report["results"])
             if rerank:
