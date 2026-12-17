@@ -43,6 +43,7 @@ services:
     volumes:
       - shortlist_keys:/var/lib/shortlist
       - codex_socket:/run/shortlist:ro
+      - ./.upgrade/socket:/run/shortlist-upgrade:ro
     ports:
       - "127.0.0.1:1455:1455"
     depends_on:

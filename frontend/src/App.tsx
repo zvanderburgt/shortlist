@@ -1,5 +1,6 @@
 import { DeliveryHistory, MorningDigest } from "./Digest";
 import { Inbox } from "./Inbox";
+import { Upgrade } from "./Upgrade";
 import { Sources } from "./Sources";
 import { ManageUsage } from "./ChatGPT";
 import { useEffect, useState, useRef } from "react";
@@ -469,6 +470,7 @@ export function App() {
           {view === "Sources" && <Sources run={run} />}
           {view === "Ops" && (
             <section className="stack">
+              <Upgrade />
               <DeliveryHistory />
               <div className="spread">
                 <h2>Model usage</h2>

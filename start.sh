@@ -11,4 +11,8 @@ if [ ! -e .env ]; then
         -e 's/^MAX_DAILY_REQUESTS=.*/MAX_DAILY_REQUESTS=0/' .env.example > .env)
     echo 'Created .env. Open Shortlist to connect a model and choose limits. No automatic provider calls.'
 fi
+# Only the API sees the inner directory. The host-only parent stays private.
+mkdir -p .upgrade/socket
+chmod 700 .upgrade
+chmod 711 .upgrade/socket
 docker compose up --build --detach --wait

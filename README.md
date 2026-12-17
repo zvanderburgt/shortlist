@@ -367,6 +367,52 @@ the original key volume. For a lost key, restore the matching private key
 from backup with mode 0600 and API user ownership, or reconnect. Return to
 `main` and review the database selection before any further upgrade.
 
+### Upgrade from Ops (optional Linux Docker host)
+
+Install this release once using the normal host upgrade above. From the same
+private checkout, as the same user who normally runs `./upgrade.sh`, start:
+
+```sh
+python3 scripts/updater.py
+```
+
+Keep it running while using **Ops → Shortlist updates → Upgrade to latest**.
+Confirm only after saving edits and pausing imports and searches. The host runs
+`./upgrade.sh` against `origin/main`, including the clean checkout, fast-forward,
+backup and volume checks above. No update is installed just by viewing status.
+Ops polls through restarts; sign in again if needed and reload after completion.
+The revision is the host checkout, not a remote version check. A failed upgrade
+blocks further attempts until you inspect the host output, follow the recovery
+instructions above and restart the updater. Don't run a manual upgrade in parallel.
+
+The helper needs Python 3.8+, Docker and noninteractive Git access. It listens
+only on a Unix socket inside `.upgrade/`, not a network port. Only the API
+mounts the inner socket directory, read-only; it gets neither the checkout nor
+the Docker socket. Keep the checkout private and trust the configured origin.
+**Everyone with workspace access can trigger an upgrade while the helper runs**,
+including everyone who can reach a `trusted_network` deployment. Leave it off
+on shared or untrusted networks. Stop the idle helper to disable the control.
+
+For persistent operation on Linux with systemd, save this as
+`~/.config/systemd/user/shortlist-updater.service`, replacing the path:
+
+```ini
+[Unit]
+Description=Shortlist host updater
+
+[Service]
+ExecStart=/usr/bin/python3 /absolute/path/to/shortlist/scripts/updater.py
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+Run `systemctl --user daemon-reload` and `systemctl --user enable --now shortlist-updater`.
+Check `journalctl --user -u shortlist-updater` privately for logs. User services
+may stop on logout unless lingering is enabled. Restart the idle service after
+updates that change the helper itself.
+
 ### Test an upgrade backup
 
 Run this from the project directory with `backup` set to the private backup

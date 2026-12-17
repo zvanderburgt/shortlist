@@ -28,6 +28,7 @@ from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
 from app.api.sources import local_router as local_sources
 from app.api.sources import router as sources_router
+from app.api.upgrade import router as upgrade_router
 from app.api.uploads import router as uploads_router
 from app.api.variants import router as variants_router
 from app.auth.deps import get_current_user
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
 
     application.state.sessions = Sessions()
     application.include_router(password_router)
+    application.include_router(upgrade_router)
     application.state.import_lock = asyncio.Lock()
     application.state.extractions = Extractions()
     application.state.devices = Logins()
