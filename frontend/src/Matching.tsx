@@ -2,6 +2,11 @@ import { useState } from "react";
 import { api, Run } from "./api";
 
 type Mode = "off" | "local" | "cloud";
+type SavedConnection = {
+  id: string;
+  provider: string;
+  slots: string[];
+};
 type Config = {
   mode: Mode;
   provider?: string;
@@ -9,6 +14,7 @@ type Config = {
   price?: number;
   dimensions?: number;
   approved_hash?: string;
+  saved_id?: string;
 };
 type Preview = {
   config: Config;
@@ -17,17 +23,49 @@ type Preview = {
   hash: string;
   endpoints: Record<string, string>;
   go_rates: Record<string, number>;
+  connections?: SavedConnection[];
 };
 const labels = {
   off: "Off · rules only",
   local: "Local · CPU",
-  cloud: "Cloud · separate API key",
+  cloud: "Cloud · API embeddings",
 };
+const providerNames: Record<string, string> = {
+  go: "OpenCode Go",
+  openai: "OpenAI API",
+  openrouter: "OpenRouter",
+};
+
+function connectionLabel(item: SavedConnection) {
+  const name = providerNames[item.provider] ?? item.provider;
+  const role = item.slots.length
+    ? item.slots.map((s) => s[0].toUpperCase() + s.slice(1)).join(" & ")
+    : item.id;
+  return `Use saved ${name} connection (${role})`;
+}
+
+function defaultCredential(
+  nextProvider: string,
+  config: Config,
+  connections: SavedConnection[],
+) {
+  const matching = connections.filter((c) => c.provider === nextProvider);
+  if (config.mode === "cloud" && config.provider === nextProvider) {
+    if (config.saved_id) {
+      return matching.some((c) => c.id === config.saved_id)
+        ? config.saved_id
+        : (matching[0]?.id ?? "");
+    }
+    return "";
+  }
+  return matching[0]?.id ?? "";
+}
 
 export function Matching({ run }: { run: Run }) {
   const [data, set] = useState<Preview>();
   const [mode, choose] = useState<Mode>("off");
   const [provider, select] = useState("openai");
+  const [credential, selectCredential] = useState("");
   const [goModel, selectGo] = useState("text-embedding-3-small");
   const [message, notify] = useState("");
   const [error, fail] = useState(false);
@@ -36,16 +74,33 @@ export function Matching({ run }: { run: Run }) {
     notify("");
     try {
       const result = await api<Preview>("/sources/matching");
+      const conns = result.connections ?? [];
+      const nextProvider =
+        result.config.mode === "cloud"
+          ? result.config.provider!
+          : (conns[0]?.provider ?? "openai");
       set(result);
       choose(result.config.mode);
       if (result.config.provider === "go") selectGo(result.config.model!);
-      select(
-        result.config.mode === "cloud" ? result.config.provider! : "openai",
-      );
+      select(nextProvider);
+      selectCredential(defaultCredential(nextProvider, result.config, conns));
     } catch {
       fail(true);
     }
   }
+  const connections = data?.connections ?? [];
+  const matchingConnections = connections.filter(
+    (c) => c.provider === provider,
+  );
+  const usingSaved =
+    credential !== "" && matchingConnections.some((c) => c.id === credential);
+  const missingSaved =
+    data?.config.mode === "cloud" &&
+    Boolean(data.config.saved_id) &&
+    !connections.some(
+      (c) =>
+        c.id === data.config.saved_id && c.provider === data.config.provider,
+    );
   return (
     <details
       className="inset"
@@ -74,7 +129,9 @@ export function Matching({ run }: { run: Run }) {
                       mode,
                       provider,
                       model: fields.get("model"),
-                      key: fields.get("key"),
+                      ...(usingSaved
+                        ? { saved_id: credential }
+                        : { key: fields.get("key") }),
                       price: Number(fields.get("price")),
                       consent: fields.has("consent"),
                       approved_hash: data.hash,
@@ -112,6 +169,12 @@ export function Matching({ run }: { run: Run }) {
                 it again.
               </p>
             )}
+          {missingSaved && (
+            <p className="warning">
+              The saved connection used for cloud matching is no longer
+              available. Choose another connection or enter an API key.
+            </p>
+          )}
           <label>
             Semantic matching mode
             <select
@@ -139,16 +202,24 @@ export function Matching({ run }: { run: Run }) {
               8 MB). Profile and posting text stay on your server.
             </p>
           )}
-          {mode !== "cloud" && data.config.mode === "cloud" && (
-            <p>Saving this setting removes the stored embedding key.</p>
-          )}
+          {mode !== "cloud" &&
+            data.config.mode === "cloud" &&
+            !data.config.saved_id && (
+              <p>Saving this setting removes the stored embedding key.</p>
+            )}
           {mode === "cloud" && (
             <>
               <label>
                 Embedding provider
                 <select
                   value={provider}
-                  onChange={(e) => select(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    select(next);
+                    selectCredential(
+                      defaultCredential(next, data.config, connections),
+                    );
+                  }}
                 >
                   <option value="go">OpenCode Go</option>
                   <option value="openai">OpenAI API</option>
@@ -210,21 +281,38 @@ export function Matching({ run }: { run: Run }) {
                     )}
                   </label>
                 </div>
-                <label>
-                  Embedding API key
-                  <input
-                    required
-                    name="key"
-                    type="password"
-                    autoComplete="off"
-                    maxLength={8192}
-                  />
-                </label>
+                {matchingConnections.length > 0 && (
+                  <label>
+                    API credentials
+                    <select
+                      value={usingSaved ? credential : ""}
+                      onChange={(e) => selectCredential(e.target.value)}
+                    >
+                      {matchingConnections.map((item) => (
+                        <option value={item.id} key={item.id}>
+                          {connectionLabel(item)}
+                        </option>
+                      ))}
+                      <option value="">Enter a separate API key</option>
+                    </select>
+                  </label>
+                )}
+                {!usingSaved && (
+                  <label>
+                    Embedding API key
+                    <input
+                      required
+                      name="key"
+                      type="password"
+                      autoComplete="off"
+                      maxLength={8192}
+                    />
+                  </label>
+                )}
                 <p>
-                  The test sends only “Shortlist connection test”. On success
-                  the key is encrypted and saved. Tests and subsequent requests
-                  count toward your Ops limits at the displayed rate. Go rates
-                  estimate plan usage.
+                  {usingSaved
+                    ? "The test sends only “Shortlist connection test” using your saved connection. Tests and subsequent requests count toward your Ops limits at the displayed rate. Go rates estimate plan usage."
+                    : "The test sends only “Shortlist connection test”. On success the key is encrypted and saved. Tests and subsequent requests count toward your Ops limits at the displayed rate. Go rates estimate plan usage."}
                 </p>
                 <strong>Profile text to send</strong>
                 <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>

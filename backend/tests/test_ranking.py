@@ -214,3 +214,133 @@ async def test_saved_budget_blocks_worker_before_send(test_env, tmp_path):
                 ["hello"],
             )
         assert not mock.calls
+
+
+async def test_cloud_reuses_saved_go_connection(test_env, tmp_path):
+    from app.llm.pricing import GO_URL
+    from app.llm.vault import cipher
+
+    factory, owner, _, settings = test_env
+    settings.provider_key_dir = tmp_path
+    await seed(factory, owner)
+    saved_payload = {
+        "owner": str(owner.id),
+        "llm_base_url": GO_URL,
+        "llm_api_key": "go-saved-secret",
+        "provider_library": {
+            "fast_id": "p1",
+            "deep_id": "p1",
+            "providers": {
+                "p1": {
+                    "llm_base_url": GO_URL,
+                    "llm_api_key": "go-saved-secret",
+                    "llm_keyless_local": False,
+                    "llm_custom_headers_json": "{}",
+                    "llm_model_pricing_json": "{}",
+                    "plan_slot": None,
+                },
+                "p2": {
+                    "llm_base_url": "https://chatgpt.com/backend-api/codex",
+                    "plan_slot": "deep",
+                    "llm_api_key": "",
+                    "llm_keyless_local": False,
+                    "llm_custom_headers_json": "{}",
+                    "llm_model_pricing_json": "{}",
+                },
+                "p3": {
+                    "llm_base_url": "http://localhost:11434/v1",
+                    "llm_api_key": "",
+                    "llm_keyless_local": True,
+                    "llm_custom_headers_json": "{}",
+                    "llm_model_pricing_json": "{}",
+                    "plan_slot": None,
+                },
+            },
+        },
+    }
+    async with factory.begin() as db:
+        user = await db.get(User, owner.id)
+        user.provider_ciphertext = (
+            cipher(settings, create=True).encrypt(json.dumps(saved_payload).encode()).decode()
+        )
+
+    calls = []
+
+    def respond(req):
+        assert req.headers["authorization"] == "Bearer go-saved-secret"
+        texts = json.loads(req.content)["input"]
+        calls.append(texts)
+        return httpx.Response(
+            200,
+            json={
+                "usage": {"total_tokens": 50},
+                "data": [{"index": i, "embedding": [1.0, 2.0]} for i in range(len(texts))],
+            },
+        )
+
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        mock.post(embeddings.ENDPOINTS["go"]).mock(side_effect=respond)
+        await profile(client)
+        state = (await client.get(URL)).json()
+        assert state["connections"] == [{"id": "p1", "provider": "go", "slots": ["fast", "deep"]}]
+
+        # Mismatched provider or passing both saved_id and key is rejected.
+        bad_provider = dict(
+            mode="cloud",
+            provider="openai",
+            model="text-embedding-3-small",
+            price=0.02,
+            saved_id="p1",
+            consent=True,
+            approved_hash=state["hash"],
+        )
+        assert (await client.put(URL, json=bad_provider)).status_code == 422
+        both = dict(
+            mode="cloud",
+            provider="go",
+            model="text-embedding-3-small",
+            price=0.02,
+            saved_id="p1",
+            key="extra-key",
+            consent=True,
+            approved_hash=state["hash"],
+        )
+        assert (await client.put(URL, json=both)).status_code == 422
+
+        body = dict(
+            mode="cloud",
+            provider="go",
+            model="text-embedding-3-small",
+            price=0.02,
+            saved_id="p1",
+            consent=True,
+            approved_hash=state["hash"],
+        )
+        saved = await client.put(URL, json=body)
+        assert saved.is_success
+        assert saved.json()["saved_id"] == "p1"
+        assert "go-saved-secret" not in saved.text
+        assert calls == [["Shortlist connection test"]]
+
+        async with factory() as db:
+            user = await db.get(User, owner.id)
+            assert user.embedding_secret is None
+
+        result = await ranking.rank(factory, owner.id, settings)
+        assert result["compared"] == 3 and result["computed"] == 4
+
+        # Removing the saved connection stops future cloud calls cleanly.
+        async with factory.begin() as db:
+            user = await db.get(User, owner.id)
+            user.provider_ciphertext = None
+        await client.put(
+            "/api/profile", json={"preferences": {"target_roles": ["Warehouse Supervisor"]}}
+        )
+        # Keep hash matching by adding a new uncached job text: change listing title.
+        new_hash = (await client.get(URL)).json()["hash"]
+        async with factory.begin() as db:
+            user = await db.get(User, owner.id)
+            user.matching = {**user.matching, "approved_hash": new_hash}
+        fallback = await ranking.rank(factory, owner.id, settings)
+        assert fallback["fallback"] == "embedding_unavailable"
+        assert len(calls) == 2

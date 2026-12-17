@@ -9,12 +9,14 @@ from typing import Literal
 
 import httpx
 import numpy as np
-from pydantic import BaseModel, Field, SecretStr
+from cryptography.fernet import InvalidToken
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 from sqlalchemy import select
 
 from app.db.models import Embedding, User
 from app.jobs import local_model
-from app.llm.connection import account_settings
+from app.llm.catalog import provider as catalog_provider
+from app.llm.connection import ProviderId, account_settings, key_valid, library
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.pricing import compute_cost_usd
 from app.llm.vault import cipher
@@ -25,6 +27,11 @@ ENDPOINTS = {
     "openai": "https://api.openai.com/v1/embeddings",
     "openrouter": "https://openrouter.ai/api/v1/embeddings",
 }
+EMBEDDING_PROVIDERS = {
+    "opencode-go": "go",
+    "openai": "openai",
+    "openrouter": "openrouter",
+}
 
 
 class Matching(BaseModel):
@@ -33,8 +40,66 @@ class Matching(BaseModel):
     model: str = Field(default="text-embedding-3-small", pattern=r"^[a-zA-Z0-9_./:-]{1,128}$")
     price: float = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
     key: SecretStr = Field(default=SecretStr(""), max_length=8192)
+    saved_id: ProviderId | None = None
     consent: bool = False
     approved_hash: str = ""
+
+
+def _load_settings(user: User, settings):
+    try:
+        return account_settings(user, settings)
+    except (InvalidToken, ValueError, KeyError, OSError, ValidationError):
+        return None
+
+
+def saved_connections(user: User, settings) -> list[dict]:
+    cfg = _load_settings(user, settings)
+    if cfg is None:
+        return []
+    saved = library(cfg)
+    items = []
+    for key, entry in saved.providers.items():
+        if entry.plan_slot or entry.llm_keyless_local or not key_valid(entry.llm_api_key):
+            continue
+        emb_provider = EMBEDDING_PROVIDERS.get(catalog_provider(entry.llm_base_url))
+        if not emb_provider:
+            continue
+        slots = [
+            slot
+            for slot, active in (("fast", saved.fast_id), ("deep", saved.deep_id))
+            if active == key
+        ]
+        items.append({"id": key, "provider": emb_provider, "slots": slots})
+    return items
+
+
+def saved_connection_key(
+    user: User, settings, saved_id: str, expected_provider: str
+) -> str | None:
+    cfg = _load_settings(user, settings)
+    if cfg is None:
+        return None
+    entry = library(cfg).providers.get(saved_id)
+    if (
+        not entry
+        or entry.plan_slot
+        or entry.llm_keyless_local
+        or not key_valid(entry.llm_api_key)
+        or EMBEDDING_PROVIDERS.get(catalog_provider(entry.llm_base_url)) != expected_provider
+    ):
+        return None
+    return entry.llm_api_key
+
+
+def resolve_key(user: User, settings, config: dict) -> str:
+    if saved_id := config.get("saved_id"):
+        key = saved_connection_key(user, settings, saved_id, config["provider"])
+        if not key:
+            raise ValueError("saved connection unavailable")
+        return key
+    if not user.embedding_secret:
+        raise ValueError("consent changed")
+    return cipher(settings).decrypt(user.embedding_secret.encode()).decode()
 
 
 def digest(text):
@@ -138,9 +203,9 @@ async def vectors(factory, settings, owner, config, texts):
         else:
             async with factory() as db:
                 user = await db.get(User, owner)
-                if user.matching != config or not user.embedding_secret:
+                if user.matching != config:
                     raise ValueError("consent changed")
-                key = cipher(settings).decrypt(user.embedding_secret.encode()).decode()
+                key = resolve_key(user, settings, config)
             output = await cloud(factory, settings, owner, config, key, inputs)
         async with factory.begin() as db:
             for k, v in zip(batch, output, strict=True):

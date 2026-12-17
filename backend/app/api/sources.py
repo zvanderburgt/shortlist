@@ -155,8 +155,13 @@ async def search_canada(body: adzuna.Search, user: User = Depends(get_current_us
 
 
 @router.get("/matching")
-async def matching(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    config = await db.scalar(select(User.matching).where(User.id == user.id)) or {"mode": "off"}
+async def matching(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    row = await db.get(User, user.id)
+    config = (row.matching if row else None) or {"mode": "off"}
     preview = (await ranking.context(db, user.id))[3]
     sample = await db.scalar(
         select(Listing.posting)
@@ -171,6 +176,7 @@ async def matching(user: User = Depends(get_current_user), db: AsyncSession = De
         "sample": ranking.excerpt(sample) if sample else None,
         "endpoints": embeddings.ENDPOINTS,
         "go_rates": embeddings.GO_RATES,
+        "connections": embeddings.saved_connections(row, settings) if row else [],
     }
 
 
@@ -193,18 +199,38 @@ async def save_matching(
             raise HTTPException(409, "Review and approve your current profile preview first.")
         if body.provider == "go" and embeddings.GO_RATES.get(body.model) != body.price:
             raise HTTPException(422, "Refresh the OpenCode Go model list and price.")
-        key = body.key.get_secret_value().strip()
-        if not key or not key.isascii() or not key.isprintable() or " " in key or body.price <= 0:
+        if body.price <= 0:
             raise HTTPException(422, "Enter an embedding key and a positive input price.")
+        raw_key = body.key.get_secret_value().strip()
+        if body.saved_id:
+            if raw_key:
+                raise HTTPException(422, "Choose a saved connection or enter a separate API key.")
+            owner_row = await db.get(User, owner)
+            key = (
+                embeddings.saved_connection_key(owner_row, settings, body.saved_id, body.provider)
+                if owner_row
+                else None
+            )
+            if not key:
+                raise HTTPException(
+                    422, "Saved connection unavailable. Refresh settings or enter an API key."
+                )
+        else:
+            key = raw_key
+            if not key or not key.isascii() or not key.isprintable() or " " in key:
+                raise HTTPException(422, "Enter an embedding key and a positive input price.")
         config.update(
             provider=body.provider,
             model=body.model,
             price=body.price,
             approved_hash=body.approved_hash,
         )
+        if body.saved_id:
+            config["saved_id"] = body.saved_id
         await db.commit()
         try:
-            secret = cipher(settings, create=True).encrypt(key.encode()).decode()
+            if not body.saved_id:
+                secret = cipher(settings, create=True).encrypt(key.encode()).decode()
             result = await embeddings.cloud(
                 factory, settings, owner, config, key, ["Shortlist connection test"]
             )
