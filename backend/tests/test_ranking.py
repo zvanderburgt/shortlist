@@ -344,3 +344,131 @@ async def test_cloud_reuses_saved_go_connection(test_env, tmp_path):
         fallback = await ranking.rank(factory, owner.id, settings)
         assert fallback["fallback"] == "embedding_unavailable"
         assert len(calls) == 2
+
+
+async def test_decisions_precede_embeddings_and_survive_failure(test_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.models import Listing
+    from app.jobs.criteria import SOFTWARE
+    from app.llm.errors import BudgetExceededError
+
+    factory, owner, _, settings = test_env
+    job = ManualJob(
+        title="Software Developer",
+        company="Example",
+        location="Toronto",
+        description="C++, C# or Java",
+        url=CATALOG[0].url + "/jobs/1",
+    )
+    old = datetime.now(UTC).date() - timedelta(days=31)
+    async with factory.begin() as db:
+        await store_board(
+            db,
+            owner.id,
+            CATALOG[0],
+            {
+                "1": job,
+                "2": job.model_copy(update={"posted_at": old, "url": None}),
+                "3": job.model_copy(update={"description": "Java", "url": None}),
+            },
+        )
+        await db.flush()
+        await store_board(db, owner.id, CATALOG[1], {"copy": job})
+
+    async def rows():
+        async with factory() as db:
+            return {r.external_id: r for r in await db.scalars(select(Listing))}
+
+    async def unavailable(factory, settings, owner, config, texts):
+        assert len(texts) == 2
+        current = await rows()
+        assert current["1"].decision == current["copy"].decision == "watch"
+        assert current["1"].decision_detail["stack_score"] == 9
+        assert current["1"].fit == current["1"].fit_detail["rules"]
+        assert current["2"].decision_detail["reason"] == "stale"
+        assert current["3"].fit == -1
+        raise BudgetExceededError("daily", "limit")
+
+    monkeypatch.setattr(ranking, "vectors", unavailable)
+    async with _make_client_for_user(factory, owner, settings) as client:
+        prefs = dict(criteria=SOFTWARE.model_dump(), target_roles=["Developer"])
+        assert (await client.put("/api/profile", json={"preferences": prefs})).is_success
+        assert (await client.put(URL, json={"mode": "local"})).is_success
+        assert (await ranking.rank(factory, owner.id))["fallback"] == "budget"
+        first = (await rows())["1"]
+        assert first.decision == "watch"
+        assert (await ranking.rank(factory, owner.id))["fallback"] == "budget"
+        assert (await rows())["1"].evaluated_at == first.evaluated_at
+        listings = (await client.get("/api/sources/listings")).json()["items"]
+        assert listings[0]["decision_detail"]["reason"] == "thin_stack_signal"
+
+        async def perfect_similarity(*args):
+            import numpy as np
+
+            return np.ones((2, 1)), 2
+
+        with monkeypatch.context() as context:
+            context.setattr(ranking, "vectors", perfect_similarity)
+            await ranking.rank(factory, owner.id)
+            blended = (await rows())["1"]
+            assert blended.fit_detail["similarity"] == 1
+            assert blended.decision == "watch"
+            assert blended.decision_detail["reason"] == "thin_stack_signal"
+
+        async with factory.begin() as db:
+            db.add(
+                ProfileClaim(
+                    user_id=owner.id,
+                    category="skill",
+                    claim_text="Java",
+                    employer_or_context="test",
+                    verified_by_user=True,
+                )
+            )
+        await ranking.rank(factory, owner.id)
+        assert (await rows())["1"].decision_hash != first.decision_hash
+        await client.put("/api/profile", json={"preferences": {"criteria": None}})
+        await client.put(URL, json={"mode": "off"})
+        await ranking.rank(factory, owner.id)
+        assert all(
+            r.decision is None and r.decision_detail is None for r in (await rows()).values()
+        )
+
+
+async def test_profile_change_during_semantic_comparison_discards_blend(test_env, monkeypatch):
+    import numpy as np
+
+    from app.db.models import Listing
+    from app.jobs.criteria import SOFTWARE
+
+    factory, owner, _, settings = test_env
+    posting = ManualJob(
+        title="Intermediate to Senior Developer",
+        company="Lake",
+        location="Toronto",
+        description="C# ASP.NET Core React TypeScript Azure SQL Server REST API",
+    )
+    async with factory.begin() as db:
+        await store_board(db, owner.id, CATALOG[0], {"1": posting})
+    async with _make_client_for_user(factory, owner, settings) as client:
+        prefs = dict(criteria=SOFTWARE.model_dump(), target_roles=["Developer"])
+        await client.put("/api/profile", json={"preferences": prefs})
+        await client.put(URL, json={"mode": "local"})
+
+        async def change_profile(*args):
+            prefs["blocked_companies"] = ["Lake"]
+            await client.put("/api/profile", json={"preferences": prefs})
+            return np.ones((2, 1)), 2
+
+        monkeypatch.setattr(ranking, "vectors", change_profile)
+        assert (await ranking.rank(factory, owner.id))["fallback"] == "profile_changed"
+        async with factory() as db:
+            row = await db.scalar(select(Listing))
+            assert row.decision == "match"
+            assert "similarity" not in row.fit_detail
+        await ranking.rank(factory, owner.id)
+        async with factory() as db:
+            row = await db.scalar(select(Listing))
+            assert row.decision == "reject" and row.fit == -1
+            assert row.decision_detail["reason"] == "blocked_company"

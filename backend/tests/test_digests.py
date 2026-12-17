@@ -195,3 +195,120 @@ def test_tls_required_and_submission_ambiguity(monkeypatch):
     client.send_message.side_effect = TimeoutError()
     assert mail.send(account, "secret", msg) == ("unknown", "interrupted")
     assert client.starttls.call_args.kwargs["context"].check_hostname
+
+
+async def test_watch_groups_have_independent_limit_and_threshold(test_env):
+    factory, owner, _, _ = test_env
+    board = CATALOG[0]
+    now = datetime.now(UTC)
+    async with factory.begin() as db:
+        await store_board(
+            db,
+            owner.id,
+            board,
+            {
+                str(i): ManualJob(
+                    title=f"Developer {i}",
+                    company="Lake",
+                    description="React",
+                    url=f"{board.url}/{i}",
+                )
+                for i in range(11)
+            },
+        )
+        await db.flush()
+        rows = sorted(await db.scalars(select(Listing)), key=lambda r: int(r.external_id))
+        for i, row in enumerate(rows):
+            row.first_seen_at = now - timedelta(hours=1)
+            row.decision = "watch"
+            row.fit = 10 + i
+            row.decision_detail = {"reason": "thin_stack_signal", "gaps": ["private"]}
+        rows[0].decision = "match"
+        rows[0].fit = 80
+        rows[1].decision = "match"
+        rows[1].fit = 79
+        rows[2].decision = "reject"
+        rows[2].fit = 100
+        rows[4].group_id = rows[3].group_id
+        rows[4].fit = rows[3].fit
+        rows[5].misses = 3
+        rows[6].expires_at = now - timedelta(hours=1)
+        rows[7].first_seen_at = now - timedelta(days=3)
+        rows[8].group_id = rows[7].group_id
+        db.add(ListingReview(user_id=owner.id, group_id=rows[9].group_id, state="saved"))
+        await db.flush()
+        report = await digest.summary(
+            db, owner.id, mail.Preferences(min_fit=80, limit=1), now - timedelta(days=1), now
+        )
+        assert report["matches"] == 1 and report["top"][0]["title"] == "Developer 0"
+        assert report["watch_count"] == 2 and len(report["watch"]) == 1
+        assert report["watch"][0]["title"] == "Developer 10"
+        assert report["watch"][0]["reason"] == "thin_stack_signal"
+        row = DailyDigest(digest_date="2026-10-05", report=report)
+        account = mail.Mail(**ACCOUNT)
+        private = mail.message(account, row)
+        assert "Watch" not in private.get_content() and "Developer 10" not in private.get_content()
+        shared = mail.message(account, row, include_watch=True)
+        assert "Watch" in shared.get_content() and "Developer 10" in shared.get_content()
+        assert "private" not in shared.get_content()
+        legacy = {k: v for k, v in report.items() if k not in ("watch", "watch_count")}
+        row.report = legacy
+        assert "Watch" not in mail.message(account, row, include_watch=True).get_content()
+
+
+async def test_watch_only_delivery_is_opt_in(test_env, tmp_path, monkeypatch):
+    factory, owner, other, cfg = test_env
+    cfg.provider_key_dir = tmp_path
+    send = Mock(return_value=("sent", None))
+    monkeypatch.setattr(mail, "send", send)
+    ctx = {"factory": factory, "settings": cfg, "redis": AsyncMock()}
+    async with (
+        _make_client_for_user(factory, owner, cfg) as client,
+        _make_client_for_user(factory, other, cfg) as second,
+    ):
+        for account, enabled in ((client, True), (second, False)):
+            assert (await account.get(PATH)).json()["include_watch"] is False
+            result = await account.put(
+                PATH,
+                json=dict(mail=ACCOUNT, password="secret", enabled=True, include_watch=enabled),
+            )
+            assert result.json()["include_watch"] is enabled
+        async with factory.begin() as db:
+            for person in (owner, other):
+                user = await db.get(User, person.id)
+                user.next_digest_at = datetime.now(UTC) - timedelta(minutes=1)
+                await store_board(
+                    db,
+                    person.id,
+                    CATALOG[0],
+                    {
+                        "1": ManualJob(
+                            title="Watch role",
+                            company="Lake",
+                            description="React",
+                            url=CATALOG[0].url + "/1",
+                        )
+                    },
+                )
+            await db.flush()
+            for row in await db.scalars(select(Listing)):
+                row.fit = 3
+                row.decision = "watch"
+        await digest.dispatch_digests(ctx)
+        async with factory() as db:
+            snapshots = {row.user_id: row for row in await db.scalars(select(DailyDigest))}
+        assert snapshots[owner.id].status == "queued"
+        assert snapshots[other.id].status == "empty"
+        for account in (client, second):
+            latest = (await account.get(API)).json()["latest"]
+            assert latest["matches"] == 0 and latest["watch_count"] == 1
+        uid = str(snapshots[owner.id].id)
+        await digest.deliver_digest(ctx, uid)
+        await digest.deliver_digest(ctx, uid)
+        assert send.call_count == 1
+        assert "Watch role" in send.call_args.args[2].get_content()
+        async with factory.begin() as db:
+            for row in await db.scalars(select(Listing)):
+                row.decision = "reject"
+        data = (await client.get(API)).json()
+        assert data["preview"]["watch_count"] == 0 and data["latest"]["watch_count"] == 1

@@ -3,19 +3,22 @@
 import asyncio
 import re
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import NamedTuple
 
 from sqlalchemy import select, update
 
 from app.config import get_settings
-from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
+from app.db.models import CandidateProfile, Listing, ListingReview, ProfileClaim, User
+from app.jobs import gaps, handled
 from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize
+from app.jobs.decisions import evaluate, fingerprint, known_skills
 from app.jobs.embeddings import digest, vectors
 from app.jobs.schemas import ManualJob
 from app.jobs.scoring import LEVELS, geography, hard_rules
 from app.llm.errors import BudgetExceededError
 from app.resume.pii import scrub_resume_pii
-from app.resume.schemas import CandidateProfileUpdateRequest
+from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema
 
 STOP = set(
     """and the for from into using with that this you your our they have will has was work working
@@ -48,13 +51,25 @@ def expand_terms(direct, aliases):
     return expanded
 
 
-async def context(db, owner):
-    p = await db.scalar(
+class RankingContext(NamedTuple):
+    preferences: ProfilePreferencesSchema
+    adjacent: list[str]
+    vocabulary: set[str]
+    preview: str
+    version: int
+    skills: str
+    signature: str
+
+
+async def profile_inputs(db, owner, *, lock=False):
+    stmt = (
         select(CandidateProfile)
         .where(CandidateProfile.user_id == owner)
         .order_by(CandidateProfile.version.desc())
         .limit(1)
+        .execution_options(populate_existing=True)
     )
+    p = await db.scalar(stmt.with_for_update(read=True) if lock else stmt)
     profile = (
         CandidateProfileUpdateRequest(
             preferences=p.preferences_json,
@@ -64,13 +79,23 @@ async def context(db, owner):
         if p
         else CandidateProfileUpdateRequest()
     )
-    confirmed = list(
-        await db.scalars(
-            select(ProfileClaim.claim_text)
-            .where(ProfileClaim.user_id == owner, ProfileClaim.verified_by_user.is_(True))
-            .order_by(ProfileClaim.id)
-        )
+    claims = (
+        select(ProfileClaim.claim_text)
+        .where(ProfileClaim.user_id == owner, ProfileClaim.verified_by_user.is_(True))
+        .order_by(ProfileClaim.id)
     )
+    confirmed = list(await db.scalars(claims.with_for_update(read=True) if lock else claims))
+    signature = fingerprint(profile.model_dump(mode="json"), confirmed)
+    return profile, confirmed, p.version if p else 0, signature
+
+
+async def current(db, owner, ctx):
+    _, _, version, signature = await profile_inputs(db, owner, lock=True)
+    return (version, signature) == (ctx.version, ctx.signature)
+
+
+async def context(db, owner):
+    profile, confirmed, version, signature = await profile_inputs(db, owner)
     adjacent = profile.expanded_roles.get("adjacent", [])
     adjacent = [s for s in adjacent if isinstance(s, str)] if isinstance(adjacent, list) else []
     targets = profile.preferences.target_roles
@@ -79,18 +104,23 @@ async def context(db, owner):
     vocabulary = set()
     for claim in confirmed:
         vocabulary.update(expand_terms(terms(clean(claim)), profile.skill_aliases))
-    return profile.preferences, adjacent, vocabulary, preview, p.version if p else 0
+    skills = known_skills(confirmed, profile.skill_aliases) if profile.preferences.criteria else ""
+    return RankingContext(
+        profile.preferences,
+        adjacent,
+        vocabulary,
+        preview,
+        version,
+        skills,
+        signature,
+    )
 
 
 def excerpt(posting):
     return clean(posting["title"] + "\n" + posting["description"][:1600])[:1000]
 
 
-def estimate(posting, ctx, today):
-    prefs, adjacent, vocab, _, version = ctx
-    # Already validated on ingestion. Do not parse job HTML again.
-    job = ManualJob.model_construct(**posting)
-    title = terms(job.title, role=True)
+def legacy_filters(job, prefs, title, today):
     level = next((s for s in LEVELS if s in title), None)
     # Staff engineering titles exceed an intermediate ceiling. Avoid assigning
     # a precise level to Staff, which varies across employers and professions.
@@ -124,6 +154,28 @@ def estimate(posting, ctx, today):
     reasons = hard_rules(job, job, prefs, today)
     if staff_above_limit:
         reasons.append("above_max_seniority")
+    return reasons
+
+
+def restore_posting(posting):
+    # Already sanitized at ingestion. Restore the date without parsing HTML twice.
+    job = ManualJob.model_construct(**posting)
+    if isinstance(job.posted_at, str):
+        job.posted_at = date.fromisoformat(job.posted_at)
+    return job
+
+
+def estimate(posting, ctx, today, decision=None):
+    prefs, adjacent, vocab, _, version = ctx[:5]
+    job = restore_posting(posting)
+    title = terms(job.title, role=True)
+    if prefs.criteria:
+        decision = decision or evaluate(job, prefs.criteria, prefs, ctx.skills, today)
+        reasons = []
+        if decision["decision"] == "reject":
+            reasons = decision["reasons"] or [decision["reason"]]
+    else:
+        reasons = legacy_filters(job, prefs, title, today)
     role, role_fit = "", 0.0
     for roles, weight in [(prefs.target_roles, 1), (adjacent, 0.8)]:
         for role_name in roles:
@@ -163,39 +215,74 @@ async def rank(factory, owner, settings=None):
     async with factory() as db:
         ctx = await context(db, owner)
         config = await db.scalar(select(User.matching).where(User.id == owner)) or {"mode": "off"}
-        ranked = (
-            select(Listing.group_id)
-            .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
-            .where(Job.user_id == owner, Listing.user_id == owner)
-        )
         dismissed = select(ListingReview.group_id).where(
             ListingReview.user_id == owner, ListingReview.state == "dismissed"
         )
         stmt = (
-            select(Listing.id, Listing.group_id, Listing.posting)
+            select(
+                Listing.id,
+                Listing.group_id,
+                Listing.posting,
+                Listing.source_metadata,
+                Listing.decision_hash,
+                Listing.decision_detail,
+                Listing.evaluated_at,
+            )
             .where(
                 Listing.user_id == owner,
-                Listing.misses < 3,
-                Listing.group_id.not_in(ranked),
+                Listing.available(datetime.now(UTC)),
+                Listing.group_id.not_in(handled.excluded_groups(owner)),
                 Listing.group_id.not_in(dismissed),
             )
             .order_by(Listing.misses, Listing.first_seen_at, Listing.id)
         )
         rows = await db.stream(stmt.execution_options(yield_per=64))
-        details = {}
         groups = {}
-        today = datetime.now(UTC).date()
-        async for uid, group, posting in rows:
+        changes = []
+        observations = []
+        now = datetime.now(UTC)
+        today = now.date()
+        prefs = ctx.preferences
+        async for uid, group, posting, metadata, prior_hash, prior, evaluated_at in rows:
             if group not in groups:
-                detail = estimate(posting, ctx, today)
-                groups[group] = (detail, posting["title"], posting["description"][:1600])
-            details[uid] = groups[group][0]
+                result = signature = stamp = None
+                if prefs.criteria:
+                    job = restore_posting(posting)
+                    stale = bool(job.posted_at and (today - job.posted_at).days > 30)
+                    signature = fingerprint(ctx.signature, str(uid), posting, metadata, stale)
+                    if signature == prior_hash and prior:
+                        result, stamp = prior, evaluated_at
+                    else:
+                        result = evaluate(job, prefs.criteria, prefs, ctx.skills, today, metadata)
+                        stamp = now
+                    if result["gaps"]:
+                        example = {k: posting.get(k) for k in ("title", "company", "url")}
+                        observations.append((group, result["gaps"], example))
+                detail = estimate(posting, ctx, today, result)
+                local = dict(
+                    fit=-1 if detail["filters"] else detail["rules"],
+                    fit_detail=detail,
+                    decision=result["decision"] if result else None,
+                    decision_detail=result,
+                    decision_hash=signature,
+                    evaluated_at=stamp,
+                )
+                groups[group] = (local, posting["title"], posting["description"][:1600])
+            changes.append(dict(id=uid, **groups[group][0]))
+        if changes:
+            if not await current(db, owner, ctx):
+                return dict(count=0, mode=config["mode"], compared=0, fallback="profile_changed")
+            for offset in range(0, len(changes), 128):
+                await db.execute(update(Listing), changes[offset : offset + 128])
+            if observations:
+                await gaps.observe(db, owner, observations, prefs.criteria, now)
+            await db.commit()
     rules_ms = round((time.monotonic() - started) * 1000)
     report = {"count": len(groups), "mode": config["mode"], "rules_ms": rules_ms, "compared": 0}
-    eligible = sorted(
-        (v for v in groups.values() if not v[0]["filters"]), key=lambda v: -v[0]["rules"]
-    )[:32]
-    preview = ctx[3]
+    eligible = sorted((v for v in groups.values() if v[0]["fit"] >= 0), key=lambda v: -v[0]["fit"])[
+        :32
+    ]
+    preview = ctx.preview
     if config["mode"] != "off" and eligible:
         if not preview:
             report["fallback"] = "missing_profile"
@@ -206,7 +293,8 @@ async def rank(factory, owner, settings=None):
                 texts = [preview] + [excerpt(dict(title=t, description=d)) for _, t, d in eligible]
                 async with asyncio.timeout(28):
                     encoded, misses = await vectors(factory, settings, owner, config, texts)
-                for (detail, _, _), vec in zip(eligible, encoded[1:], strict=True):
+                for (local, _, _), vec in zip(eligible, encoded[1:], strict=True):
+                    detail = local["fit_detail"]
                     detail["similarity"] = round(max(0, min(1, float(encoded[0] @ vec))), 4)
                     detail["mode"] = config["mode"]
                 report.update(compared=len(eligible), computed=misses)
@@ -215,14 +303,17 @@ async def rank(factory, owner, settings=None):
             except Exception:
                 # Never include remote payloads, credentials or personal input in reports.
                 report["fallback"] = "embedding_unavailable"
-    changes = []
-    for uid, item in details.items():
-        fit = item["rules"]
-        if "similarity" in item:
-            fit = round(0.75 * fit + 25 * item["similarity"])
-        changes.append(dict(id=uid, fit=-1 if item["filters"] else fit, fit_detail=item))
-    if changes:
+    if report["compared"]:
+        blends = []
+        for row in changes:
+            item = row["fit_detail"]
+            if "similarity" in item:
+                fit = round(0.75 * item["rules"] + 25 * item["similarity"])
+                blends.append(dict(id=row["id"], fit=fit, fit_detail=item))
         async with factory.begin() as db:
-            await db.execute(update(Listing), changes)
+            if await current(db, owner, ctx):
+                await db.execute(update(Listing), blends)
+            else:
+                report["fallback"] = "profile_changed"
     report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return report

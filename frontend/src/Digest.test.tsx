@@ -42,11 +42,15 @@ it("saves Resend with daily delivery off and only tests on request", async () =>
   await user.type(screen.getByLabelText("Resend API key"), "demo");
   await user.type(screen.getByLabelText("Sender email"), "a@example.com");
   await user.type(screen.getByLabelText("Recipient email"), "b@example.com");
+  const watch = screen.getByLabelText(/Include Watch jobs/) as HTMLInputElement;
+  expect(watch.checked).toBe(false);
+  await user.click(watch);
   await user.click(screen.getByText("Save digest"));
   await screen.findByText("Digest settings saved.");
   expect(save).toHaveBeenCalledWith(
     expect.objectContaining({
       enabled: false,
+      include_watch: true,
       personalized: false,
       mail: expect.objectContaining({
         host: "smtp.resend.com",

@@ -28,9 +28,31 @@ export interface Preview extends DocumentInfo {
   contact_header: Contact;
   warnings: string[];
 }
+export type NamedPattern = { name: string; pattern: string };
+export type Criteria = {
+  version: 1;
+  title_include: string[];
+  title_exclude: string[];
+  level_reject: string[];
+  level_bands: string[];
+  requirements: NamedPattern[];
+  core: NamedPattern[];
+  adjacent: NamedPattern[];
+  gaps: NamedPattern[];
+  allow_cities: string[];
+  match_min_core_hits: number;
+  match_min_score: number;
+};
+export type CriteriaPreset = {
+  id: string;
+  name: string;
+  revision: number;
+  criteria: Criteria;
+};
 export interface Profile {
   version: number;
   preferences: {
+    criteria?: Criteria | null;
     target_roles: string[];
     target_locations: string[];
     min_seniority: string | null;
@@ -53,6 +75,7 @@ interface Skills {
   gaps: string[];
 }
 export interface Job {
+  package_built?: boolean;
   id: string;
   title: string;
   company: string;
@@ -65,6 +88,7 @@ export interface Job {
     final_score: number | null;
     breakdown_json: {
       filter_reasons: string[];
+      preflight?: { outcome: "passed" | "overridden"; acknowledged: string[] };
       unknowns: string[];
       points?: Record<string, number>;
       weights: Record<string, number>;

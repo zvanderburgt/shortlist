@@ -2,6 +2,18 @@ import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { api, cost, date, readable, Run } from "./api";
 
+type Recommendation = {
+  reason?: string;
+  region_note?: string;
+  possible_package?: boolean;
+  title: string;
+  company: string;
+  url: string;
+  fit: number;
+  source: string;
+  terms?: string[];
+};
+
 type Report = {
   start: string;
   end: string;
@@ -9,14 +21,10 @@ type Report = {
   new: number;
   fetched: number;
   min_fit: number;
-  top: {
-    title: string;
-    company: string;
-    url: string;
-    fit: number;
-    source: string;
-    terms?: string[];
-  }[];
+  gaps?: { skill: string; count: number }[];
+  top: Recommendation[];
+  watch?: Recommendation[];
+  watch_count?: number;
   warnings: string[];
   tokens: number;
   usd: number;
@@ -82,7 +90,39 @@ function useDigest<T>(path: string) {
   return { data, reload, failed };
 }
 
-export function MorningDigest({ browse }: { browse: () => void }) {
+function Recommendations({ items }: { items: Recommendation[] }) {
+  return items.map((item) => (
+    <div className="inset" key={item.url}>
+      <strong>
+        {item.fit}/100 · {item.title}
+      </strong>
+      <p>
+        {item.company} ·{" "}
+        <a href={item.url} target="_blank" rel="noopener noreferrer">
+          {item.source} ↗
+        </a>
+      </p>
+      {item.reason && <small>{readable(item.reason)}</small>}
+      {item.region_note && item.region_note !== item.reason && (
+        <small>{readable(item.region_note)}</small>
+      )}
+      {item.possible_package && (
+        <small>Possible external package · Review before applying</small>
+      )}
+      {!!item.terms?.length && (
+        <small>Shared terms · {item.terms.join(", ")}</small>
+      )}
+    </div>
+  ));
+}
+
+export function MorningDigest({
+  browse,
+  readOnly,
+}: {
+  browse: (decision?: "watch") => void;
+  readOnly?: boolean;
+}) {
   const { data, reload, failed } = useDigest<{
     latest: Report | null;
     preview: Report;
@@ -121,31 +161,38 @@ export function MorningDigest({ browse }: { browse: () => void }) {
           Check Sources and Ops · {report.warnings.map(readable).join(" · ")}
         </div>
       )}
+      {!!report.gaps?.length && (
+        <p>
+          New skill gaps ·{" "}
+          {report.gaps.map((g) => g.skill + " (" + g.count + ")").join(", ")}
+        </p>
+      )}
       {!!report.top.length && (
         <details>
           <summary>
             Top matches ({report.top.length})<ChevronDown size={16} />
           </summary>
-          {report.top.map((item) => (
-            <div className="inset" key={item.url}>
-              <strong>
-                {item.fit}/100 · {item.title}
-              </strong>
-              <p>
-                {item.company} ·{" "}
-                <a href={item.url} target="_blank" rel="noopener noreferrer">
-                  {item.source} ↗
-                </a>
-              </p>
-              {!!item.terms?.length && (
-                <small>Shared terms · {item.terms.join(", ")}</small>
-              )}
-            </div>
-          ))}
-          <button onClick={browse}>Review discovered jobs</button>
+          <Recommendations items={report.top} />
+          <button onClick={() => browse()}>Review discovered jobs</button>
         </details>
       )}
-      <small>Next report {date(data.next_at)} · Configure in Sources</small>
+      {report.watch_count !== undefined && (
+        <strong>Watch · {report.watch_count} for review</strong>
+      )}
+      {!!report.watch?.length && (
+        <details>
+          <summary>
+            Watch jobs ({report.watch.length})<ChevronDown size={16} />
+          </summary>
+          <p>These jobs need review regardless of estimated fit.</p>
+          <Recommendations items={report.watch} />
+          <button onClick={() => browse("watch")}>Review Watch jobs</button>
+        </details>
+      )}
+      <small>
+        Next report {date(data.next_at)}
+        {!readOnly && " · Configure in Sources"}
+      </small>
     </section>
   );
 }
@@ -193,6 +240,7 @@ type Config = {
   enabled: boolean;
   empty: boolean;
   personalized: boolean;
+  include_watch?: boolean;
   mail: Mail | null;
   version: number;
   unreadable: boolean;
@@ -309,7 +357,7 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
           />
         </label>
         <label>
-          Top jobs shown
+          Top jobs per section
           <input
             type="number"
             required
@@ -429,6 +477,15 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
               onChange={(e) => edit({ enabled: e.target.checked })}
             />
             Email the daily digest
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={p.include_watch ?? false}
+              onChange={(e) => edit({ include_watch: e.target.checked })}
+            />
+            Include Watch jobs in a separate email section, even when there are
+            no matches
           </label>
           <label className="check">
             <input

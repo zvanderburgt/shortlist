@@ -1171,3 +1171,18 @@ dialog.provider-dialog-wide {
     padding-inline: 18px;
   }
 }
+
+.criteria-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+@media (max-width: 600px) {
+  .criteria-rule {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .criteria-rule label:first-child {
+    grid-column: 1 / -1;
+  }
+}

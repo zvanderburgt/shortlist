@@ -13,12 +13,17 @@ from app.db.models import Base, new_claim_id
 EXPECTED_PHASE1_TABLES = {
     "users",
     "discovery_runs",
+    "source_schedules",
+    "pending_targets",
     "listings",
     "listing_reviews",
+    "listing_gaps",
+    "handled_postings",
     "daily_digests",
     "embeddings",
     "source_documents",
     "candidate_profiles",
+    "criteria_presets",
     "profile_claims",
     "jobs",
     "job_scores",
@@ -80,8 +85,13 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0012_digests"]
-    assert script.get_revision(heads[0]).down_revision == "0011_reviews"
+    assert heads == ["0017_dayforce_progress"]
+    assert script.get_revision(heads[0]).down_revision == "0016_source_schedules"
+    assert script.get_revision("0016_source_schedules").down_revision == "0015_gaps_handled"
+    assert script.get_revision("0015_gaps_handled").down_revision == "0014_criteria_presets"
+    assert script.get_revision("0014_criteria_presets").down_revision == "0013_listing_decisions"
+    assert script.get_revision("0013_listing_decisions").down_revision == "0012_digests"
+    assert script.get_revision("0012_digests").down_revision == "0011_reviews"
     assert script.get_revision("0011_reviews").down_revision == "0010_ranking"
     assert script.get_revision("0010_ranking").down_revision == "0009_coverage"
     assert script.get_revision("0009_coverage").down_revision == "0008_listings"

@@ -11,6 +11,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -140,6 +141,26 @@ class CandidateProfile(Base):
     )
 
     user: Mapped[User] = relationship(back_populates="candidate_profiles")
+
+
+class CriteriaPreset(Base):
+    """Named copies of rules. Active profiles never reference a mutable preset."""
+
+    __tablename__ = "criteria_presets"
+    __table_args__ = (
+        UniqueConstraint("user_id", "name_key", name="uq_criteria_preset_owner_name"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    name: Mapped[str] = mapped_column(String(80))
+    name_key: Mapped[str] = mapped_column(Text)
+    criteria: Mapped[dict[str, Any]] = mapped_column(JSONBType)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
 
 
 class ProfileClaim(Base):
@@ -354,6 +375,10 @@ class DiscoveryRun(Base):
     queued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Potentially large normalized snapshots must stay out of run history responses.
+    dayforce_progress: Mapped[dict[str, Any] | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), deferred=True
+    )
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     error_code: Mapped[str | None] = mapped_column(String(40))
 
@@ -367,6 +392,8 @@ class Listing(Base):
         Index("ix_listing_inbox", "user_id", "first_seen_at"),
         Index("ix_listing_match", "user_id", "match_key"),
         Index("ix_listing_group", "user_id", "group_id"),
+        Index("ix_listing_decision", "user_id", "decision", "first_seen_at"),
+        CheckConstraint("decision IN ('match', 'watch', 'reject')", name="decision"),
     )
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
@@ -386,6 +413,16 @@ class Listing(Base):
     match_key: Mapped[str | None] = mapped_column(String(64))
     fit: Mapped[int | None] = mapped_column(Integer)
     fit_detail: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    source_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    decision: Mapped[str | None] = mapped_column(String(8))
+    decision_detail: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    decision_hash: Mapped[str | None] = mapped_column(String(64))
+    evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @classmethod
+    def available(cls, now: datetime):
+        return (cls.misses < 3) & (cls.expires_at.is_(None) | (cls.expires_at > now))
 
 
 class Embedding(Base):
@@ -431,3 +468,72 @@ class DailyDigest(Base):
     version: Mapped[int] = mapped_column(Integer)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ListingGap(Base):
+    """One historical observation per skill and duplicate group, independent of listing lifetime."""
+
+    __tablename__ = "listing_gaps"
+    __table_args__ = (
+        Index("ix_gap_skill", "user_id", "skill_key", "first_observed_at"),
+        Index("ix_gap_window", "user_id", "first_observed_at"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    skill_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    pattern: Mapped[str] = mapped_column(String(320))
+    example: Mapped[dict[str, Any]] = mapped_column(JSONBType)
+    first_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    last_observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class HandledPosting(Base):
+    """An external package reference or an advisory phrase."""
+
+    __tablename__ = "handled_postings"
+    __table_args__ = (
+        UniqueConstraint("user_id", "identity", name="uq_handled_owner_identity"),
+        CheckConstraint("kind IN ('url','posting_id','company','title')", name="handled_kind"),
+        Index("ix_handled_exact", "user_id", "kind", "board_url", "value"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid, ForeignKey("users.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(12))
+    identity: Mapped[str] = mapped_column(String(64))
+    board_url: Mapped[str | None] = mapped_column(String(220))
+    value: Mapped[str] = mapped_column(String(300))
+    label: Mapped[str] = mapped_column(Text)
+
+
+class SourceSchedule(Base):
+    """A canonical board URL or provider/feed name. Absence means inherit."""
+
+    __tablename__ = "source_schedules"
+    __table_args__ = (
+        Index("ix_source_schedule_due", "next_at", "user_id"),
+        CheckConstraint("recurrence IN ('daily','weekdays')", name="schedule_recurrence"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    target: Mapped[str] = mapped_column(String(220), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    recurrence: Mapped[str] = mapped_column(String(8))
+    at: Mapped[str] = mapped_column(String(5))
+    timezone: Mapped[str] = mapped_column(String(100))
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PendingTarget(Base):
+    """One outstanding catch-up per owner and canonical board/feed URL."""
+
+    __tablename__ = "pending_targets"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    target: Mapped[str] = mapped_column(String(220), primary_key=True)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    manual: Mapped[bool] = mapped_column(Boolean, default=False)

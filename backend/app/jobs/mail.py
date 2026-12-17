@@ -60,6 +60,7 @@ class Preferences(BaseModel):
     enabled: bool = False
     empty: bool = False
     personalized: bool = False
+    include_watch: bool = Field(False, strict=True)
 
     def schedule(self):
         return Schedule(enabled=True, at=self.at, timezone=self.timezone)
@@ -93,7 +94,20 @@ def unseal(settings, user):
     return Mail.model_validate(data["mail"]), data["password"]
 
 
-def message(mail, row):
+def append_items(lines, items):
+    for item in items:
+        lines.extend(
+            [
+                f"{item['title']} · {item['company']} · {item['fit']}/100",
+                f"{item['source']} · {item['url']}",
+            ]
+        )
+        if item.get("terms"):
+            lines.append("Shared terms · " + ", ".join(item["terms"]))
+        lines.append("")
+
+
+def message(mail, row, *, include_watch=False):
     msg = EmailMessage()
     msg["From"] = mail.sender
     msg["To"] = mail.recipient
@@ -107,16 +121,12 @@ def message(mail, row):
     report = row.report
     msg["Subject"] = f"Shortlist · {row.digest_date} · {report['matches']} new matches"
     lines = [f"{report['matches']} new matches at {report['min_fit']} or higher.", ""]
-    for item in report["top"]:
-        lines.extend(
-            [
-                f"{item['title']} · {item['company']} · {item['fit']}/100",
-                f"{item['source']} · {item['url']}",
-            ]
-        )
-        if item.get("terms"):
-            lines.append("Shared terms · " + ", ".join(item["terms"]))
-        lines.append("")
+    append_items(lines, report["top"])
+    if include_watch and report.get("watch"):
+        count = report["watch_count"]
+        msg.replace_header("Subject", f"{msg['Subject']} · {count} on Watch")
+        lines.extend([f"Watch · {count} for review", ""])
+        append_items(lines, report["watch"])
     if report["warnings"]:
         lines.append("Some checks need attention. See Shortlist for details.")
     lines.append("Review availability and eligibility on the original job sites.")

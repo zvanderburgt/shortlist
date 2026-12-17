@@ -15,6 +15,23 @@ it("keeps edits across questions and imports text before saving or extracting", 
   const profile = {
     version: 1,
     preferences: {
+      criteria: {
+        version: 1,
+        title_include: ["developer"],
+        title_exclude: [],
+        level_reject: [],
+        level_bands: [],
+        core: [
+          { name: "React", pattern: "react" },
+          { name: "SQL", pattern: "sql" },
+        ],
+        adjacent: [],
+        gaps: [],
+        requirements: [],
+        allow_cities: [],
+        match_min_core_hits: 2,
+        match_min_score: 68,
+      },
       target_roles: [],
       target_locations: [],
       work_modes: [],
@@ -58,6 +75,9 @@ it("keeps edits across questions and imports text before saving or extracting", 
     JSON.parse(String(request.mock.calls[0][1].body)).preferences
       .min_salary_cad,
   ).toBe("85K");
+  expect(
+    JSON.parse(String(request.mock.calls[0][1].body)).preferences.criteria,
+  ).toEqual(profile.preferences.criteria);
   const file = new File(["sample"], "resume.pdf", { type: "application/pdf" });
   await user.upload(await screen.findByLabelText(/Import PDF or DOCX/), file);
   expect(await screen.findByDisplayValue("Imported text")).toBeTruthy();

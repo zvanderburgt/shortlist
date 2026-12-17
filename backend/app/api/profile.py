@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
-from app.db.models import CandidateProfile, User
+from app.db.models import CandidateProfile, CriteriaPreset, ProfileClaim, User
 from app.db.session import get_db
 from app.jobs.commute import CITIES
+from app.jobs.criteria import SOFTWARE, Criteria, PresetUpdate, PresetView, PresetWrite, name_key
+from app.jobs.decisions import evaluate, known_skills
+from app.jobs.schemas import ManualJob
 from app.resume.schemas import (
     CandidateProfileResponse,
     CandidateProfileUpdateRequest,
@@ -92,7 +98,10 @@ async def update_profile(
     else:
         profile = existing
         profile.version += 1
-        profile.preferences_json = body.preferences.model_dump()
+        preferences = body.preferences.model_dump()
+        if "criteria" not in body.preferences.model_fields_set:
+            preferences["criteria"] = profile.preferences_json.get("criteria")
+        profile.preferences_json = preferences
         profile.expanded_roles_json = body.expanded_roles
         profile.skill_aliases_json = body.skill_aliases
         profile.updated_at = datetime.now(UTC)
@@ -112,3 +121,97 @@ async def locations() -> list[str]:
 async def city_centres() -> dict[str, list[float]]:
     """The browser matches a position locally. No coordinates are uploaded."""
     return CITIES
+
+
+@router.get("/presets")
+async def presets(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    rows = await db.scalars(
+        select(CriteriaPreset)
+        .where(CriteriaPreset.user_id == user.id)
+        .order_by(CriteriaPreset.name_key)
+    )
+    return {"software": SOFTWARE, "personal": [PresetView.model_validate(r) for r in rows]}
+
+
+async def owned_preset(db, owner, preset_id, revision):
+    row = await db.scalar(
+        select(CriteriaPreset)
+        .where(CriteriaPreset.user_id == owner, CriteriaPreset.id == preset_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise HTTPException(404, "Preset not found.")
+    if row.revision != revision:
+        raise HTTPException(409, "Preset changed. Reload presets and try again.")
+    return row
+
+
+async def store_preset(db, row, body):
+    row.name = body.name
+    row.name_key = name_key(body.name)
+    row.criteria = body.criteria.model_dump()
+    db.add(row)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "You already have a preset with that name.") from None
+    return PresetView.model_validate(row)
+
+
+@router.post("/presets", status_code=201)
+async def create_preset(
+    body: PresetWrite, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> PresetView:
+    return await store_preset(db, CriteriaPreset(user_id=user.id), body)
+
+
+@router.put("/presets/{preset_id}")
+async def update_preset(
+    preset_id: uuid.UUID,
+    body: PresetUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PresetView:
+    row = await owned_preset(db, user.id, preset_id, body.revision)
+    row.revision += 1
+    return await store_preset(db, row, body)
+
+
+@router.delete("/presets/{preset_id}", status_code=204)
+async def delete_preset(
+    preset_id: uuid.UUID,
+    revision: int = Query(ge=1),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    row = await owned_preset(db, user.id, preset_id, revision)
+    await db.delete(row)
+    await db.commit()
+
+
+class CriteriaPreview(BaseModel):
+    criteria: Criteria
+    posting: ManualJob
+
+
+@router.post("/criteria/preview")
+async def preview_criteria(
+    body: CriteriaPreview,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await db.scalar(
+        select(CandidateProfile)
+        .where(CandidateProfile.user_id == user.id)
+        .order_by(CandidateProfile.version.desc())
+        .limit(1)
+    )
+    prefs = ProfilePreferencesSchema.model_validate(profile.preferences_json if profile else {})
+    claims = await db.scalars(
+        select(ProfileClaim.claim_text).where(
+            ProfileClaim.user_id == user.id, ProfileClaim.verified_by_user.is_(True)
+        )
+    )
+    evidence = known_skills(list(claims), profile.skill_aliases_json if profile else {})
+    return evaluate(body.posting, body.criteria, prefs, evidence, datetime.now(UTC).date())

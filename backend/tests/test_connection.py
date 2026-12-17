@@ -499,3 +499,57 @@ async def test_migrate_split_credentials_keep_unused_and_isolate_saved_keys(work
         status = await client.get("/api/connection")
         assert all(v not in status.text for v in (KEY, second, third, "fast-header"))
         assert status.json()["deep_id"] == "p1"
+
+
+async def test_discovery_reads_during_model_setup_require_auth(workspace, test_env):
+    from app.jobs.discovery import store_board
+    from app.jobs.schemas import ManualJob
+    from app.jobs.sources import CATALOG
+
+    new, cfg = workspace
+    factory, owner, other, _ = test_env
+    cfg.auth_mode = "passcode"
+    cfg.app_passcode = "local-test"
+    async with factory.begin() as db:
+        for account in (owner, other):
+            await store_board(
+                db,
+                account.id,
+                CATALOG[0],
+                {
+                    "1": ManualJob(
+                        title="Developer",
+                        company=account.email,
+                        description="React",
+                        url=CATALOG[0].url + "/jobs/1",
+                    )
+                },
+            )
+    paths = ["/api/sources/listings", "/api/sources/gaps", "/api/digests", "/api/digests/history"]
+    async with new() as client, respx.mock() as router:
+        for path in paths:
+            assert (await client.get(path)).status_code == 401
+        client.headers["X-Shortlist-Passcode"] = cfg.app_passcode
+        for path in paths:
+            response = await client.get(path)
+            assert response.is_success and other.email not in response.text
+        row = (await client.get(paths[0])).json()["items"][0]
+        assert row["posting"]["company"] == owner.email
+        for path in (
+            "/api/sources",
+            "/api/sources/matching",
+            "/api/sources/handled",
+            "/api/digests/settings",
+        ):
+            assert (await client.get(path)).status_code == 428
+        for path in (
+            "/api/jobs/manual",
+            "/api/sources/runs",
+            "/api/sources/rank",
+            "/api/digests/test",
+        ):
+            assert (await client.post(path, json={})).status_code == 428
+        assert (
+            await client.put(f"{paths[0]}/{row['id']}/review", json={"state": "saved"})
+        ).status_code == 428
+        assert not router.calls

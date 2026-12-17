@@ -1,6 +1,6 @@
 import { MorningDigest } from "./Digest";
 import { Inbox } from "./Inbox";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -9,6 +9,12 @@ import {
   BriefcaseBusiness,
 } from "lucide-react";
 import { api, Data, Job, JobDetail, readable, Run } from "./api";
+
+type Warning = {
+  warnings: string[];
+  confirmation: string;
+  stage: "preflight" | "extracted";
+};
 
 export function Jobs({
   active,
@@ -25,7 +31,37 @@ export function Jobs({
 }) {
   const [adding, add] = useState(!data.jobs.length),
     [job, show] = useState<JobDetail>();
-  const [inbox, toggleInbox] = useState(false);
+  const [inbox, toggleInbox] = useState<false | true | "watch">(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [pending, confirm] = useState<
+    Warning & { posting: object; form?: HTMLFormElement }
+  >();
+  useEffect(() => {
+    const el = dialog.current;
+    if (!pending || !el || el.open) return;
+    if (el.showModal) el.showModal();
+    else el.open = true;
+  }, [pending]);
+  function score(
+    posting: object,
+    form?: HTMLFormElement,
+    confirmation?: string,
+  ) {
+    run("Scoring job", async () => {
+      confirm(undefined);
+      const result = await api<JobDetail | Warning>("/jobs/manual", {
+        ...posting,
+        confirmation,
+      });
+      if ("warnings" in result) {
+        confirm({ ...result, posting, form });
+        return;
+      }
+      form?.reset();
+      open(result);
+      patch({ jobs: await api<Job[]>("/jobs") });
+    });
+  }
   const prefs = data.profile.preferences;
   const b = job?.score.breakdown_json;
   function open(detail?: JobDetail) {
@@ -61,7 +97,17 @@ export function Jobs({
               {b.points && " / 100"}
             </strong>
           </div>
+          {(job.package_built ||
+            data.jobs.find((item) => item.id === job.id)?.package_built) && (
+            <span className="tag">Package built</span>
+          )}
           <p>Profile v{job.score.profile_version} · Saved at intake</p>
+          {b.preflight?.outcome === "overridden" && (
+            <p className="warning">
+              Scored with your approval ·{" "}
+              {b.preflight.acknowledged.map(readable).join(", ")}
+            </p>
+          )}
           {b.filter_reasons.length > 0 && (
             <div className="warning">
               Filtered out · {b.filter_reasons.map(readable).join(", ")}
@@ -177,30 +223,59 @@ export function Jobs({
       <div className="row">
         <button
           className="secondary"
-          aria-expanded={inbox}
+          aria-expanded={!!inbox}
           onClick={() => toggleInbox(!inbox)}
         >
           {inbox ? "Back to my jobs" : "Discovered jobs"}
         </button>
       </div>
-      {active && !inbox && <MorningDigest browse={() => toggleInbox(true)} />}
+      {pending && (
+        <dialog
+          className="card"
+          ref={dialog}
+          aria-labelledby="score-review"
+          onCancel={() => confirm(undefined)}
+        >
+          <h2 id="score-review">Review scoring warnings</h2>
+          <p>
+            {pending.stage === "preflight"
+              ? "Fast has not run. Check these warnings before spending tokens."
+              : "Fast found an additional conflict. Confirm to reuse this extraction and save the score."}
+          </p>
+          <ul>
+            {pending.warnings.map((w) => (
+              <li key={w}>{readable(w)}</li>
+            ))}
+          </ul>
+          <div className="end">
+            <button className="secondary" onClick={() => confirm(undefined)}>
+              Cancel
+            </button>
+            <button
+              onClick={() =>
+                score(pending.posting, pending.form, pending.confirmation)
+              }
+            >
+              Score anyway
+            </button>
+          </div>
+        </dialog>
+      )}
+      {active && !inbox && (
+        <MorningDigest browse={(decision) => toggleInbox(decision ?? true)} />
+      )}
       {inbox && (
         <Inbox
+          initialDecision={inbox === "watch" ? "watch" : ""}
           openRanked={(id) =>
             run("Opening job", async () =>
               open(await api<JobDetail>("/jobs/" + id)),
             )
           }
-          score={(posting) =>
-            run("Scoring job", async () => {
-              const result = await api<JobDetail>("/jobs/manual", posting);
-              open(result);
-              patch({ jobs: await api<Job[]>("/jobs") });
-            })
-          }
+          score={(posting) => score(posting)}
         />
       )}
-      <div className="stack" hidden={inbox}>
+      <div className="stack" hidden={!!inbox}>
         <div className="spread">
           <h2>{adding ? "Add a job" : "Ranked jobs · " + data.jobs.length}</h2>
           <button className="secondary" onClick={() => add(!adding)}>
@@ -221,19 +296,17 @@ export function Jobs({
             e.preventDefault();
             const form = e.currentTarget;
             const fields = Object.fromEntries(new FormData(form));
-            run("Scoring job", async () => {
-              const result = await api<JobDetail>("/jobs/manual", {
+            score(
+              {
                 ...fields,
                 ...(fields.commute_minutes === ""
                   ? { commute_minutes: undefined }
                   : {}),
                 ...(fields.commute_km === "" ? { commute_km: undefined } : {}),
                 url: fields.url || null,
-              });
-              form.reset();
-              open(result);
-              patch({ jobs: await api<Job[]>("/jobs") });
-            });
+              },
+              form,
+            );
           }}
         >
           <div className="columns">
@@ -314,6 +387,9 @@ export function Jobs({
               <BriefcaseBusiness size={20} />
               <span>
                 <strong>{item.title}</strong>
+                {item.package_built && (
+                  <span className="tag">Package built</span>
+                )}
                 <small>
                   {[item.company, item.location_raw, item.work_mode]
                     .filter(Boolean)

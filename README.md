@@ -429,16 +429,22 @@ Existing `AUTH_MODE=passcode` installations can continue using their passcode.
 Open **Jobs → Morning digest** for a rolling 24-hour preview and the latest
 scheduled report. The worker creates a daily snapshot at **07:00 America/Toronto**
 by default. Under **Sources → Morning digest & email**, choose the local time,
-time zone, minimum fit (default 50) and number of top links (default 5, maximum 10).
+time zone, minimum fit (default 50) and top links per section (default 5, maximum 10).
 Schedule discovery before the report. Reports wait for a pending discovery run
 and use stored scores without calling a model. The first report covers 24 hours.
 Later reports cover the period since the previous snapshot, combining missed days.
 
-The match count covers newly discovered, active, scored listings in the inbox,
-once per duplicate group. Saved, dismissed and already scored manual jobs are
-excluded. The snapshot stays fixed as you review jobs. The preview reflects
-current decisions. Usage covers all workspace model calls in the report window.
-Source failures and ranking fallbacks appear alongside the results.
+With discovery criteria enabled, **Top matches** counts new Match jobs
+meeting the minimum fit. **Watch** has a separate count and list, regardless
+of minimum fit. Select **Review Watch jobs** to open the current Watch inbox.
+Without criteria, the original fit threshold applies. Each active group
+counts once using its earliest discovery date. Saved, dismissed, rejected,
+already scored and exactly matched external packages are excluded.
+
+The scheduled snapshot stays fixed as you review jobs. Older reports keep
+their original contents. The preview reflects current decisions. Usage covers
+all workspace model calls in the report window. Source failures and ranking
+fallbacks appear alongside the results.
 
 Email is off by default. To try it without enabling recurring delivery, choose
 **Existing or custom SMTP** (app password, STARTTLS on 587 or 2525, implicit TLS
@@ -446,9 +452,11 @@ on 465) or [Resend SMTP](https://resend.com/docs/send-with-smtp) (sending API ke
 verified sender domain, smtp.resend.com on 587 with STARTTLS and username
 `resend`). Enter sender and recipient, select **Save digest**, then **Send test
 email**. The test contains no job data. Enable **Email the daily digest** and save
-again for daily delivery. Empty reports and matched profile terms are separate
-opt-ins. The default email includes job titles, companies, fit scores and source
-links. The SMTP service and recipient will see these details.
+again for daily delivery. Select **Include Watch jobs** to add a separate
+section and receive reports when only Watch jobs are available. This option
+defaults to off. Empty reports and matched profile terms are separate opt-ins.
+The default email includes job titles, companies, fit scores and source links.
+The SMTP service and recipient will see these details. Skill gaps stay in the app.
 
 The account is encrypted with the existing provider key. Keep that key with
 your backups. Select **No account** and save to remove the stored credentials.
@@ -466,17 +474,48 @@ is capped at half a CPU and 256 MiB, Redis at a quarter CPU and 96 MiB.
 All six service memory limits total 1,424 MiB. Actual usage varies and can
 be checked with `docker stats --no-stream`.
 
-In **Sources**, enable **Daily schedule**, pick a local time and time zone,
-then choose **Save schedule**. Scheduling starts off. The suggested time is
-02:30 in America/Toronto. A missing hour in spring shifts the run forward
-by the clock change. A repeated hour in autumn runs once at its first occurrence.
-The next run uses the selected zone. Recent runs use your browser’s time zone.
+Let active discovery runs finish before upgrading. The API and worker use
+schema `0017_dayforce_progress`. For a source install, run
+`uv run alembic upgrade head` in `backend/` before starting either process.
+Keep the [pre-upgrade backup](#test-an-upgrade-backup) private. For rollback,
+stop the worker and follow the [recovery instructions](#upgrade-an-existing-github-checkout)
+to restore into a separate database. Downgrading drops new discovery data.
 
-PostgreSQL stores schedules and run history. Sources shows the latest 20 runs.
-The worker checks for due and queued work every ten seconds. Overlapping requests
-share one run and missed days trigger one catch-up run. Redis holds transient
-delivery data. If the worker is offline, requests stay queued in PostgreSQL.
-An interrupted attempt retries once after two minutes. Check
+In **Sources → Default schedule**, turn on discovery and choose daily or
+weekdays, a local time and a time zone. Choose **Save schedule**. The default
+starts off, with a suggested time of 02:30 in America/Toronto.
+
+### Independent discovery schedules
+
+Migration `0016_source_schedules` adds schedule overrides.
+Existing schedules and their next run times carry over. Under **Board and
+source schedules**, select an employer board, provider or remote feed to
+see the saved schedule and next run. Choose a mode and **Save override**.
+
+- **Inherit** uses the provider schedule for a board and the default for
+  a provider or feed. Returning to this mode removes the override.
+- **Custom schedule** sets an independent daily or Monday–Friday search.
+  A board override wins over its provider. Overrides can run even when
+  the default schedule is off.
+- **Pause automatic searches** stops scheduled searches for the target.
+  Boards with their own custom schedules can still run when a provider's
+  schedule is paused.
+
+**Run now** searches all enabled selections, including those with paused
+schedules. **Rank existing jobs** fetches nothing. Turning a source off
+under **Job sources** or restricting discovery to followed companies takes
+priority over all schedules and manual searches.
+
+Times use the selected local zone. A missing hour in spring shifts the run
+forward by the clock change. A repeated hour in autumn runs once at its
+first occurrence. Recent runs use your browser’s time zone.
+
+PostgreSQL stores schedules, pending searches and run history. Sources shows
+the latest 20 runs. The worker checks every ten seconds. If a search becomes
+due during another run, the board or feed stays pending until the worker can
+start the next run. Missed days trigger one catch-up per target. Redis carries
+run IDs. An interrupted attempt retries once after two minutes and resumes
+from completed board and feed URLs. Check
 `docker compose logs --tail=50 worker redis` if runs stay queued.
 
 ## Discovery setup
@@ -487,8 +526,32 @@ order. Use a [Greenhouse](https://docs.greenhouse.io/job-board.html),
 [Lever](https://github.com/lever/postings-api),
 [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) or
 [Workable](https://workable.readme.io/) board root (including EU Greenhouse and
-Lever boards). Exclude tokens, job IDs and tracking parameters. Saving a board
-only parses the URL locally. Manual and scheduled runs send the board slug to
+Lever boards). Exclude tokens, job IDs and tracking parameters.
+
+**Dayforce** is available by explicit follow only. Under **Sources → Followed
+companies**, enter the employer name and an HTTPS board or posting link on
+`jobs.dayforcehcm.com`, for example
+`https://jobs.dayforcehcm.com/en-US/mydayforce/alljobs`. Shortlist keeps the
+culture, namespace and board code. The worker opens a temporary public session
+and requests all search pages on each run. A virtual location alone doesn't
+establish remote eligibility. Confirm the work location when only a country
+is listed. An explicit closing time makes that copy unavailable immediately,
+even between runs. Other active copies remain visible.
+
+Large Dayforce boards can span multiple worker invocations. Shortlist saves
+normalized postings, including descriptions and URLs, and the next offset
+privately in PostgreSQL. Backups can contain this temporary data. Cookies,
+CSRF tokens and raw responses stay out of checkpoints and reports. The worker
+resumes with a fresh session and publishes the board after the final page.
+A failed or incomplete scan cannot age unseen jobs. If the posting count
+changes mid-scan, retry with **Run now** for a fresh snapshot.
+
+Use manual paste for [LinkedIn](docs/linkedin-feasibility.md) and
+[Trakstar Hire](docs/trakstar-feasibility.md). Neither review added a scheduled
+provider. See the [release checks](docs/discovery-resources.md) for worker
+measurements and the PostgreSQL drill.
+
+Saving a board only parses the URL locally. Manual and scheduled runs send the board slug to
 its provider’s public API. **Existing enabled schedules start fetching on
 upgrade.** The worker never sends your profile or resume to boards. It rejects
 redirects, caps each response at 10 MiB and respects robots rules and provider
@@ -652,6 +715,94 @@ combined. In particular, check for restarts under Caddy's 48 MiB cap.
   This excludes the browser and mock provider. Peak load, container memory
   accounting, Docker boot, Proxmox, Tailscale and physical devices remain
   live checks. No provider was charged.
+
+### Discovery criteria and personal presets
+
+Open **My Profile → Job Preferences → Discovery criteria**. In guided setup,
+look under the last question. Choose **Software development**, a personal
+preset or **Start from scratch**, then **Load preset**. Loading replaces the
+current rule draft. Edit the copy and use **Save & continue** to keep it in
+your profile. Clear **Use these criteria when I save my profile** to switch
+off the profile copy.
+
+**Save as new preset** saves a named copy just for your account. To duplicate
+a preset, load it and save under a new name. To rename or edit it in place,
+load it, change the name or rules and choose **Update**. Updating or deleting
+a preset leaves the saved profile unchanged.
+
+**Try a posting** previews Match, Watch or Reject using the rules in the
+editor, your last saved preferences and verified claims with their aliases.
+The preview runs locally on the Shortlist server without calling a model or
+creating a job. After saving your profile, use **Rank existing jobs** in
+Sources or wait for the next discovery run. The inbox shows a decision and
+its reason alongside estimated fit. Watch stays available for review even
+if semantic matching fails.
+
+Under **Jobs → Discovered jobs**, use **Discovery decision** to filter by
+Match, Watch or Reject within Inbox, Saved or Dismissed. Open **Review match
+and posting** to see core and adjacent skills, gaps at assessment, location
+warnings and the fit breakdown. Saving or dismissing a job leaves its
+discovery decision intact.
+
+If the model setup screen appears, choose **Browse stored jobs and reports**
+after signing in. The read-only view includes the discovery inbox, saved and
+dismissed listings, skill gap history, digest and delivery history. The
+Shortlist API and database must still be reachable. Use **Back to model setup**
+to reconnect before scoring, editing reviews or changing settings.
+
+With criteria enabled, pasting a job or choosing **Score with Fast** checks
+for conflicts locally. **Cancel** keeps the posting unscored. **Score anyway**
+runs Fast and records your acknowledgement with the score. If Fast finds
+another conflict, you can cancel before saving or confirm without paying
+for another extraction. Pending confirmations expire after 15 minutes or
+an API restart. Starting over after extraction can incur a new model call.
+An override applies only to that job score. Turning criteria off restores
+the original filters on the next ranking run.
+
+- Use one case-insensitive regular expression per title line. For named rules,
+  enter a display name and pattern separately. For example, use `\bReact\b`
+  for a whole word, or `\.NET\b` for a literal dot. The Rust regex engine
+  excludes lookaround and backreferences. Use at most one counted repetition
+  per pattern, with bounds up to 80.
+- Configure at least two distinct core skills. An eligible job with just one
+  core hit stays on Watch. The software preset uses four core hits and 55/100
+  for Match. The [decision plan](docs/discovery-decisions.md) explains the math.
+- Leave allowed commute cities empty to skip the strict city list. Add your
+  measured destinations to check named in-person locations. Verify location
+  and mandatory requirements against the original posting.
+
+### Skill gap history and application packages
+
+Migration `0015_gaps_handled` adds gap and application history. Observations
+begin on the next ranking run with criteria enabled.
+Shortlist records a gap when a configured skill appears in a posting and is
+missing from verified experience and its aliases. Jobs that clear eligibility
+checks count even with zero core overlap. Repeated scans and copies across
+boards count once per group and skill. Expiry leaves the observation intact.
+
+Open **Jobs → Discovered jobs → Skill gap history**. Both dates include
+the entire UTC day and filter by the first observation of each gap. Expand
+a skill for up to three examples. **Still missing** checks current verified
+evidence against each original pattern. The normalized skill name identifies
+a skill across edits. Renaming it to a different name starts a new history.
+The in-app digest lists the five most frequent new gaps in its window.
+Email omits gap data.
+
+**External application packages** accepts up to 100 values of one type per
+import. Choose **Review import** to inspect normalized entries and duplicates,
+then **Confirm import** to save. Remove a record from this panel to undo it.
+Use public posting links without private access tokens.
+
+- A posting URL uses the same canonical form as manual scoring. A posting
+  ID requires the matching board or feed URL. Either exact match hides
+  all copies from ranking, the inbox and future recommendations. Saved
+  and dismissed items remain accessible in their own views.
+- A company or title phrase gives a case-insensitive substring warning.
+  The job remains visible with its original assessment.
+
+Scoring moves a job out of the discovery inbox. The first saved tailoring
+draft adds **Package built** to ranked jobs. Exporting retains this label.
+Shortlist does not infer that an application was submitted.
 
 ### Roles, location and salary scoring
 

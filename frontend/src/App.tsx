@@ -1,4 +1,5 @@
-import { DeliveryHistory } from "./Digest";
+import { DeliveryHistory, MorningDigest } from "./Digest";
+import { Inbox } from "./Inbox";
 import { Sources } from "./Sources";
 import { ManageUsage } from "./ChatGPT";
 import { useEffect, useState, useRef } from "react";
@@ -43,8 +44,68 @@ function Brand() {
     </div>
   );
 }
+function LocalDiscovery({
+  back,
+  lock,
+}: {
+  back: () => void;
+  lock?: () => void;
+}) {
+  const [inbox, show] = useState<"all" | "watch" | null>("all");
+  return (
+    <main className="setup stack">
+      <div className="spread">
+        <Brand />
+        <div className="row">
+          <button className="secondary" onClick={back}>
+            Back to model setup
+          </button>
+          {lock && (
+            <button className="ghost" onClick={lock}>
+              Lock
+            </button>
+          )}
+        </div>
+      </div>
+      <h1>Discovery · Read only</h1>
+      <p>
+        Browse stored postings, skill gaps and daily reports. Connect your
+        models to save decisions or score jobs.
+      </p>
+      <div className="row">
+        <button
+          aria-pressed={!!inbox}
+          className={inbox ? "" : "secondary"}
+          onClick={() => show("all")}
+        >
+          Postings
+        </button>
+        <button
+          aria-pressed={!inbox}
+          className={inbox ? "secondary" : ""}
+          onClick={() => show(null)}
+        >
+          Reports
+        </button>
+      </div>
+      {inbox ? (
+        <Inbox key={inbox} initialDecision={inbox === "watch" ? "watch" : ""} />
+      ) : (
+        <>
+          <MorningDigest
+            readOnly
+            browse={(decision) => show(decision ?? "all")}
+          />
+          <DeliveryHistory />
+        </>
+      )}
+    </main>
+  );
+}
+
 export function App() {
   const { health, refresh } = useHealth();
+  const [local, readLocal] = useState(false);
   const [setup, setSetup] = useState<ConnectionInfo>();
   const [data, setData] = useState<Data>();
   const [locked, setLocked] = useState(false),
@@ -61,6 +122,7 @@ export function App() {
     requestAnimationFrame(() => heading.current?.focus());
   }
   function lock() {
+    readLocal(false);
     unlock("");
     setSetup(undefined);
     setLocked(true);
@@ -144,10 +206,23 @@ export function App() {
       load();
     }
   }, []);
+  const passwordMode = auth === "password";
+  const signOut = passwordMode
+    ? () =>
+        run("Signing out", async () => {
+          await api("/auth/logout", {});
+          lock();
+        })
+    : auth === "passcode"
+      ? lock
+      : undefined;
+  if (setup && local && !data)
+    return <LocalDiscovery back={() => readLocal(false)} lock={signOut} />;
   if (setup)
     return (
       <Connection
         initial={setup}
+        browse={data ? undefined : () => readLocal(true)}
         lock={lock}
         cancel={data ? () => setSetup(undefined) : undefined}
         done={() => {
@@ -156,7 +231,6 @@ export function App() {
         }}
       />
     );
-  const passwordMode = auth === "password";
   if (!data)
     return (
       <main className="gate">
@@ -242,19 +316,8 @@ export function App() {
               <LockKeyhole size={14} />
               Private workspace
             </span>
-            {(auth === "passcode" || passwordMode) && (
-              <button
-                className="ghost"
-                onClick={() =>
-                  passwordMode
-                    ? run("Signing out", async () => {
-                        await api("/auth/logout", {});
-                        lock();
-                      })
-                    : lock()
-                }
-                disabled={!!busy}
-              >
+            {signOut && (
+              <button className="ghost" onClick={signOut} disabled={!!busy}>
                 <LogOut size={16} />
                 Lock
               </button>
@@ -304,6 +367,13 @@ export function App() {
           </div>
           <div hidden={view !== 2}>
             <Tailor
+              markBuilt={(id) =>
+                patch({
+                  jobs: data.jobs.map((item) =>
+                    item.id === id ? { ...item, package_built: true } : item,
+                  ),
+                })
+              }
               data={data}
               job={job}
               choose={setJob}

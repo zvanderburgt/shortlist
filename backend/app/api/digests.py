@@ -15,6 +15,7 @@ from app.db.session import get_db
 from app.jobs import digest, mail
 
 router = APIRouter(prefix="/api/digests", tags=["digests"])
+local_router = APIRouter(prefix="/api/digests", tags=["digests"])
 
 
 def history(owner):
@@ -36,7 +37,7 @@ def delivery(row):
     )
 
 
-@router.get("")
+@local_router.get("")
 async def dashboard(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     owner = await db.get(User, user.id)
     prefs = mail.Preferences.model_validate(owner.digest_preferences or {})
@@ -49,7 +50,7 @@ async def dashboard(user: User = Depends(get_current_user), db: AsyncSession = D
     )
 
 
-@router.get("/history")
+@local_router.get("/history")
 async def deliveries(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     return [delivery(row) for row in await db.scalars(history(user.id).limit(20))]
 

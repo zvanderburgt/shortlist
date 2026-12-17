@@ -1,7 +1,8 @@
 import { Bookmark, ChevronDown, RotateCcw, X } from "lucide-react";
+import { DiscoveryHistory } from "./DiscoveryHistory";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useState } from "react";
-import { api, date } from "./api";
+import { api, date, readable } from "./api";
 
 export type Posting = {
   title: string;
@@ -16,6 +17,7 @@ type View = keyof typeof views;
 const defaults = {
   q: "",
   source: "",
+  decision: "",
   work_mode: "",
   fit: "all",
   min_fit: "",
@@ -28,11 +30,31 @@ type Page = {
   items: {
     id: string;
     expired?: boolean;
+    expires_at?: string | null;
+    source_metadata?: {
+      confirm_location?: boolean;
+      virtual?: boolean;
+      requisition_id?: string;
+    } | null;
+    package_built?: boolean;
+    external_package?: boolean;
+    possible_package?: boolean;
     job_id?: string | null;
     evidence?: Record<string, Evidence>;
     source: string;
     links?: { source: string; url: string }[];
     last_seen: string;
+    decision?: "match" | "watch" | "reject" | null;
+    decision_detail?: {
+      reason: string;
+      region_note?: string;
+      stack_score: number | null;
+      requirements: string[];
+      reasons?: string[];
+      core?: string[];
+      adjacent?: string[];
+      gaps?: string[];
+    } | null;
     fit?: number | null;
     fit_detail?: {
       rules: number;
@@ -50,13 +72,18 @@ type Page = {
 
 export function Inbox({
   score,
+  initialDecision = "",
   openRanked,
 }: {
-  score: (p: Posting) => void;
+  score?: (p: Posting) => void;
+  initialDecision?: "" | "watch";
   openRanked?: (id: string) => void;
 }) {
   const [view, show] = useState<View>("inbox");
-  const [filters, change] = useState(defaults);
+  const [filters, change] = useState({
+    ...defaults,
+    decision: initialDecision as string,
+  });
   const [pending, wait] = useState(false);
   const [error, report] = useState("");
   const [undo, offer] = useState<{
@@ -144,12 +171,22 @@ export function Inbox({
           Refresh
         </button>
       </div>
-      <p>
-        Save jobs for later or dismiss them. Choose Rank existing jobs in
-        Sources after profile changes. Score with Fast extracts requirements and
-        saves a detailed assessment in Ranked jobs.
-      </p>
-      <Adzuna score={score} />
+      {score && (
+        <p>
+          Save jobs for later or dismiss them. Choose Rank existing jobs in
+          Sources after profile changes. Score with Fast extracts requirements
+          and saves a detailed assessment in Ranked jobs.
+        </p>
+      )}
+      <DiscoveryHistory
+        readOnly={!score}
+        changed={() => {
+          set(undefined);
+          page(0);
+          refresh((v) => v + 1);
+        }}
+      />
+      {score && <Adzuna score={score} />}
       <div className="review-views" role="group" aria-label="Review status">
         {(Object.keys(views) as View[]).map((v) => (
           <button
@@ -182,6 +219,18 @@ export function Inbox({
       </label>
       <div className="review-filters">
         <label>
+          Discovery decision
+          <select
+            value={filters.decision}
+            onChange={(e) => filter({ decision: e.target.value })}
+          >
+            <option value="">All decisions</option>
+            <option value="match">Match</option>
+            <option value="watch">Watch</option>
+            <option value="reject">Reject</option>
+          </select>
+        </label>
+        <label>
           Source
           <select
             value={filters.source}
@@ -193,6 +242,7 @@ export function Inbox({
               "Lever",
               "Ashby",
               "Workable",
+              "Dayforce",
               "We Work Remotely",
               "Remotive",
               "Himalayas",
@@ -295,7 +345,9 @@ export function Inbox({
               ? "Save a job from your inbox to return to it here."
               : view === "dismissed"
                 ? "No dismissed jobs."
-                : "Your inbox is empty. Run discovery in Sources to find more jobs."}
+                : score
+                  ? "Your inbox is empty. Run discovery in Sources to find more jobs."
+                  : "Your inbox is empty."}
         </p>
       ) : null}
       {data?.items.map(
@@ -307,8 +359,15 @@ export function Inbox({
           last_seen,
           fit,
           fit_detail: detail,
+          decision,
+          decision_detail: result,
           expired,
+          expires_at,
+          source_metadata: metadata,
           evidence,
+          package_built,
+          external_package,
+          possible_package,
           job_id,
         }) => (
           <article className="inset review-job" key={id}>
@@ -323,7 +382,15 @@ export function Inbox({
               </div>
               <div className="row">
                 {expired && <span className="tag">No longer listed</span>}
-                {job_id && <span className="tag">Scored</span>}
+                {decision && <span className="tag capitalize">{decision}</span>}
+                {job_id && (
+                  <span className="tag">
+                    {package_built ? "Package built" : "Scored"}
+                  </span>
+                )}
+                {external_package && (
+                  <span className="tag">External package</span>
+                )}
                 {fit != null && (
                   <span className="tag">
                     {fit < 0 ? "Filtered" : fit + " / 100"}
@@ -331,43 +398,90 @@ export function Inbox({
                 )}
               </div>
             </div>
-            <div className="row">
-              {view !== "saved" && (
-                <button
-                  disabled={pending}
-                  className="secondary"
-                  onClick={() => move(id, p.title, "saved")}
-                >
-                  <Bookmark size={16} />
-                  Save
-                </button>
-              )}
-              {view !== "dismissed" && (
-                <button
-                  disabled={pending}
-                  className="ghost"
-                  onClick={() => move(id, p.title, "dismissed")}
-                >
-                  <X size={16} />
-                  Dismiss
-                </button>
-              )}
-              {view !== "inbox" && (
-                <button
-                  disabled={pending}
-                  className="ghost"
-                  onClick={() => move(id, p.title, "inbox")}
-                >
-                  <RotateCcw size={16} />
-                  {job_id || expired ? "Clear decision" : "Restore to inbox"}
-                </button>
-              )}
-            </div>
+            {possible_package && !external_package && !package_built && (
+              <p className="warning">
+                Possible external package · Check the company and title before
+                applying.
+              </p>
+            )}
+            {result && (
+              <p>
+                {[
+                  readable(result.reason),
+                  ...(result.reasons ?? [])
+                    .filter((r) => r !== result.reason)
+                    .map(readable),
+                  ...result.requirements,
+                  result.region_note &&
+                    result.region_note !== result.reason &&
+                    readable(result.region_note),
+                  result.stack_score != null &&
+                    "Stack " + result.stack_score + " / 100",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+            )}
+            {score && (
+              <div className="row">
+                {view !== "saved" && (
+                  <button
+                    disabled={pending}
+                    className="secondary"
+                    onClick={() => move(id, p.title, "saved")}
+                  >
+                    <Bookmark size={16} />
+                    Save
+                  </button>
+                )}
+                {view !== "dismissed" && (
+                  <button
+                    disabled={pending}
+                    className="ghost"
+                    onClick={() => move(id, p.title, "dismissed")}
+                  >
+                    <X size={16} />
+                    Dismiss
+                  </button>
+                )}
+                {view !== "inbox" && (
+                  <button
+                    disabled={pending}
+                    className="ghost"
+                    onClick={() => move(id, p.title, "inbox")}
+                  >
+                    <RotateCcw size={16} />
+                    {job_id || expired ? "Clear decision" : "Restore to inbox"}
+                  </button>
+                )}
+              </div>
+            )}
             <details>
               <summary>
                 Review match and posting <ChevronDown size={18} />
               </summary>
               <div className="stack">
+                {!!result?.core?.length && (
+                  <p>Core skills · {result.core.join(", ")}</p>
+                )}
+                {!!result?.adjacent?.length && (
+                  <p>Adjacent skills · {result.adjacent.join(", ")}</p>
+                )}
+                {!!result?.gaps?.length && (
+                  <p>Gaps at assessment · {result.gaps.join(", ")}</p>
+                )}
+                {(metadata?.confirm_location ||
+                  result?.region_note === "confirm_remote_eligibility" ||
+                  result?.region_note === "confirm_location") && (
+                  <p className="warning">
+                    Confirm location and remote eligibility with the employer.
+                  </p>
+                )}
+                {metadata?.virtual && <p>Virtual location listed</p>}
+                {metadata?.requisition_id && (
+                  <p>Requisition {metadata.requisition_id}</p>
+                )}
+                {expires_at && <p>Posting expires {date(expires_at)}</p>}
                 {detail && (
                   <div className="info">
                     <strong>
@@ -440,16 +554,20 @@ export function Inbox({
                       </a>
                     ))}
                   </div>
-                  {job_id ? (
-                    <button onClick={() => openRanked?.(job_id)}>
-                      Open ranked job
-                    </button>
-                  ) : (
-                    !expired &&
-                    view !== "dismissed" && (
-                      <button onClick={() => score(p)}>Score with Fast</button>
-                    )
-                  )}
+                  {score &&
+                    (job_id ? (
+                      <button onClick={() => openRanked?.(job_id)}>
+                        Open ranked job
+                      </button>
+                    ) : (
+                      !external_package &&
+                      !expired &&
+                      view !== "dismissed" && (
+                        <button onClick={() => score(p)}>
+                          Score with Fast
+                        </button>
+                      )
+                    ))}
                 </div>
                 <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
               </div>

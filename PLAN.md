@@ -250,6 +250,15 @@ Re-baselined realistically for **~6 hours/week over 8–10 weeks (~55–65 hours
 
 ### Phase 2 — Automated discovery and morning digest
 
+**Follow-up implementation plan.** [Discovery decisions and scheduling](docs/discovery-decisions.md)
+covers user-added Dayforce boards, editable criteria presets, Match/Watch/Reject
+decisions, manual overrides, skill-gap history, package tracking and independent
+schedules. The [LinkedIn](docs/linkedin-feasibility.md) and
+[Trakstar Hire](docs/trakstar-feasibility.md) reviews recommend manual intake.
+[Local release checks](docs/discovery-resources.md) cover the upgrade through
+0017, restore and worker measurements. Verify resource use under Compose on
+the target host before rollout.
+
 Allow 30–41 hours over eight sessions. Each session should ship through the
 existing upgrade script. Check real resource use on the shared home server.
 

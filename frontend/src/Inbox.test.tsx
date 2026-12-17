@@ -22,6 +22,15 @@ it("searches unranked postings and scores only an explicitly chosen posting", as
         ? [
             {
               id: "1",
+              decision: "watch",
+              decision_detail: {
+                reason: "thin_stack_signal",
+                stack_score: 9,
+                core: ["C#"],
+                adjacent: ["Docker"],
+                gaps: ["AWS"],
+                requirements: [],
+              },
               source: "Lever",
               last_seen: "2026-11-01T07:30:00Z",
               posting,
@@ -36,7 +45,12 @@ it("searches unranked postings and scores only an explicitly chosen posting", as
   render(<Inbox score={score} />);
   await user.type(screen.getByRole("searchbox"), "Toronto");
   await screen.findByText(posting.title);
+  expect(screen.getByText("watch")).toBeTruthy();
+  expect(screen.getByText("thin stack signal · Stack 9 / 100")).toBeTruthy();
   await user.click(screen.getByText("Review match and posting"));
+  expect(screen.getByText("Core skills · C#")).toBeTruthy();
+  expect(screen.getByText("Adjacent skills · Docker")).toBeTruthy();
+  expect(screen.getByText("Gaps at assessment · AWS")).toBeTruthy();
   expect(
     screen.getByRole("link", { name: /View on Lever/ }).getAttribute("href"),
   ).toBe(posting.url);
@@ -138,11 +152,16 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
   render(<Inbox score={score} />);
   const click = async (name: string) =>
     user.click(await screen.findByRole("button", { name }));
+  await user.selectOptions(
+    screen.getByLabelText("Discovery decision"),
+    "watch",
+  );
   await user.selectOptions(screen.getByLabelText("Work mode"), "remote");
   await user.selectOptions(screen.getByLabelText("Source"), "Lever");
   await user.type(screen.getByLabelText("Minimum fit"), "60");
   await screen.findByText("Warehouse lead");
   expect(params.get("min_fit")).toBe("60");
+  expect(params.get("decision")).toBe("watch");
   expect(params.get("source")).toBe("Lever");
   expect(params.get("work_mode")).toBe("remote");
   await user.click(screen.getByText("Review match and posting"));
@@ -161,3 +180,46 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
   await screen.findByText("Warehouse lead");
   expect(score).not.toHaveBeenCalled();
 }, 10000);
+
+it("filters Dayforce and keeps provider evidence outside manual scoring", async () => {
+  const user = userEvent.setup();
+  const score = vi.fn();
+  const posting = {
+    company: "Example",
+    title: "Developer",
+    description: "Build APIs",
+    location: "Canada",
+    url: "https://jobs.dayforcehcm.com/en-US/example/main/jobs/42",
+  };
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json({
+      more: false,
+      items: url.includes("source=Dayforce")
+        ? [
+            {
+              id: "42",
+              source: "Dayforce",
+              posting,
+              last_seen: "2026-11-01T07:30:00Z",
+              expires_at: "2099-01-01T00:00:00Z",
+              source_metadata: {
+                confirm_location: true,
+                virtual: true,
+                requisition_id: "15",
+              },
+            },
+          ]
+        : [],
+    }),
+  );
+  render(<Inbox score={score} />);
+  await user.selectOptions(screen.getByLabelText("Source"), "Dayforce");
+  await user.click(await screen.findByText("Review match and posting"));
+  expect(
+    screen.getByText(/Confirm location and remote eligibility/),
+  ).toBeTruthy();
+  expect(screen.getByText("Requisition 15")).toBeTruthy();
+  expect(screen.getByText(/Posting expires/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Score with Fast" }));
+  expect(score).toHaveBeenCalledWith(posting);
+});

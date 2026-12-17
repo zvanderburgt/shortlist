@@ -3,10 +3,18 @@ import { useEffect, useState } from "react";
 import { Clock } from "lucide-react";
 import { api, date, Run } from "./api";
 
-export type Schedule = { enabled: boolean; at: string; timezone: string };
+export type Schedule = {
+  recurrence?: "daily" | "weekdays";
+  enabled: boolean;
+  at: string;
+  timezone: string;
+};
 type Activity = {
   worker: "online" | "offline" | "queue_unavailable";
   next_at: string | null;
+  next_timezone?: string | null;
+  default_next_at?: string | null;
+  cursors?: Record<string, string | null>;
   runs: Array<{
     id: string;
     trigger: "scheduled" | "manual" | "ranking";
@@ -36,6 +44,7 @@ type Activity = {
             skipped: number;
             expired?: number;
             error?: string;
+            excluded?: boolean;
           }[];
         }
       | {
@@ -56,6 +65,8 @@ const fallback: Record<string, string> = {
   missing_profile: "Add target roles or confirm experience. Used rules.",
   review_profile:
     "Profile changed. Approve your updated text in Semantic matching. Used rules.",
+  profile_changed:
+    "Your profile changed during ranking. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
 };
 const errors: Record<string, string> = {
@@ -85,20 +96,173 @@ function nextTime(value: string, timezone: string) {
   }
 }
 
+type Target = { key: string; label: string; source: string; excluded: boolean };
+type Overrides = Record<string, Schedule>;
+
+function Timing({
+  value,
+  edit,
+}: {
+  value: Schedule;
+  edit: (v: Schedule) => void;
+}) {
+  return (
+    <div className="columns">
+      <label>
+        Repeat
+        <select
+          value={value.recurrence ?? "daily"}
+          onChange={(e) =>
+            edit({
+              ...value,
+              recurrence: e.target.value as Schedule["recurrence"],
+            })
+          }
+        >
+          <option value="daily">Daily</option>
+          <option value="weekdays">Weekdays</option>
+        </select>
+      </label>
+      <label>
+        Run at
+        <input
+          required
+          type="time"
+          value={value.at}
+          onChange={(e) => edit({ ...value, at: e.target.value })}
+        />
+      </label>
+      <label>
+        Time zone
+        <select
+          value={value.timezone}
+          onChange={(e) => edit({ ...value, timezone: e.target.value })}
+        >
+          {[...new Set(["UTC", value.timezone, ...zones])].map((zone) => (
+            <option key={zone}>{zone}</option>
+          ))}
+        </select>
+      </label>
+    </div>
+  );
+}
+
+function ScheduleEditor({
+  target,
+  overrides,
+  schedule,
+  activity,
+  save,
+}: {
+  target: Target;
+  overrides: Overrides;
+  schedule: Schedule;
+  activity?: Activity;
+  save: (v: Overrides) => void;
+}) {
+  const own = overrides[target.key];
+  const parent =
+    target.key !== target.source && overrides[target.source]
+      ? target.source
+      : null;
+  const key = own ? target.key : parent;
+  const effective = key ? overrides[key] : schedule;
+  const next = key ? activity?.cursors?.[key] : activity?.default_next_at;
+  const [mode, setMode] = useState(
+    own ? (own.enabled ? "custom" : "paused") : "inherit",
+  );
+  const [draft, edit] = useState(effective);
+  const updated =
+    mode === "inherit" ? undefined : { ...draft, enabled: mode === "custom" };
+  const changed =
+    updated?.enabled !== own?.enabled ||
+    updated?.recurrence !== own?.recurrence ||
+    updated?.at !== own?.at ||
+    updated?.timezone !== own?.timezone;
+  return (
+    <form
+      className="stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const result = { ...overrides };
+        if (updated) result[target.key] = updated;
+        else delete result[target.key];
+        save(result);
+      }}
+    >
+      {target.key !== target.source && (
+        <small style={{ overflowWrap: "anywhere" }}>{target.key}</small>
+      )}
+      <p>
+        Effective schedule ·{" "}
+        {own ? "Custom" : parent ? "From " + parent : "From default"} ·{" "}
+        {effective.enabled
+          ? (effective.recurrence === "weekdays" ? "Weekdays" : "Daily") +
+            " at " +
+            effective.at +
+            " · " +
+            effective.timezone
+          : "Paused"}
+      </p>
+      {target.excluded ? (
+        <small>Excluded by current source selection</small>
+      ) : (
+        effective.enabled &&
+        next && <small>Next run {nextTime(next, effective.timezone)}</small>
+      )}
+      <label>
+        Schedule mode
+        <select value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value="inherit">Inherit {parent ?? "default"}</option>
+          <option value="custom">Custom schedule</option>
+          <option value="paused">Pause automatic searches</option>
+        </select>
+      </label>
+      {mode === "custom" && <Timing value={draft} edit={edit} />}
+      {changed && (
+        <div className="end">
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              setMode(own ? (own.enabled ? "custom" : "paused") : "inherit");
+              edit(effective);
+            }}
+          >
+            Cancel
+          </button>
+          <button>Save override</button>
+        </div>
+      )}
+    </form>
+  );
+}
+
 export function Discovery({
   schedule,
+  version,
+  targets,
+  overrides,
+  saveOverrides,
   save,
   run,
 }: {
   schedule: Schedule;
+  version: number;
+  targets: Target[];
+  overrides: Overrides;
+  saveOverrides: (v: Overrides) => void;
   save: (s: Schedule) => void;
   run: Run;
 }) {
+  const [chosen, choose] = useState("");
+  const target = targets.find((t) => t.key === chosen);
   const [draft, edit] = useState(schedule);
   const [activity, set] = useState<Activity>();
   const [failed, fail] = useState(false);
   const [revision, refresh] = useState(0);
   const changed =
+    draft.recurrence !== schedule.recurrence ||
     draft.enabled !== schedule.enabled ||
     draft.at !== schedule.at ||
     draft.timezone !== schedule.timezone;
@@ -133,7 +297,14 @@ export function Discovery({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [revision, schedule.enabled, schedule.at, schedule.timezone]);
+  }, [
+    revision,
+    version,
+    schedule.enabled,
+    schedule.at,
+    schedule.timezone,
+    schedule.recurrence,
+  ]);
   const active = activity?.runs.some(
     (r) => r.status === "queued" || r.status === "running",
   );
@@ -197,11 +368,19 @@ export function Discovery({
             {activity.worker !== "online" &&
               " · Queued searches will resume when the worker reconnects."}
             {activity.next_at && (
-              <> · Next run {nextTime(activity.next_at, schedule.timezone)}</>
+              <>
+                {" "}
+                · Next run{" "}
+                {nextTime(
+                  activity.next_at,
+                  activity.next_timezone ?? schedule.timezone,
+                )}
+              </>
             )}
           </div>
         )
       )}
+      <h3>Default schedule</h3>
       <form
         className="inset stack"
         onSubmit={(e) => {
@@ -215,34 +394,11 @@ export function Discovery({
             checked={draft.enabled}
             onChange={(e) => edit({ ...draft, enabled: e.target.checked })}
           />
-          Daily schedule
+          {draft.recurrence === "weekdays"
+            ? "Weekday schedule"
+            : "Daily schedule"}
         </label>
-        {draft.enabled && (
-          <div className="columns">
-            <label>
-              Run at
-              <input
-                required
-                type="time"
-                value={draft.at}
-                onChange={(e) => edit({ ...draft, at: e.target.value })}
-              />
-            </label>
-            <label>
-              Time zone
-              <select
-                value={draft.timezone}
-                onChange={(e) => edit({ ...draft, timezone: e.target.value })}
-              >
-                {[...new Set(["UTC", schedule.timezone, ...zones])].map(
-                  (zone) => (
-                    <option key={zone}>{zone}</option>
-                  ),
-                )}
-              </select>
-            </label>
-          </div>
-        )}
+        {draft.enabled && <Timing value={draft} edit={edit} />}
         {changed && (
           <div className="end">
             <button
@@ -256,6 +412,43 @@ export function Discovery({
           </div>
         )}
       </form>
+      <div className="inset stack">
+        <h3>Board and source schedules</h3>
+        <p>
+          Boards inherit their source schedule. Sources inherit the default
+          above. Run now checks all enabled selections, including paused
+          schedules.
+        </p>
+        <label>
+          Board or source
+          <select
+            value={target?.key ?? ""}
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">Choose a board or source</option>
+            {targets.map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.label}
+                {overrides[t.key]
+                  ? overrides[t.key].enabled
+                    ? " · Custom"
+                    : " · Paused"
+                  : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        {target && (
+          <ScheduleEditor
+            key={target.key + ":" + version}
+            target={target}
+            schedule={schedule}
+            overrides={overrides}
+            activity={activity}
+            save={saveOverrides}
+          />
+        )}
+      </div>
       <h3>Recent runs</h3>
       {activity?.runs.length === 0 && (
         <p>Choose Run now to search your saved sources.</p>
@@ -309,13 +502,15 @@ export function Discovery({
                     ? b.source
                     : b.company + " · " + b.source}{" "}
                   ·{" "}
-                  {b.error
-                    ? b.error.replaceAll("_", " ")
-                    : b.new +
-                      " new of " +
-                      b.seen +
-                      (b.skipped ? " · " + b.skipped + " skipped" : "") +
-                      (b.expired ? " · " + b.expired + " expired" : "")}
+                  {b.excluded
+                    ? "Excluded by current settings"
+                    : b.error
+                      ? b.error.replaceAll("_", " ")
+                      : b.new +
+                        " new of " +
+                        b.seen +
+                        (b.skipped ? " · " + b.skipped + " skipped" : "") +
+                        (b.expired ? " · " + b.expired + " expired" : "")}
                 </p>
               ))}
             </details>

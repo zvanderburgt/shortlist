@@ -2,32 +2,33 @@
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
-from typing import Literal
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Literal, get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db_session_factory
 from app.auth.deps import get_current_user
 from app.config import Settings, get_settings
-from app.db.models import DiscoveryRun, Listing, User
+from app.db.models import DiscoveryRun, HandledPosting, Listing, SourceSchedule, User
 from app.db.session import get_db
-from app.jobs import adzuna, embeddings, local_model, ranking, workspace
-from app.jobs.discovery import HEALTH_KEY, queue_run
-from app.jobs.sources import CATALOG, HOSTS, Preferences, Source, Sources
+from app.jobs import adzuna, embeddings, gaps, handled, local_model, ranking, workspace
+from app.jobs.discovery import HEALTH_KEY, effective_key, queue_run, schedule_rows, selected, utc
+from app.jobs.sources import CATALOG, HOSTS, Preferences, Schedule, Source, Sources, SourceSettings
 from app.llm.errors import BudgetExceededError
 from app.llm.vault import cipher
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
+local_router = APIRouter(prefix="/api/sources", tags=["sources"])
 
 
-def view(user: User) -> Sources:
+def view(user: User, overrides) -> Sources:
     return Sources(
-        preferences=Preferences.model_validate(user.discovery_preferences or {}),
+        preferences=SourceSettings(**(user.discovery_preferences or {}), overrides=overrides),
         catalog=CATALOG,
         hosts=HOSTS,
     )
@@ -42,12 +43,12 @@ async def sources(
             select(User).where(User.id == user.id).execution_options(populate_existing=True)
         )
     ).one()
-    return view(owner)
+    return view(owner, await schedule_rows(db, owner.id))
 
 
 @router.put("")
 async def save_sources(
-    body: Preferences, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+    body: SourceSettings, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> Sources:
     owner = (
         await db.scalars(
@@ -60,19 +61,44 @@ async def save_sources(
     current = Preferences.model_validate(owner.discovery_preferences or {})
     if current.version != body.version:
         raise HTTPException(409, "Source settings changed. Reopen Sources and try again.")
+    now = datetime.now(UTC)
     if current.schedule != body.schedule:
-        owner.next_discovery_at = body.schedule.next_after(datetime.now(UTC))
+        owner.next_discovery_at = body.schedule.next_after(now)
+    rows = await schedule_rows(db, owner.id)
+    requested = (
+        body.overrides
+        if "overrides" in body.model_fields_set
+        else {key: Schedule.model_validate(row) for key, row in rows.items()}
+    )
+    valid = set(get_args(Source)) | {board.url for board in [*CATALOG, *body.followed]}
+    if requested.keys() - valid - rows.keys():
+        raise HTTPException(422, "Choose a provider, feed or saved board URL.")
+    for target, row in rows.items():
+        if target not in requested or target not in valid:
+            await db.delete(row)
+    for target, schedule in requested.items():
+        if target not in valid:
+            continue
+        row = rows.get(target)
+        if row is None:
+            row = SourceSchedule(user_id=owner.id, target=target)
+            db.add(row)
+        elif Schedule.model_validate(row) == schedule:
+            continue
+        row.enabled, row.recurrence = schedule.enabled, schedule.recurrence
+        row.at, row.timezone = schedule.at, schedule.timezone
+        row.next_at = schedule.next_after(now)
     owner.discovery_preferences = body.model_copy(
         update={"version": current.version + 1}
-    ).model_dump()
-    result = view(owner)
+    ).model_dump(exclude={"overrides"})
+    result = view(owner, {key: value for key, value in requested.items() if key in valid})
     await db.commit()
     return result
 
 
 @router.post("/runs", status_code=202)
 async def run_now(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    owner = (await db.scalars(select(User).where(User.id == user.id).with_for_update())).one()
+    owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
     run = await queue_run(db, owner, "manual", datetime.now(UTC))
     await db.commit()
     return {"id": run.id}
@@ -93,7 +119,19 @@ async def activity(
     settings: Settings = Depends(get_settings),
 ):
     state = await worker_status(settings)
-    next_at = await db.scalar(select(User.next_discovery_at).where(User.id == user.id))
+    owner = await db.get(User, user.id, populate_existing=True)
+    prefs = Preferences.model_validate(owner.discovery_preferences or {})
+    rows = await schedule_rows(db, owner.id)
+    cursors = {target: utc(row.next_at) if row.next_at else None for target, row in rows.items()}
+    default = utc(owner.next_discovery_at) if owner.next_discovery_at else None
+    effective = {effective_key(board, rows) for board in selected(prefs)}
+    upcoming = []
+    for key in effective or {None}:
+        at = cursors.get(key, default)
+        if at:
+            zone = rows[key].timezone if key else prefs.schedule.timezone
+            upcoming.append((at, zone))
+    next_at, next_zone = min(upcoming, default=(None, None))
     recent = await db.scalars(
         select(DiscoveryRun)
         .where(DiscoveryRun.user_id == user.id)
@@ -103,6 +141,9 @@ async def activity(
     return {
         "worker": state,
         "next_at": next_at,
+        "next_timezone": next_zone,
+        "default_next_at": default,
+        "cursors": cursors,
         "runs": [
             dict(
                 id=row.id,
@@ -120,11 +161,12 @@ async def activity(
     }
 
 
-@router.get("/listings")
+@local_router.get("/listings")
 async def listings(
     q: str = Query("", max_length=120),
     offset: int = Query(0, ge=0),
     view: workspace.View = "inbox",
+    decision: Literal["match", "watch", "reject"] | None = None,
     source: Source | None = None,
     work_mode: Literal["remote", "hybrid", "onsite"] | None = None,
     fit: Literal["all", "eligible", "filtered", "pending"] = "all",
@@ -133,7 +175,9 @@ async def listings(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await workspace.page(db, user.id, view, q, source, work_mode, fit, min_fit, sort, offset)
+    return await workspace.page(
+        db, user.id, view, q, source, work_mode, fit, min_fit, sort, offset, decision
+    )
 
 
 @router.put("/listings/{listing_id}/review")
@@ -162,10 +206,10 @@ async def matching(
 ):
     row = await db.get(User, user.id)
     config = (row.matching if row else None) or {"mode": "off"}
-    preview = (await ranking.context(db, user.id))[3]
+    preview = (await ranking.context(db, user.id)).preview
     sample = await db.scalar(
         select(Listing.posting)
-        .where(Listing.user_id == user.id, Listing.misses < 3)
+        .where(Listing.user_id == user.id, Listing.available(datetime.now(UTC)))
         .order_by(Listing.fit.desc().nulls_last(), Listing.id)
         .limit(1)
     )
@@ -194,7 +238,7 @@ async def save_matching(
     if body.mode == "local":
         config.update(provider="local", model=local_model.MODEL, dimensions=64)
     if body.mode == "cloud":
-        preview = (await ranking.context(db, owner))[3]
+        preview = (await ranking.context(db, owner)).preview
         if not body.consent or not preview or embeddings.digest(preview) != body.approved_hash:
             raise HTTPException(409, "Review and approve your current profile preview first.")
         if body.provider == "go" and embeddings.GO_RATES.get(body.model) != body.price:
@@ -250,7 +294,62 @@ async def save_matching(
 
 @router.post("/rank", status_code=202)
 async def rank_existing(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    owner = await db.get(User, user.id, with_for_update=True)
+    owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
     run = await queue_run(db, owner, "ranking", datetime.now(UTC))
     await db.commit()
     return {"id": run.id}
+
+
+@local_router.get("/gaps")
+async def gap_history(
+    start: date | None = None,
+    end: date | None = None,
+    still_missing: bool = False,
+    limit: int = Query(20, ge=1, le=100),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if start and end and end < start:
+        raise HTTPException(422, "End date must be on or after start date.")
+    first = datetime.combine(start, time.min, UTC) if start else None
+    until = (
+        datetime.combine(end + timedelta(days=1), time.min, UTC) if end and end < date.max else None
+    )
+    return {"items": await gaps.report(db, user.id, first, until, limit, still_missing)}
+
+
+@router.get("/handled")
+async def handled_records(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    rows = await db.scalars(
+        select(HandledPosting)
+        .where(HandledPosting.user_id == user.id)
+        .order_by(HandledPosting.kind, HandledPosting.label, HandledPosting.id)
+    )
+    return [
+        dict(id=row.id, kind=row.kind, value=row.label, board_url=row.board_url) for row in rows
+    ]
+
+
+@router.post("/handled")
+async def review_handled(
+    body: handled.ImportRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await handled.review(db, user.id, body)
+
+
+@router.delete("/handled/{record_id}", status_code=204)
+async def remove_handled(
+    record_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    result = await db.execute(
+        delete(HandledPosting).where(
+            HandledPosting.user_id == user.id, HandledPosting.id == record_id
+        )
+    )
+    if not result.rowcount:
+        raise HTTPException(404, "External record not found.")
+    await db.commit()

@@ -55,6 +55,20 @@ class Facts(BaseModel):
         return cleaned or None
 
 
+def canonical_url(url: HttpUrl) -> str:
+    parts = urlsplit(str(url))
+    query = sorted(
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if not k.lower().startswith("utm_")
+        and k.lower() not in {"gclid", "fbclid", "ref", "gh_src"}
+    )
+    key = urlunsplit(
+        parts._replace(fragment="", query=urlencode(query), path=parts.path.rstrip("/"))
+    )
+    return key
+
+
 class ManualJob(Facts):
     # Private, one-way estimates. Never included in the extraction schema.
     commute_minutes: float | None = Field(default=None, ge=0, le=10000)
@@ -84,16 +98,7 @@ class ManualJob(Facts):
 
     def identity(self) -> str:
         if self.url:
-            parts = urlsplit(str(self.url))
-            query = sorted(
-                (k, v)
-                for k, v in parse_qsl(parts.query, keep_blank_values=True)
-                if not k.lower().startswith("utm_")
-                and k.lower() not in {"gclid", "fbclid", "ref", "gh_src"}
-            )
-            key = urlunsplit(
-                parts._replace(fragment="", query=urlencode(query), path=parts.path.rstrip("/"))
-            )
+            key = canonical_url(self.url)
         else:
             key = json.dumps(
                 [self.title, self.company, self.description, self.location], ensure_ascii=False
@@ -123,6 +128,16 @@ class ExtractedJob(Facts):
         return self
 
 
+class ManualSubmission(ManualJob):
+    confirmation: str | None = Field(None, max_length=262144, exclude=True)
+
+
+class ScoringWarning(BaseModel):
+    warnings: list[str]
+    confirmation: str
+    stage: Literal["preflight", "extracted"]
+
+
 class ScoreView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     profile_version: int
@@ -135,6 +150,7 @@ class ScoreView(BaseModel):
 
 
 class JobView(BaseModel):
+    package_built: bool = False
     id: uuid.UUID
     title: str
     company: str

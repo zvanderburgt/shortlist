@@ -27,8 +27,10 @@ from app.resume.schemas import ExtractedClaimsPayload
 
 
 @pytest.fixture
-async def db_session_factory() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+async def db_session_factory(tmp_path) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    # Concurrent reservations and finalizations need separate transactions.
+    # In-memory SQLite shares one connection across all async sessions.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)

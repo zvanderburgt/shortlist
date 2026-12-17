@@ -22,6 +22,7 @@ import {
   Profile,
   Run,
 } from "./api";
+import { CriteriaEditor } from "./CriteriaEditor";
 import { Choices } from "./Choices";
 import { adjacentOptions, roleAliases, roles, suggestions } from "./roles";
 import { Trail } from "./Trail";
@@ -190,6 +191,7 @@ function Preferences({
   const [guided, setGuided] = useState(false);
   const [step, setStep] = useState(0);
   const p = profile.preferences;
+  const [criteria, setCriteria] = useState(p.criteria ?? null);
   const [targets, setTargets] = useState(p.target_roles);
   const [locations, setLocations] = useState(p.target_locations);
   const [adjacent, setAdjacent] = useState(
@@ -218,6 +220,7 @@ function Preferences({
         save({
           preferences: {
             ...p,
+            criteria,
             target_roles: targets,
             target_locations: locations,
             hometown: get("hometown") || null,
@@ -429,6 +432,9 @@ function Preferences({
           />
           <small>One group per line. Separate alternatives with commas.</small>
         </label>
+      </div>
+      <div hidden={guided && step !== 5}>
+        <CriteriaEditor value={criteria} change={setCriteria} cities={cities} />
       </div>
       <div className="end">
         {guided && step > 0 && (

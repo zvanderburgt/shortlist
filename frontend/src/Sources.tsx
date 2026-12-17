@@ -11,6 +11,7 @@ type Preferences = {
   followed: Board[];
   followed_only: boolean;
   schedule: Schedule;
+  overrides?: Record<string, Schedule>;
 };
 type SourcesData = {
   preferences: Preferences;
@@ -32,7 +33,10 @@ function parseBulkBoards(text: string): Board[] {
       .trim();
     if (!name) {
       try {
-        const slug = new URL(url).pathname.split("/").filter(Boolean)[0] ?? "";
+        const parsed = new URL(url);
+        const parts = parsed.pathname.split("/").filter(Boolean);
+        const slug =
+          parts[parsed.hostname === "jobs.dayforcehcm.com" ? 1 : 0] ?? "";
         name = slug
           .replace(/[-_]+/g, " ")
           .replace(/\b\w/g, (c) => c.toUpperCase());
@@ -91,6 +95,28 @@ export function Sources({ run }: { run: Run }) {
   const available = catalog.filter(
     (b) => !p.followed.some((f) => f.url === b.url),
   );
+  const feeds = ["We Work Remotely", "Remotive", "Himalayas"];
+  const targets = [
+    ...[...providers, ...feeds].map((source) => ({
+      key: source,
+      label: source,
+      source,
+      excluded:
+        p.disabled.includes(source) ||
+        (p.followed_only && feeds.includes(source)),
+    })),
+    ...[...p.followed, ...available].map((b) => {
+      const source = hosts[new URL(b.url).hostname];
+      return {
+        key: b.url,
+        label: b.name + " · " + source,
+        source,
+        excluded:
+          p.disabled.includes(source) ||
+          (p.followed_only && !p.followed.some((f) => f.url === b.url)),
+      };
+    }),
+  ];
   const filtered = available.filter((b) => {
     const provider = hosts[new URL(b.url).hostname];
     if (providerFilter && provider !== providerFilter) return false;
@@ -127,6 +153,10 @@ export function Sources({ run }: { run: Run }) {
     <div className="stack">
       <Discovery
         schedule={p.schedule}
+        version={p.version}
+        targets={targets}
+        overrides={p.overrides ?? {}}
+        saveOverrides={(overrides) => save({ overrides })}
         save={(schedule) => save({ schedule })}
         run={run}
       />
@@ -141,18 +171,16 @@ export function Sources({ run }: { run: Run }) {
           automatically.
         </p>
         <div className="columns">
-          {[...providers, "We Work Remotely", "Remotive", "Himalayas"].map(
-            (source) => (
-              <label key={source} className="check">
-                <input
-                  type="checkbox"
-                  checked={!p.disabled.includes(source)}
-                  onChange={() => toggle(source)}
-                />
-                {source}
-              </label>
-            ),
-          )}
+          {[...providers, ...feeds].map((source) => (
+            <label key={source} className="check">
+              <input
+                type="checkbox"
+                checked={!p.disabled.includes(source)}
+                onChange={() => toggle(source)}
+              />
+              {source}
+            </label>
+          ))}
         </div>
         <label className="check">
           <input
@@ -217,9 +245,9 @@ export function Sources({ run }: { run: Run }) {
             </label>
           </div>
           <p>
-            Paste a Greenhouse, Lever, Ashby or Workable board or listing link.
-            Shortlist uses the board address to query the provider’s public API
-            during discovery.
+            Paste a Greenhouse, Lever, Ashby, Workable or Dayforce board or
+            listing link. Shortlist uses the board address to query the
+            provider’s public API during discovery.
           </p>
           <div className="end">
             <button>

@@ -132,6 +132,7 @@ it("filters the catalog by provider, deduplicates EU hosts and bulk imports boar
           "job-boards.greenhouse.io": "Greenhouse",
           "job-boards.eu.greenhouse.io": "Greenhouse",
           "apply.workable.com": "Workable",
+          "jobs.dayforcehcm.com": "Dayforce",
         },
       });
     }),
@@ -146,12 +147,81 @@ it("filters the catalog by provider, deduplicates EU hosts and bulk imports boar
   await user.click(screen.getByText("Bulk import boards"));
   await user.type(
     screen.getByLabelText("Board links (one per line)"),
-    "Gamma, https://jobs.ashbyhq.com/gamma{enter}https://jobs.lever.co/delta-labs",
+    "Gamma, https://jobs.ashbyhq.com/gamma{enter}https://jobs.lever.co/delta-labs{enter}https://jobs.dayforcehcm.com/en-US/example/careers",
   );
   await user.click(screen.getByRole("button", { name: "Import boards" }));
-  await waitFor(() => expect(preferences.followed).toHaveLength(2));
+  await waitFor(() => expect(preferences.followed).toHaveLength(3));
   expect(preferences.followed).toEqual([
     { name: "Gamma", url: "https://jobs.ashbyhq.com/gamma" },
     { name: "Delta Labs", url: "https://jobs.lever.co/delta-labs" },
+    {
+      name: "Example",
+      url: "https://jobs.dayforcehcm.com/en-US/example/careers",
+    },
   ]);
+});
+
+it("shows the inherited next run and saves, pauses and removes a weekday board override", async () => {
+  const user = userEvent.setup();
+  const board = { name: "Pine", url: "https://jobs.lever.co/pine" };
+  const schedule = {
+    enabled: true,
+    at: "09:30",
+    recurrence: "daily",
+    timezone: "UTC",
+  };
+  let preferences = {
+    version: 0,
+    disabled: [],
+    followed: [board],
+    followed_only: true,
+    schedule: { ...schedule, enabled: false },
+    overrides: { Lever: schedule } as Record<string, typeof schedule>,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url, init) => {
+      if (url === "/api/sources/runs")
+        return Response.json({
+          worker: "online",
+          runs: [],
+          cursors: { Lever: "2026-12-18T09:30:00Z" },
+        });
+      if (url !== "/api/sources") return Response.json({}, { status: 404 });
+      if (init.method === "PUT")
+        preferences = {
+          ...JSON.parse(init.body),
+          version: preferences.version + 1,
+        };
+      return Response.json({
+        preferences,
+        catalog: [],
+        hosts: { "jobs.lever.co": "Lever" },
+      });
+    }),
+  );
+  render(<Sources run={(_, fn) => void fn()} />);
+  await user.selectOptions(
+    await screen.findByLabelText("Board or source"),
+    board.url,
+  );
+  expect(await screen.findByText(/From Lever · Daily at 09:30/)).toBeTruthy();
+  expect(await screen.findByText(/Next run.*UTC/)).toBeTruthy();
+  const change = async (value: string) =>
+    user.selectOptions(screen.getByLabelText("Schedule mode"), value);
+  const save = async () =>
+    user.click(screen.getByRole("button", { name: "Save override" }));
+  await change("custom");
+  await user.selectOptions(screen.getByLabelText("Repeat"), "weekdays");
+  await save();
+  await screen.findByText(/Custom · Weekdays at 09:30/);
+  expect(preferences.overrides[board.url].recurrence).toBe("weekdays");
+  await change("paused");
+  await save();
+  await screen.findByText(/Custom · Paused/);
+  expect(preferences.overrides[board.url].enabled).toBe(false);
+  await change("inherit");
+  await save();
+  await screen.findByText(/From Lever · Daily/);
+  expect(preferences.overrides).toEqual({ Lever: schedule });
 });

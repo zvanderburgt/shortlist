@@ -269,3 +269,47 @@ async def test_reference_scope_and_manual_preflight(test_env):
         distinct = await client.post(POST, json=dict(body, url="https://example.test/jobs?id=18"))
         assert distinct.status_code == 201
         assert not router.calls
+
+
+async def test_manual_confirmation_and_new_extracted_conflict(test_env):
+    from app.jobs.criteria import SOFTWARE
+
+    factory, alice, bob, settings = test_env
+    async with (
+        _make_client_for_user(factory, alice, settings) as client,
+        _make_client_for_user(factory, bob, settings) as other,
+        respx.mock() as router,
+    ):
+        endpoint = router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            return_value=completion(canada_eligible=False, required_skills=["C#"])
+        )
+        prefs = {"preferences": {"criteria": SOFTWARE.model_dump()}}
+        for account in (client, other):
+            assert (await account.put("/api/profile", json=prefs)).is_success
+        posting = dict(BASE, title="Senior Developer", location="Toronto", description="C#")
+        first = (await client.post(POST, json=posting)).json()
+        assert first["stage"] == "preflight"
+        assert "level_excluded" in first["warnings"]
+        accepted = dict(posting, confirmation=first["confirmation"])
+        assert (await other.post(POST, json=accepted)).status_code == 409
+        assert (await client.post(POST, json=dict(accepted, description="SQL"))).status_code == 409
+        assert (await client.put("/api/profile", json=prefs)).is_success
+        assert (await client.post(POST, json=accepted)).status_code == 409
+        assert not endpoint.called
+        assert not (await client.get("/api/jobs")).json()
+        accepted["confirmation"] = (await client.post(POST, json=posting)).json()["confirmation"]
+        second = (await client.post(POST, json=accepted)).json()
+        assert second["stage"] == "extracted"
+        assert "canada_ineligible" in second["warnings"]
+        assert not (await client.get("/api/jobs")).json()
+        saved = await client.post(POST, json=dict(posting, confirmation=second["confirmation"]))
+        assert saved.status_code == 201
+        score = saved.json()["score"]
+        assert score["passed_hard_rules"] and score["final_score"] is not None
+        assert score["breakdown_json"]["preflight"] == {
+            "original_reasons": second["warnings"],
+            "acknowledged": second["warnings"],
+            "outcome": "overridden",
+        }
+        assert (await client.post(POST, json=posting)).json() == saved.json()
+        assert endpoint.call_count == 1

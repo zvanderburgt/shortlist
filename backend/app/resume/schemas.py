@@ -10,6 +10,8 @@ from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.jobs.criteria import Criteria
+
 ClaimCategory = Literal["role", "project", "skill", "education", "metric"]
 
 
@@ -263,6 +265,7 @@ class ProfilePreferencesSchema(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    criteria: Criteria | None = None
     target_roles: list[str] = Field(default_factory=list)
     min_seniority: Seniority | None = None
     max_seniority: Seniority | None = None

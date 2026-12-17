@@ -1287,7 +1287,9 @@ it("adds, configures, and removes providers through pop-up dialogs with provider
   expect(picker.querySelectorAll(".provider-logo svg").length).toBe(8);
   await user.click(within(picker).getByRole("button", { name: /OpenRouter/ }));
   const config = await screen.findByRole("dialog", { name: "OpenRouter" });
-  expect(config.querySelector(".provider-logo.tone-openrouter svg")).toBeTruthy();
+  expect(
+    config.querySelector(".provider-logo.tone-openrouter svg"),
+  ).toBeTruthy();
   await user.click(within(config).getByLabelText(/API key/));
   await user.paste("or-key");
   await within(config).findByText(/3 models available/);
@@ -1300,4 +1302,124 @@ it("adds, configures, and removes providers through pop-up dialogs with provider
   expect(
     screen.queryByRole("button", { name: "Configure OpenAI API" }),
   ).toBeNull();
+});
+
+it("keeps the paste on cancel and confirms each scoring warning with its own token", async () => {
+  const user = userEvent.setup();
+  responses["/jobs/manual"] = {
+    stage: "preflight",
+    warnings: ["level_excluded"],
+    confirmation: "first",
+  };
+  render(<App />);
+  await user.click(await button("Jobs"));
+  await user.type(screen.getByLabelText("Job title"), "Senior Developer");
+  await user.type(screen.getByLabelText("Company"), "Lake");
+  await user.type(screen.getByLabelText("Job description"), "Build APIs");
+  await user.click(await button("Score job"));
+  expect(await screen.findByText("level excluded")).toBeTruthy();
+  await user.click(await button("Cancel"));
+  expect(screen.getByDisplayValue("Build APIs")).toBeTruthy();
+  const submissions = () => calls.filter((c) => c.path === "/jobs/manual");
+  expect(submissions()).toHaveLength(1);
+  await user.click(await button("Score job"));
+  await screen.findByText("level excluded");
+  responses["/jobs/manual"] = {
+    stage: "extracted",
+    warnings: ["canada_ineligible"],
+    confirmation: "second",
+  };
+  await user.click(await button("Score anyway"));
+  expect(await screen.findByText("canada ineligible")).toBeTruthy();
+  await user.click(await button("Score anyway"));
+  expect(submissions().map((c) => c.body?.confirmation)).toEqual([
+    undefined,
+    undefined,
+    "first",
+    "second",
+  ]);
+});
+
+it("offers authenticated read-only discovery during setup and opens Watch without model requests", async () => {
+  const user = userEvent.setup();
+  responses["/connection"] = firstRun;
+  const posting = {
+    title: "Developer",
+    company: "Lake",
+    description: "C#",
+    url: "https://jobs.lever.co/lake/1",
+  };
+  const item = {
+    id: "one",
+    posting,
+    source: "Lever",
+    decision: "watch",
+    last_seen: "2026-12-01T08:00:00Z",
+    fit: 8,
+  };
+  const path = "/sources/listings?view=inbox&offset=0";
+  responses[path + "&fit=all&sort=fit"] = { items: [item], more: false };
+  responses[path + "&decision=watch&fit=all&sort=fit"] = {
+    items: [item],
+    more: false,
+  };
+  const day = "2026-12-01T08:00:00Z";
+  responses["/digests"] = {
+    next_at: day,
+    latest: null,
+    preview: {
+      start: day,
+      end: day,
+      matches: 0,
+      new: 1,
+      top: [],
+      watch_count: 1,
+      watch: [
+        { ...posting, source: "Lever", fit: 8, reason: "thin_stack_signal" },
+      ],
+      tokens: 0,
+      usd: 0,
+      min_fit: 50,
+      fetched: 1,
+      warnings: [],
+    },
+  };
+  responses["/digests/history"] = [];
+  responses["/sources/gaps?"] = {
+    items: [{ skill: "AWS", count: 1, examples: [] }],
+  };
+  render(<App />);
+  await user.click(await button("Browse stored jobs and reports"));
+  await screen.findByText("Developer");
+  await user.click(screen.getByText("Review match and posting"));
+  for (const name of [
+    "Save",
+    "Dismiss",
+    "Score with Fast",
+    "External application packages",
+  ]) {
+    expect(screen.queryByText(name)).toBeNull();
+  }
+  await user.click(screen.getByText("Skill gap history"));
+  expect(await screen.findByText("AWS · 1 job")).toBeTruthy();
+  await user.click(await button("Reports"));
+  expect(await screen.findByText("Watch · 1 for review")).toBeTruthy();
+  await user.click(screen.getByText("Watch jobs (1)"));
+  expect(screen.getByText("thin stack signal")).toBeTruthy();
+  await user.click(await button("Review Watch jobs"));
+  await screen.findByText("Developer");
+  expect(
+    (screen.getByLabelText("Discovery decision") as HTMLSelectElement).value,
+  ).toBe("watch");
+  expect(
+    calls.every(
+      (c) =>
+        !c.body &&
+        (/^\/(healthz|me|connection|digests|digests\/history)$/.test(c.path) ||
+          c.path.startsWith("/sources/listings?") ||
+          c.path.startsWith("/sources/gaps?")),
+    ),
+  ).toBe(true);
+  await user.click(await button("Back to model setup"));
+  expect(await button("Test & save")).toBeTruthy();
 });

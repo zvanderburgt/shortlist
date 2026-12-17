@@ -6,34 +6,20 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import DiscoveryRun, Listing, ListingReview, User
+from app.db.models import DiscoveryRun, Listing, ListingReview, PendingTarget, SourceSchedule, User
 from app.jobs.boards import BoardError, Boards, provider, public_client
+from app.jobs.dayforce import Progress, YieldBoard
 from app.jobs.feeds import FEEDS
 from app.jobs.matching import bucket, similar
 from app.jobs.ranking import rank
-from app.jobs.sources import CATALOG, Preferences
+from app.jobs.sources import CATALOG, Preferences, Schedule
 
 HEALTH_KEY = "shortlist:worker:health"
 ACTIVE = ("queued", "running")
 JOB_TIMEOUT = 90
-
-
-async def queue_run(db: AsyncSession, owner: User, trigger: str, now: datetime) -> DiscoveryRun:
-    """Caller holds the owner row lock. Coalesce concurrent manual and scheduled work."""
-    current = await db.scalar(
-        select(DiscoveryRun).where(
-            DiscoveryRun.user_id == owner.id, DiscoveryRun.status.in_(ACTIVE)
-        )
-    )
-    if current:
-        return current
-    run = DiscoveryRun(user_id=owner.id, trigger=trigger, queued_at=now)
-    db.add(run)
-    await db.flush()
-    return run
 
 
 def selected(prefs: Preferences):
@@ -45,17 +31,122 @@ def selected(prefs: Preferences):
     return [board for board in choices if provider(board) not in prefs.disabled]
 
 
+def utc(value):
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+async def schedule_rows(db, owner):
+    rows = await db.scalars(select(SourceSchedule).where(SourceSchedule.user_id == owner))
+    return {row.target: row for row in rows}
+
+
+def effective_key(board, schedules):
+    if board.url in schedules:
+        return board.url
+    source = provider(board)
+    return source if source in schedules else None
+
+
+def manifest(prefs, boards):
+    return {
+        "kind": "discovery",
+        "version": prefs.version,
+        "targets": [board.url for board in boards],
+        "boards": len(boards),
+        "results": [],
+        "new": 0,
+        "seen": 0,
+    }
+
+
+async def queue_run(
+    db: AsyncSession, owner: User, trigger: str, now: datetime, *, due=None
+) -> DiscoveryRun:
+    """Caller holds the owner lock. Freeze requests before handing an ID to Redis."""
+    current = await db.scalar(
+        select(DiscoveryRun).where(
+            DiscoveryRun.user_id == owner.id, DiscoveryRun.status.in_(ACTIVE)
+        )
+    )
+    prefs = Preferences.model_validate(owner.discovery_preferences or {})
+    boards = [] if trigger == "ranking" else selected(prefs)
+    waiting = {}
+    if trigger != "ranking":
+        waiting = {
+            r.target: r
+            for r in await db.scalars(
+                select(PendingTarget).where(PendingTarget.user_id == owner.id)
+            )
+        }
+    if current:
+        if trigger == "ranking":
+            return current
+        covered = set((current.report or {}).get("targets", []))
+        for board in boards:
+            if due is not None and board.url not in due:
+                continue
+            if trigger == "manual" and board.url in covered:
+                continue
+            if board.url not in waiting:
+                db.add(
+                    PendingTarget(
+                        user_id=owner.id,
+                        target=board.url,
+                        due_at=due[board.url] if due is not None else now,
+                        manual=trigger == "manual",
+                    )
+                )
+            elif trigger == "manual":
+                waiting[board.url].manual = True
+        return current
+    if due is not None:
+        boards = [b for b in boards if b.url in due or b.url in waiting]
+    report = manifest(prefs, boards)
+    if trigger == "scheduled":
+        report["manual_targets"] = [url for url, row in waiting.items() if row.manual]
+        if report["targets"] and set(report["targets"]) <= set(report["manual_targets"]):
+            trigger = "manual"
+    run = DiscoveryRun(user_id=owner.id, trigger=trigger, queued_at=now, report=report)
+    db.add(run)
+    if trigger != "ranking":
+        # The new manifest contains all outstanding targets still selected.
+        await db.execute(delete(PendingTarget).where(PendingTarget.user_id == owner.id))
+    await db.flush()
+    return run
+
+
+async def collect_due(db, owner, now):
+    prefs = Preferences.model_validate(owner.discovery_preferences or {})
+    overrides = await schedule_rows(db, owner.id)
+    cursors = {}
+    if owner.next_discovery_at and utc(owner.next_discovery_at) <= now:
+        if prefs.schedule.enabled:
+            cursors[None] = owner.next_discovery_at
+        owner.next_discovery_at = prefs.schedule.next_after(now)
+    for key, row in overrides.items():
+        if row.next_at and utc(row.next_at) <= now:
+            if row.enabled:
+                cursors[key] = row.next_at
+            row.next_at = Schedule.model_validate(row).next_after(now)
+
+    due = {}
+    boards = selected(prefs)
+    for board in boards:
+        key = effective_key(board, overrides)
+        if key in cursors:
+            due.setdefault(board.url, cursors[key])
+    if (
+        due
+        or (None in cursors and not boards)
+        or await db.scalar(
+            select(PendingTarget.user_id).where(PendingTarget.user_id == owner.id).limit(1)
+        )
+    ):
+        await queue_run(db, owner, "scheduled", now, due=due)
+
+
 async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]]:
     """Catch up once after downtime, and recover attempts abandoned after a crash."""
-    due = await db.scalars(
-        select(User).where(User.next_discovery_at <= now).with_for_update(skip_locked=True)
-    )
-    for owner in due:
-        schedule = Preferences.model_validate(owner.discovery_preferences or {}).schedule
-        if schedule.enabled:
-            await queue_run(db, owner, "scheduled", now)
-        owner.next_discovery_at = schedule.next_after(now)
-
     stale = await db.scalars(
         select(DiscoveryRun)
         .where(
@@ -70,7 +161,22 @@ async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]
         else:
             run.status = "failed"
             run.error_code = "worker_interrupted"
+            run.dayforce_progress = None
             run.finished_at = now
+    await db.flush()
+    due_owners = await db.scalars(
+        select(User)
+        .where(
+            or_(
+                User.next_discovery_at <= now,
+                User.id.in_(select(SourceSchedule.user_id).where(SourceSchedule.next_at <= now)),
+                User.id.in_(select(PendingTarget.user_id)),
+            )
+        )
+        .with_for_update(skip_locked=True)
+    )
+    for owner in due_owners:
+        await collect_due(db, owner, now)
     await db.flush()
     rows = await db.execute(
         select(DiscoveryRun.id, DiscoveryRun.attempts)
@@ -91,6 +197,18 @@ async def dispatch(ctx):
         )
 
 
+async def selection(db, owner, scheduled, manual_targets):
+    raw = await db.scalar(select(User.discovery_preferences).where(User.id == owner))
+    prefs = Preferences.model_validate(raw or {})
+    overrides = await schedule_rows(db, owner) if scheduled else {}
+    available = {}
+    for board in selected(prefs):
+        schedule = overrides.get(effective_key(board, overrides), prefs.schedule)
+        if not scheduled or schedule.enabled or board.url in manual_targets:
+            available[board.url] = board
+    return prefs, available
+
+
 async def check_sources(ctx, run_id: str):
 
     uid = uuid.UUID(run_id)
@@ -103,46 +221,84 @@ async def check_sources(ctx, run_id: str):
         run.started_at = datetime.now(UTC)
         run.attempts += 1
         attempt = run.attempts
-        prefs = await db.scalar(select(User.discovery_preferences).where(User.id == run.user_id))
         owner = run.user_id
         rerank = run.trigger == "ranking"
-        previous = run.report
-    try:
-        settings = Preferences.model_validate(prefs or {})
-    except ValueError:
-        async with factory.begin() as db:
-            run = await db.get(DiscoveryRun, uid, with_for_update=True)
+        scheduled = run.trigger == "scheduled"
+        manual_targets = set((run.report or {}).get("manual_targets", []))
+        try:
+            settings, available = await selection(db, owner, scheduled, manual_targets)
+        except ValueError:
+            run.dayforce_progress = None
             run.status, run.error_code, run.finished_at = (
                 "failed",
                 "invalid_settings",
                 datetime.now(UTC),
             )
-        return
-
-    boards = [] if rerank else selected(settings)
-    report = (
-        previous
-        if previous and previous.get("version") == settings.version
-        else {
-            "kind": "discovery",
-            "version": settings.version,
-            "boards": len(boards),
-            "results": [],
-            "new": 0,
-            "seen": 0,
-        }
-    )
+            return
+        report = run.report or {}
+        if "targets" not in report:
+            # Requests queued before migration have only company/source checkpoints.
+            legacy = report
+            report = manifest(settings, [] if rerank else list(available.values()))
+            for item in legacy.get("results", []):
+                matches = [
+                    url
+                    for url, board in available.items()
+                    if board.name == item["company"] and provider(board) == item["source"]
+                ]
+                if len(matches) == 1:
+                    report["results"].append(dict(item, target=matches[0]))
+                    for count in ("new", "seen"):
+                        report[count] += item.get(count, 0)
+            run.report = report
+    finished = {item["target"] for item in report["results"]}
     reader = ctx.setdefault("boards", Boards())
     deadline = time.monotonic() + 40
     async with public_client() as client:
-        for board in boards[len(report["results"]) :]:
-            result = {"company": board.name, "source": provider(board)}
+        for target in report["targets"]:
+            if target in finished:
+                continue
+            # No DB transaction spans HTTP. Settings edits increment the owner version.
+            async with factory() as db:
+                version = await db.scalar(
+                    select(User.discovery_preferences["version"].as_integer()).where(
+                        User.id == owner
+                    )
+                )
+                if (version or 0) != settings.version:
+                    settings, available = await selection(db, owner, scheduled, manual_targets)
+            board = available.get(target)
+            if board is None:
+                report["results"].append(
+                    dict(target=target, company=target, source="", excluded=True)
+                )
+                continue
+            result = {"company": board.name, "source": provider(board), "target": target}
+            progress = None
+            if result["source"] == "Dayforce":
+                async with factory() as db:
+                    saved = await db.scalar(
+                        select(DiscoveryRun.dayforce_progress).where(
+                            DiscoveryRun.id == uid, DiscoveryRun.user_id == owner
+                        )
+                    )
+                progress = Progress.restore(board, saved)
+                del saved
+                start_offset = progress.offset
+            checkpoint = False
             try:
                 async with asyncio.timeout(18):
-                    jobs, skipped, tags = await reader.fetch(client, owner, board)
+                    options = {"progress": progress} if progress is not None else {}
+                    jobs, skipped, tags = await reader.fetch(client, owner, board, **options)
+            except (YieldBoard, TimeoutError):
+                # A slow or unresponsive source must not be requeued forever.
+                if progress is not None and progress.offset > start_offset:
+                    checkpoint = True
+                else:
+                    result["error"] = "connection_failed"
             except BoardError as exc:
                 result["error"] = str(exc)
-            except (httpx.HTTPError, OSError, TimeoutError):
+            except (httpx.HTTPError, OSError):
                 result["error"] = "connection_failed"
             except (ValueError, RecursionError):
                 result["error"] = "invalid_response"
@@ -150,6 +306,13 @@ async def check_sources(ctx, run_id: str):
                 run = await db.get(DiscoveryRun, uid, with_for_update=True)
                 if run.status != "running" or run.attempts != attempt:
                     return
+                if checkpoint:
+                    run.dayforce_progress = progress.snapshot(board)
+                    run.status = "queued"
+                    run.attempts -= 1
+                    return
+                if progress is not None:
+                    run.dayforce_progress = None
                 if "error" not in result:
                     added, count, expired = await store_board(
                         db, owner, board, jobs, complete=not skipped
@@ -179,12 +342,14 @@ async def check_sources(ctx, run_id: str):
         run = await db.get(DiscoveryRun, uid, with_for_update=True)
         if run and run.status == "running" and run.attempts == attempt:
             run.report = report
+            run.dayforce_progress = None
             failed = sum("error" in item for item in report["results"])
+            searched = sum(not item.get("excluded") for item in report["results"])
             if rerank:
                 run.error_code = None
-            elif not boards:
+            elif not searched:
                 run.error_code = "no_enabled_sources"
-            elif failed == len(boards):
+            elif failed == searched:
                 run.error_code = "all_failed"
             run.status = (
                 "failed"
@@ -256,6 +421,8 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             canonical_url_hash=identity,
             last_seen_at=now,
             misses=0,
+            expires_at=getattr(job, "expires_at", None),
+            source_metadata=getattr(job, "source_metadata", None),
             match_key=keys[key],
             search_text=" ".join(
                 [job.title, job.company, job.location or "", job.work_mode or ""]

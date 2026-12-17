@@ -64,7 +64,9 @@ export function Tailor({
   run,
   active,
   jobs,
+  markBuilt,
 }: {
+  markBuilt: (id: string) => void;
   data: Data;
   job: string;
   choose: (id: string) => void;
@@ -99,6 +101,7 @@ export function Tailor({
     };
   }, [active, job]);
   function store(v: Variant) {
+    markBuilt(v.job_id);
     open(v);
     setHistory((list) => [v, ...list]);
     window.scrollTo(0, 0);

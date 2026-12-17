@@ -6,11 +6,19 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, select, update
 
 from app.config import get_settings
-from app.db.models import DailyDigest, DiscoveryRun, Job, Listing, ListingReview, LlmRun, User
-from app.jobs import mail
+from app.db.models import (
+    CandidateProfile,
+    DailyDigest,
+    DiscoveryRun,
+    Listing,
+    ListingReview,
+    LlmRun,
+    User,
+)
+from app.jobs import gaps, handled, mail
 from app.jobs.workspace import PROVIDERS, current_evidence
 
 
@@ -27,11 +35,6 @@ async def summary(db, owner, prefs, start, end):
         .having(func.min(Listing.first_seen_at) >= start, func.min(Listing.first_seen_at) < end)
     )
     reviewed = select(ListingReview.group_id).where(ListingReview.user_id == owner)
-    scored = (
-        select(Listing.group_id)
-        .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
-        .where(Job.user_id == owner, Listing.user_id == owner)
-    )
     groups = (
         select(
             Listing.id,
@@ -44,33 +47,74 @@ async def summary(db, owner, prefs, start, end):
         )
         .where(
             Listing.user_id == owner,
-            Listing.misses < 3,
-            Listing.fit >= prefs.min_fit,
+            Listing.available(datetime.now(UTC)),
             Listing.group_id.in_(fresh),
             Listing.group_id.not_in(reviewed),
-            Listing.group_id.not_in(scored),
+            Listing.group_id.not_in(handled.excluded_groups(owner)),
         )
         .subquery()
     )
-    matches = await db.scalar(select(func.count()).select_from(groups).where(groups.c.pos == 1))
-    rows = await db.scalars(
-        select(Listing)
-        .join(groups, Listing.id == groups.c.id)
-        .where(groups.c.pos == 1)
-        .order_by(Listing.fit.desc(), Listing.id)
-        .limit(prefs.limit)
+    # Choose a representative before applying thresholds. A newer duplicate
+    # must not move an existing group to a different section.
+    criteria = await db.scalar(
+        select(CandidateProfile.preferences_json["criteria"])
+        .where(CandidateProfile.user_id == owner)
+        .order_by(CandidateProfile.version.desc())
+        .limit(1)
     )
-    rows = rows.all()
+    eligible = Listing.decision == "match"
+    if not criteria:
+        eligible = eligible | Listing.decision.is_(None)
+    watching = Listing.decision == "watch"
+    section = case((watching, "watch"), else_="match")
+    ranked = (
+        select(
+            Listing.id,
+            section.label("section"),
+            func.count().over(partition_by=section).label("total"),
+            func.row_number()
+            .over(partition_by=section, order_by=(Listing.fit.desc(), Listing.id))
+            .label("position"),
+        )
+        .join(groups, Listing.id == groups.c.id)
+        .where(
+            groups.c.pos == 1,
+            (eligible & (Listing.fit >= prefs.min_fit)) | (watching & (Listing.fit >= 0)),
+        )
+        .subquery()
+    )
+    selected = await db.execute(
+        select(Listing, ranked.c.section, ranked.c.total)
+        .join(ranked, Listing.id == ranked.c.id)
+        .where(ranked.c.position <= prefs.limit)
+        .order_by(ranked.c.position)
+    )
+    counts = {"match": 0, "watch": 0}
+    rows = []
+    for row, name, count in selected:
+        counts[name] = count
+        rows.append(row)
     evidence = await current_evidence(db, owner, rows) if prefs.personalized else {}
+    possible = await handled.suggested_groups(db, owner, [row.group_id for row in rows])
     top = []
+    watch = []
     for row in rows:
         item = {k: row.posting[k] for k in ("title", "company", "url")}
         item.update(source=PROVIDERS[urlsplit(row.board_url).hostname], fit=row.fit)
+        if row.group_id in possible:
+            item["possible_package"] = True
         if prefs.personalized:
             item["terms"] = [
                 term for term in (row.fit_detail or {}).get("matched", []) if term in evidence
             ][:5]
-        top.append(item)
+        detail = row.decision_detail or {}
+        if detail.get("region_note") in {"confirm_remote_eligibility", "confirm_location"}:
+            item["region_note"] = detail["region_note"]
+        if row.decision == "watch":
+            item["reason"] = detail.get("reason")
+            watch.append(item)
+        else:
+            top.append(item)
     usage = (
         await db.execute(
             select(
@@ -103,10 +147,16 @@ async def summary(db, owner, prefs, start, end):
         start=start.isoformat(),
         end=end.isoformat(),
         min_fit=prefs.min_fit,
-        matches=matches,
+        matches=counts["match"],
+        watch_count=counts["watch"],
+        watch=watch,
         new=await db.scalar(select(func.count()).select_from(fresh.subquery())),
         fetched=fetched,
         top=top,
+        gaps=[
+            {"skill": item["skill"], "count": item["count"]}
+            for item in await gaps.report(db, owner, start, end, 5)
+        ],
         warnings=sorted(warnings),
         tokens=int(usage[0] or 0),
         usd=float(usage[1] or 0),
@@ -147,7 +197,8 @@ async def prepare(db, user, now):
     report = await summary(db, user.id, prefs, start, now)
     status = "in_app"
     if prefs.enabled:
-        status = "queued" if report["matches"] or prefs.empty else "empty"
+        deliver = report["matches"] or (prefs.include_watch and report["watch_count"])
+        status = "queued" if deliver or prefs.empty else "empty"
     db.add(
         DailyDigest(
             user_id=user.id,
@@ -219,7 +270,7 @@ async def deliver_digest(ctx, uid):
             return
         try:
             server, password = mail.unseal(ctx.get("settings") or get_settings(), user)
-            msg = mail.message(server, row)
+            msg = mail.message(server, row, include_watch=prefs.include_watch)
         except Exception:
             row.status, row.error, row.next_attempt_at = "failed", "settings", None
             return

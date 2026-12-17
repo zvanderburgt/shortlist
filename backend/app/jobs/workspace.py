@@ -1,14 +1,16 @@
 """Inbox, saved and dismissed views. Group first, then count and paginate."""
 
 import uuid
+from datetime import UTC, datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
+from app.jobs import handled
 from app.jobs.feeds import FEEDS
 from app.jobs.ranking import clean, expand_terms, terms
 from app.jobs.sources import HOSTS
@@ -75,12 +77,8 @@ async def current_evidence(db, owner, rows):
     return matches
 
 
-async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset):
-    ranked = (
-        select(Listing.group_id)
-        .join(Job, Job.canonical_url_hash == Listing.canonical_url_hash)
-        .where(Job.user_id == owner, Listing.user_id == owner)
-    )
+async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset, decision=None):
+    available = Listing.available(datetime.now(UTC))
     query = (
         select(
             Listing.id,
@@ -99,19 +97,29 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
     )
     if view == "inbox":
         query = query.where(
-            ListingReview.state.is_(None), Listing.misses < 3, Listing.group_id.not_in(ranked)
+            ListingReview.state.is_(None),
+            available,
+            Listing.group_id.not_in(handled.excluded_groups(owner)),
         )
     else:
         query = query.where(ListingReview.state == view)
-    if view != "inbox" and (source or work_mode or q.strip()):
-        # Do not let a stale copy override an available posting through a filter.
-        active = select(Listing.group_id).where(Listing.user_id == owner, Listing.misses < 3)
-        query = query.where((Listing.misses < 3) | Listing.group_id.not_in(active))
+        # Prefer available copies even when an expired copy has fewer misses.
+        active = select(Listing.group_id).where(Listing.user_id == owner, available)
+        query = query.where(available | Listing.group_id.not_in(active))
     for term in q.casefold().split()[:10]:
         query = query.where(Listing.search_text.contains(term, autoescape=True))
+    if decision:
+        query = query.where(Listing.decision == decision)
     if source:
-        host = next(host for host, name in PROVIDERS.items() if name == source)
-        query = query.where(Listing.board_url.startswith(f"https://{host}/"))
+        query = query.where(
+            or_(
+                *(
+                    Listing.board_url.startswith(f"https://{host}/")
+                    for host, name in PROVIDERS.items()
+                    if name == source
+                )
+            )
+        )
     if work_mode:
         query = query.where(Listing.posting["work_mode"].as_string() == work_mode)
     if fit == "filtered":
@@ -138,14 +146,23 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
     evidence = await current_evidence(db, owner, rows)
     links = {}
     scores = {}
+    packages = set()
+    possible = await handled.suggested_groups(db, owner, groups)
+    external = set()
+    if groups and view != "inbox":
+        exact = handled.external_groups(owner).subquery()
+        external = set(
+            await db.scalars(select(exact.c.group_id).where(exact.c.group_id.in_(groups)))
+        )
     if groups:
-        for group, board, url, misses, job_id in await db.execute(
+        for group, board, url, is_available, job_id, built in await db.execute(
             select(
                 Listing.group_id,
                 Listing.board_url,
                 Listing.posting["url"].as_string(),
-                Listing.misses,
+                available,
                 Job.id,
+                handled.built(owner),
             )
             .outerjoin(
                 Job,
@@ -153,9 +170,11 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
             )
             .where(Listing.user_id == owner, Listing.group_id.in_(groups))
         ):
-            if job_id:
+            if job_id and (built or group not in scores):
                 scores[group] = job_id
-            if misses < 3:
+            if built:
+                packages.add(group)
+            if is_available:
                 links.setdefault(group, []).append(
                     dict(source=PROVIDERS[urlsplit(board).hostname], url=url)
                 )
@@ -166,13 +185,20 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
             dict(
                 id=r.id,
                 posting=r.posting,
+                source_metadata=r.source_metadata,
+                expires_at=r.expires_at,
                 fit=r.fit,
                 fit_detail=r.fit_detail,
+                decision=r.decision,
+                decision_detail=r.decision_detail,
                 last_seen=r.last_seen_at,
                 source=PROVIDERS[urlsplit(r.board_url).hostname],
                 links=links.get(r.group_id, []),
                 expired=r.group_id not in links,
                 job_id=scores.get(r.group_id),
+                package_built=r.group_id in packages,
+                external_package=r.group_id in external,
+                possible_package=r.group_id in possible,
                 evidence={
                     term: evidence[term]
                     for term in (r.fit_detail or {}).get("matched", [])

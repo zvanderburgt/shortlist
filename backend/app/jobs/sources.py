@@ -11,7 +11,13 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
+class BoardError(Exception):
+    """Only fixed, safe reason codes are exposed in run history."""
+
+
 class Schedule(BaseModel):
+    model_config = ConfigDict(extra="forbid", from_attributes=True)
+    recurrence: Literal["daily", "weekdays"] = "daily"
     enabled: bool = False
     at: str = Field(default="02:30", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
     timezone: str = Field(default="America/Toronto", max_length=100)
@@ -35,6 +41,8 @@ class Schedule(BaseModel):
         target = datetime.combine(day, time.fromisoformat(self.at), zone)
         if target.astimezone(UTC) <= now:
             target += timedelta(days=1)
+        while self.recurrence == "weekdays" and target.weekday() >= 5:
+            target += timedelta(days=1)
         return target.astimezone(UTC)
 
 
@@ -43,6 +51,7 @@ Source = Literal[
     "Lever",
     "Ashby",
     "Workable",
+    "Dayforce",
     "We Work Remotely",
     "Remotive",
     "Himalayas",
@@ -54,6 +63,7 @@ HOSTS: dict[str, Source] = {
     "jobs.eu.lever.co": "Lever",
     "jobs.ashbyhq.com": "Ashby",
     "apply.workable.com": "Workable",
+    "jobs.dayforcehcm.com": "Dayforce",
 }
 HOST_ALIASES = {
     "boards.greenhouse.io": "job-boards.greenhouse.io",
@@ -71,6 +81,19 @@ class Board(BaseModel):
     def board_root(cls, value: str) -> str:
         parts = urlsplit(value)
         host = HOST_ALIASES.get(parts.netloc.lower(), parts.netloc.lower())
+        if parts.scheme == "https" and HOSTS.get(host) == "Dayforce":
+            match = re.fullmatch(
+                r"/([A-Za-z]{2}-[A-Za-z]{2})/([A-Za-z0-9_-]{1,120})/([A-Za-z0-9_-]{1,120})"
+                r"(?:/jobs/[0-9]{1,160})?/?",
+                parts.path,
+            )
+            if not match:
+                raise ValueError("Use a Dayforce board or posting URL including the culture.")
+            culture, namespace, code = match.groups()
+            root = f"https://{host}/{culture[:2].lower()}-{culture[3:].upper()}/{namespace}/{code}"
+            if len(root) > 220:
+                raise ValueError("Dayforce board address too long.")
+            return root
         slug = parts.path.split("/")[1] if parts.path.startswith("/") else ""
         if (
             parts.scheme != "https"
@@ -78,7 +101,7 @@ class Board(BaseModel):
             or not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", slug)
         ):
             raise ValueError(
-                "Use a public HTTPS board from Greenhouse, Lever, Ashby or Workable."
+                "Use a public HTTPS board from Greenhouse, Lever, Ashby, Workable or Dayforce."
             )
         return f"https://{host}/{slug}"
 
@@ -98,8 +121,13 @@ class Preferences(BaseModel):
         return self
 
 
+class SourceSettings(Preferences):
+    # Stored separately from the legacy preferences JSON so every override has a cursor.
+    overrides: dict[str, Schedule] = Field(default_factory=dict, max_length=1000)
+
+
 class Sources(BaseModel):
-    preferences: Preferences
+    preferences: SourceSettings
     catalog: list[Board]
     hosts: dict[str, Source]
 

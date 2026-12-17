@@ -19,12 +19,14 @@ from app.api.claims import router as claims_router
 from app.api.connection import router as connection_router
 from app.api.device import Logins
 from app.api.device import router as device_router
+from app.api.digests import local_router as local_digests
 from app.api.digests import router as digests_router
 from app.api.intake import Extractions
 from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
+from app.api.sources import local_router as local_sources
 from app.api.sources import router as sources_router
 from app.api.uploads import router as uploads_router
 from app.api.variants import router as variants_router
@@ -152,6 +154,9 @@ def create_app() -> FastAPI:
     application.state.signin = SignIn()
     application.include_router(chatgpt_router)
     application.include_router(connection_router)
+    # Only authenticated discovery reads remain available during provider setup.
+    for local in (local_sources, local_digests):
+        application.include_router(local, dependencies=[Depends(get_current_user)])
     for router in (
         intake_router,
         uploads_router,

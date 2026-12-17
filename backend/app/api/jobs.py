@@ -1,9 +1,11 @@
 """User-scoped manual job intake and immutable ranking snapshots."""
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, datetime
 
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -14,9 +16,19 @@ from app.api.deps import get_llm_client
 from app.api.profile import _get_or_create_profile
 from app.auth.deps import get_current_user
 from app.config import Settings
-from app.db.models import Job, JobScore, ProfileClaim, User
+from app.db.models import CandidateProfile, Job, JobScore, Listing, ProfileClaim, User
 from app.db.session import get_db
-from app.jobs.schemas import ExtractedJob, Facts, JobDetail, JobView, ManualJob
+from app.jobs.decisions import evaluate, fingerprint
+from app.jobs.handled import built
+from app.jobs.schemas import (
+    ExtractedJob,
+    Facts,
+    JobDetail,
+    JobView,
+    ManualJob,
+    ManualSubmission,
+    ScoringWarning,
+)
 from app.jobs.scoring import baseline, hard_rules
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMError
@@ -31,15 +43,16 @@ _locks = [asyncio.Lock() for _ in range(128)]
 
 def owned(user_id: uuid.UUID):
     return (
-        select(Job, JobScore)
+        select(Job, JobScore, built(user_id))
         .join(JobScore, Job.id == JobScore.job_id)
         .where(Job.user_id == user_id, JobScore.user_id == user_id)
     )
 
 
-def summary(job: Job, score: JobScore) -> JobView:
+def summary(job: Job, score: JobScore, package_built: bool = False) -> JobView:
     return JobView(
         id=job.id,
+        package_built=package_built,
         title=job.title,
         company=job.company,
         source_url=job.source_url,
@@ -49,9 +62,9 @@ def summary(job: Job, score: JobScore) -> JobView:
     )
 
 
-def detail(job: Job, score: JobScore) -> JobDetail:
+def detail(job: Job, score: JobScore, package_built: bool = False) -> JobDetail:
     return JobDetail(
-        **summary(job, score).model_dump(),
+        **summary(job, score, package_built).model_dump(),
         description_plain=job.description_plain,
         extracted_json=job.extracted_json,
     )
@@ -72,7 +85,7 @@ async def ranked_jobs(
             Job.id,
         )
     )
-    return [summary(job, score) for job, score in await db.execute(stmt)]
+    return [summary(*row) for row in await db.execute(stmt)]
 
 
 @router.get("/{job_id}")
@@ -109,15 +122,51 @@ async def extract(
     return result.parsed
 
 
+# Ephemeral key for the single API worker. Keep pending facts out of URLs,
+# logs and storage. A restart invalidates pending confirmations.
+_confirmations = Fernet(Fernet.generate_key())
+
+
+def read_confirmation(token, binding):
+    if token:
+        try:
+            saved = json.loads(_confirmations.decrypt(token, ttl=900))
+        except InvalidToken:
+            saved = None
+        if not saved or saved["binding"] != binding:
+            raise HTTPException(409, "Scoring confirmation expired or changed. Start again.")
+        return saved["warnings"], saved["facts"]
+    return [], None
+
+
+def warning(response, binding, reasons, facts=None):
+    payload = dict(binding=binding, warnings=reasons, facts=facts)
+    token = _confirmations.encrypt(json.dumps(payload).encode()).decode()
+    response.status_code = 200
+    return ScoringWarning(
+        warnings=reasons, confirmation=token, stage="extracted" if facts else "preflight"
+    )
+
+
+def conflicts(job, prefs, today, metadata):
+    result = evaluate(job, prefs.criteria, prefs, "", today, metadata)
+    reasons = result["reasons"] + result["requirements"]
+    if result["reason"] == "no_core_overlap":
+        reasons.append(result["reason"])
+    if result["region_note"] in {"confirm_location", "confirm_remote_eligibility"}:
+        reasons.append(result["region_note"])
+    return reasons
+
+
 @router.post("/manual", status_code=201)
 async def manual_job(
-    body: ManualJob,
+    body: ManualSubmission,
     response: Response,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(configured),
     client: OpenAICompatClient = Depends(get_llm_client),
-) -> JobDetail:
+) -> JobDetail | ScoringWarning:
     key = body.identity()
     uid = user.id
     lookup = owned(uid).where(Job.canonical_url_hash == key)
@@ -135,17 +184,56 @@ async def manual_job(
             expanded_roles=current.expanded_roles_json,
             skill_aliases=current.skill_aliases_json,
         )
+        prefs = profile.preferences
+        metadata = None
+        if prefs.criteria:
+            metadata = await db.scalar(
+                select(Listing.source_metadata)
+                .where(Listing.user_id == uid, Listing.canonical_url_hash == key)
+                .order_by(Listing.misses, Listing.first_seen_at, Listing.id)
+                .limit(1)
+            )
         await db.commit()
         today = datetime.now(UTC).date()
         supplied = body.model_dump(include=set(Facts.model_fields), exclude_none=True)
         facts = Facts(**supplied)
-        reasons = hard_rules(body, facts, profile.preferences, today)
+        binding = fingerprint(
+            str(uid), body.model_dump(mode="json"), version, prefs.model_dump(mode="json"), metadata
+        )
+        acknowledged, cached = read_confirmation(body.confirmation, binding)
+        original = []
+        if prefs.criteria:
+            original = conflicts(body, prefs, today, metadata)
+            if not set(original) <= set(acknowledged):
+                return warning(response, binding, original, cached)
+            reasons = []
+        else:
+            reasons = hard_rules(body, facts, prefs, today)
         breakdown = {}
         total = None
         if not reasons:
-            facts = await extract(body, uid, client, settings.llm_fast_model)
-            facts = facts.model_copy(update=supplied)
-            reasons = hard_rules(body, facts, profile.preferences, today)
+            if cached:
+                facts = ExtractedJob.model_validate(cached)
+            else:
+                facts = await extract(body, uid, client, settings.llm_fast_model)
+                facts = facts.model_copy(update=supplied)
+            latest = await db.scalar(
+                select(CandidateProfile.version)
+                .where(CandidateProfile.user_id == uid)
+                .order_by(CandidateProfile.version.desc())
+                .limit(1)
+                .with_for_update(read=True)
+            )
+            if latest != version:
+                raise HTTPException(409, "Profile changed while scoring. Start again.")
+            if prefs.criteria:
+                merged = body.model_copy(update=facts.model_dump(include=set(Facts.model_fields)))
+                after = conflicts(merged, prefs, datetime.now(UTC).date(), metadata)
+                original = list(dict.fromkeys(original + after))
+                if not set(original) <= set(acknowledged):
+                    return warning(response, binding, original, facts.model_dump(mode="json"))
+            else:
+                reasons = hard_rules(body, facts, prefs, today)
             if not reasons:
                 claims = await db.scalars(
                     select(ProfileClaim).where(
@@ -154,6 +242,12 @@ async def manual_job(
                 )
                 breakdown = baseline(facts, profile, list(claims), posting=body)
                 total = round(sum(breakdown["points"].values()), 2)
+                if prefs.criteria:
+                    breakdown["preflight"] = dict(
+                        original_reasons=original,
+                        acknowledged=acknowledged,
+                        outcome="overridden" if acknowledged else "passed",
+                    )
         breakdown["filter_reasons"] = reasons
         breakdown["unknowns"] = [k for k, v in facts.model_dump().items() if v is None]
         data = facts.model_dump(mode="json")

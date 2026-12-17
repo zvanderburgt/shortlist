@@ -675,11 +675,13 @@ function initialEntries(initial: ConnectionInfo) {
 }
 
 export function Connection({
+  browse,
   initial,
   done,
   cancel,
   lock,
 }: {
+  browse?: () => void;
   initial: ConnectionInfo;
   done: () => void;
   cancel?: () => void;
@@ -883,6 +885,11 @@ export function Connection({
           </p>
         </div>
         {initial.problem && <div className="info">{initial.problem}</div>}
+        {browse && (
+          <button className="secondary" type="button" onClick={browse}>
+            Browse stored jobs and reports
+          </button>
+        )}
 
         <form
           onSubmit={(e) => {
@@ -924,9 +931,7 @@ export function Connection({
                   return (
                     <div
                       key={item.id}
-                      className={
-                        "provider-card" + (isReady ? " is-ready" : "")
-                      }
+                      className={"provider-card" + (isReady ? " is-ready" : "")}
                     >
                       <div className="provider-card-main">
                         <ProviderLogo preset={k} size={22} />

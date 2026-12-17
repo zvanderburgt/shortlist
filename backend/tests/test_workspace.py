@@ -214,3 +214,54 @@ def test_known_posting_ranking():
             ctx,
             date.today(),
         )["filters"]
+
+
+async def test_decision_filter_before_pagination_and_independent_reviews(test_env):
+    from sqlalchemy import select
+
+    from app.db.models import Listing
+    from app.jobs.sources import Board
+
+    factory, owner, other, settings = test_env
+    board = Board(name="Lake", url="https://jobs.eu.lever.co/lake")
+    async with factory.begin() as db:
+        await store_board(
+            db,
+            owner.id,
+            board,
+            {
+                str(i): ManualJob(
+                    title=f"Developer {i}",
+                    company="Lake",
+                    description="React",
+                    url=f"{board.url}/{i}",
+                )
+                for i in range(25)
+            },
+        )
+        await db.flush()
+        for row in await db.scalars(select(Listing)):
+            index = int(row.external_id)
+            row.decision = "match" if index < 12 else "watch" if index < 24 else "reject"
+            row.fit = 90 if index < 12 else 30 if index < 24 else -1
+    async with (
+        _make_client_for_user(factory, owner, settings) as client,
+        _make_client_for_user(factory, other, settings) as outsider,
+    ):
+        query = dict(decision="watch", source="Lever")
+        first = (await client.get(URL, params=query)).json()
+        assert first["total"] == 12 and len(first["items"]) == 10 and first["more"]
+        assert all(row["decision"] == "watch" for row in first["items"])
+        assert len((await client.get(URL, params=dict(query, offset=10))).json()["items"]) == 2
+        assert not (await client.get(URL, params=dict(query, min_fit=50))).json()["total"]
+        assert (await client.get(URL, params=dict(decision="reject", fit="filtered"))).json()[
+            "total"
+        ] == 1
+        assert (await client.get(URL, params=dict(decision="saved"))).status_code == 422
+        assert not (await outsider.get(URL, params=query)).json()["total"]
+        uid = first["items"][0]["id"]
+        for state in ("saved", "dismissed", "inbox"):
+            assert (await client.put(f"{URL}/{uid}/review", json={"state": state})).is_success
+            result = (await client.get(URL, params=dict(query, view=state))).json()
+            assert any(row["id"] == uid and row["decision"] == "watch" for row in result["items"])
+            assert (await client.get(URL, params=dict(decision="match"))).json()["total"] == 12

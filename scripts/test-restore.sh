@@ -25,6 +25,9 @@ SELECT version_num AS revision,
   (SELECT count(*) FROM jobs) AS jobs
 FROM alembic_version;
 SELECT format('SELECT %L AS inventory, count(*) FROM public.%I', tablename, tablename)
-FROM pg_tables WHERE schemaname='public' AND tablename IN ('listings','daily_digests')
+FROM pg_tables WHERE schemaname='public' AND tablename IN (
+  'listings','daily_digests','listing_reviews','criteria_presets','listing_gaps',
+  'handled_postings','source_schedules','pending_targets','discovery_runs'
+)
 \gexec
 SQL

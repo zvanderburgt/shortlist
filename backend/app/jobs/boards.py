@@ -1,4 +1,4 @@
-"""Read-only public ATS APIs. Board and posting URLs are never request targets."""
+"""Read-only public ATS APIs. Only provider-approved endpoints are request targets."""
 
 import asyncio
 import ipaddress
@@ -12,9 +12,10 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
+from app.jobs.dayforce import fetch_board
 from app.jobs.feeds import Feed, parse_feed
 from app.jobs.schemas import ManualJob
-from app.jobs.sources import HOSTS, Board
+from app.jobs.sources import HOSTS, Board, BoardError
 
 ENDPOINTS = {
     "job-boards.greenhouse.io": "https://boards-api.greenhouse.io/v1/boards/{}/jobs?content=true",
@@ -26,10 +27,6 @@ ENDPOINTS = {
 }
 AGENT = "Shortlist/1.0 (+https://github.com/zvanderburgt/shortlist)"
 MAX_BYTES = 10 * 1024 * 1024
-
-
-class BoardError(Exception):
-    """Only fixed, safe reason codes are exposed in run history."""
 
 
 def provider(board: Board | Feed):
@@ -126,7 +123,7 @@ class Boards:
         self.ready = {}
         self.validators = {}
 
-    async def read(self, client, url, delay, headers=None, robots=False):
+    async def read(self, client, url, delay, headers=None, robots=False, *, payload=None):
         host = urlsplit(url).hostname
         wait = self.ready.get(host, 0) - time.monotonic()
         if wait > 5:
@@ -135,7 +132,10 @@ class Boards:
             await asyncio.sleep(wait)
         await check_host(host)
         self.ready[host] = time.monotonic() + delay
-        async with client.stream("GET", url, headers=headers, follow_redirects=False) as response:
+        method = "POST" if payload is not None else "GET"
+        async with client.stream(
+            method, url, headers=headers, json=payload, follow_redirects=False
+        ) as response:
             status = response.status_code
             if status == 429 or (status == 503 and "retry-after" in response.headers):
                 self.ready[host] = time.monotonic() + retry_delay(
@@ -144,7 +144,7 @@ class Boards:
                 raise BoardError("rate_limited")
             if robots and status in {401, 404, 410}:
                 return b"", {}
-            if status == 304 and headers:
+            if status == 304 and headers and payload is None:
                 return None, headers
             if response.is_redirect:
                 raise BoardError("redirect_blocked")
@@ -164,12 +164,7 @@ class Boards:
             }
             return body, tags
 
-    async def fetch(self, client, owner, board):
-        url = (
-            board.url
-            if isinstance(board, Feed)
-            else ENDPOINTS[urlsplit(board.url).hostname].format(board.url.rsplit("/", 1)[1])
-        )
+    async def request(self, client, url, headers=None, *, payload=None):
         host = urlsplit(url).hostname
         if host not in self.rules or self.rules[host][0] < time.monotonic():
             body, _ = await self.read(client, f"https://{host}/robots.txt", 1, robots=True)
@@ -180,10 +175,31 @@ class Boards:
         rules = self.rules[host][1]
         if not rules.can_fetch(AGENT, url):
             raise BoardError("robots_disallowed")
-        key = (owner, board.url, board.name)
-        body, tags = await self.read(
-            client, url, max(1, rules.crawl_delay(AGENT) or 1), self.validators.get(key)
+        return await self.read(
+            client, url, max(1, rules.crawl_delay(AGENT) or 1), headers, payload=payload
         )
+
+    async def fetch(self, client, owner, board, *, progress=None):
+        if provider(board) == "Dayforce":
+            for attempt in range(2):
+                # Never share board session cookies with another tenant or a retry.
+                async with public_client() as session:
+                    try:
+                        jobs, skipped = await fetch_board(self, session, board, progress)
+                        return jobs, skipped, {}
+                    except BoardError as exc:
+                        if attempt or str(exc) != "http_403" or (progress and progress.renewed):
+                            raise
+                        if progress:
+                            progress.renewed = True
+
+        url = (
+            board.url
+            if isinstance(board, Feed)
+            else ENDPOINTS[urlsplit(board.url).hostname].format(board.url.rsplit("/", 1)[1])
+        )
+        key = (owner, board.url, board.name)
+        body, tags = await self.request(client, url, self.validators.get(key))
         if body is None:
             return None, 0, tags
         jobs, skipped = (
