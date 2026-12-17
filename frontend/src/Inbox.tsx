@@ -425,18 +425,19 @@ export function Inbox({
                 <small>
                   {source} · Last seen {date(last_seen)}
                 </small>
-                <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
                 <div className="spread">
-                  {(links ?? [{ source, url: p.url }]).map((link) => (
-                    <a
-                      key={link.url}
-                      href={link.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      View on {link.source} ↗
-                    </a>
-                  ))}
+                  <div className="row">
+                    {(links ?? [{ source, url: p.url }]).map((link) => (
+                      <a
+                        key={link.url}
+                        href={link.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        View on {link.source} ↗
+                      </a>
+                    ))}
+                  </div>
                   {job_id ? (
                     <button onClick={() => openRanked?.(job_id)}>
                       Open ranked job
@@ -448,6 +449,7 @@ export function Inbox({
                     )
                   )}
                 </div>
+                <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
               </div>
             </details>
           </article>

@@ -1,18 +1,29 @@
 import { useId, useRef, useState } from "react";
 import { Plus, Search, X } from "lucide-react";
 
-import { fold, roles, roleAliases } from "./roles";
+import { fold } from "./roles";
+
+const MAX_CHOICES = 20;
+
+const wordsOf = (s: string) =>
+  s
+    .toLowerCase()
+    .split(/[\s/,-]+/)
+    .map(fold)
+    .filter(Boolean);
 
 export function Choices({
   label,
   values,
   options,
+  aliases,
   change,
   placeholder,
 }: {
   label: string;
   values: string[];
   options: string[];
+  aliases?: ReadonlyMap<string, readonly string[]>;
   change: (items: string[]) => void;
   placeholder: string;
 }) {
@@ -24,22 +35,40 @@ export function Choices({
   const selected = new Set(values.map(fold));
   const q = query.trim();
   const queryKey = fold(q);
-  const alias = options === roles ? roleAliases.get(queryKey) : undefined;
-  const matches = options
-    .filter(
-      (v) =>
-        !selected.has(fold(v)) &&
-        (fold(v).includes(queryKey) || fold(v) === alias),
+  const tokens = wordsOf(q);
+  const aliasTargets = new Set(aliases?.get(queryKey) ?? []);
+
+  function matchRank(option: string): number {
+    if (!queryKey) return 0;
+    const key = fold(option);
+    if (key === queryKey) return 0;
+    if (aliasTargets.has(key)) return 1;
+    if (key.startsWith(queryKey)) return 2;
+    const words = wordsOf(option);
+    if (
+      tokens.length > 0 &&
+      tokens.every((t) => words.some((w) => w.startsWith(t)))
     )
-    .sort(
-      (a, b) =>
-        Number(fold(b) === alias) - Number(fold(a) === alias) ||
-        Number(fold(b).startsWith(queryKey)) -
-          Number(fold(a).startsWith(queryKey)),
+      return 3;
+    if (key.includes(queryKey)) return 4;
+    if (
+      tokens.length > 1 &&
+      tokens.every((t) => words.some((w) => w.includes(t)) || key.includes(t))
     )
-    .slice(0, 7);
-  const custom =
-    q && !selected.has(fold(q)) && !matches.some((v) => fold(v) === fold(q));
+      return 5;
+    return -1;
+  }
+
+  const ranked = options
+    .filter((v) => !selected.has(fold(v)))
+    .map((v) => ({ value: v, rank: matchRank(v) }))
+    .filter((item) => item.rank >= 0);
+  if (queryKey) ranked.sort((a, b) => a.rank - b.rank);
+  const matches = ranked.slice(0, MAX_CHOICES).map((item) => item.value);
+  const exactOption = queryKey
+    ? options.find((v) => fold(v) === queryKey)
+    : undefined;
+  const custom = Boolean(q && !selected.has(queryKey) && !exactOption);
   const choices = custom ? [...matches, q] : matches;
   const expanded = open && !!choices.length;
   function add(value: string) {
@@ -52,7 +81,15 @@ export function Choices({
   return (
     <div className="picker">
       <label htmlFor={id}>{label}</label>
-      <div className="searchbox">
+      <div
+        className="searchbox"
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            show(false);
+            setActive(-1);
+          }
+        }}
+      >
         <Search size={16} />
         <input
           id={id}
@@ -70,10 +107,6 @@ export function Choices({
           placeholder={placeholder}
           onFocus={() => show(true)}
           onClick={() => show(true)}
-          onBlur={() => {
-            show(false);
-            setActive(-1);
-          }}
           onChange={(e) => {
             setQuery(e.target.value);
             show(true);
@@ -89,7 +122,7 @@ export function Choices({
             if (e.key === "Enter") {
               e.preventDefault();
               if (expanded && choices[active]) add(choices[active]);
-              else if (q) add(matches.find((v) => fold(v) === fold(q)) || q);
+              else if (q) add(exactOption || q);
             }
             if (
               (e.key === "ArrowDown" || e.key === "ArrowUp") &&
@@ -132,6 +165,7 @@ export function Choices({
               id={id + "-" + i}
               key={v}
               role="option"
+              tabIndex={-1}
               aria-selected={i === active}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => add(v)}

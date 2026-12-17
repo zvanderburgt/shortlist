@@ -10,7 +10,6 @@ import {
   Activity,
   Rss,
   LockKeyhole,
-  ArrowUpRight,
   RefreshCw,
   LogOut,
   LoaderCircle,
@@ -26,7 +25,6 @@ import {
   unlock,
   Usage,
 } from "./api";
-import { HealthIndicator } from "./components/HealthIndicator";
 import { useHealth } from "./hooks/useHealth";
 import { ProfilePage } from "./Profile";
 import { Connection, ConnectionInfo } from "./Connection";
@@ -233,31 +231,6 @@ export function App() {
       <aside>
         <Brand />
         {nav}
-        <div className="sidefoot">
-          <button
-            className="meter"
-            disabled={!!busy}
-            onClick={() => navigate(4)}
-          >
-            <span className="spread">
-              Daily usage <ArrowUpRight size={16} />
-            </span>
-            <strong>
-              {cost(usage.daily_cost_usd)}{" "}
-              <small> / {cost(usage.daily_usd_cap)}</small>
-            </strong>
-            <progress
-              aria-label="Daily spend"
-              value={+usage.daily_cost_usd}
-              max={+usage.daily_usd_cap || 1}
-            />
-            <small>
-              {usage.daily_tokens.toLocaleString()} tokens ·{" "}
-              {usage.daily_requests} requests
-            </small>
-          </button>
-          <HealthIndicator health={health} onRefresh={refresh} />
-        </div>
       </aside>
       <main className="workspace">
         <header className="spread">
@@ -345,26 +318,28 @@ export function App() {
               <DeliveryHistory />
               <div className="spread">
                 <h2>Model usage</h2>
-                <button
-                  onClick={() =>
-                    run("Opening settings", async () =>
-                      setSetup(await api<ConnectionInfo>("/connection")),
-                    )
-                  }
-                >
-                  Model connection
-                </button>
-                <button
-                  className="secondary"
-                  onClick={() =>
-                    run("Refreshing", async () => {
-                      refresh();
-                      await updateUsage();
-                    })
-                  }
-                >
-                  <RefreshCw size={16} /> Refresh
-                </button>
+                <div className="row">
+                  <button
+                    onClick={() =>
+                      run("Opening settings", async () =>
+                        setSetup(await api<ConnectionInfo>("/connection")),
+                      )
+                    }
+                  >
+                    Model connection
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() =>
+                      run("Refreshing", async () => {
+                        refresh();
+                        await updateUsage();
+                      })
+                    }
+                  >
+                    <RefreshCw size={16} /> Refresh
+                  </button>
+                </div>
               </div>
               <div className="columns">
                 {[

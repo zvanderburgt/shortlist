@@ -49,127 +49,126 @@ export function ModelField({
     search("");
   }
   return (
-    <fieldset className="stack inset">
-      <legend>{title} model</legend>
-      <small>
-        {slot === "fast"
-          ? "Experience and job extraction"
-          : "Resume tailoring and writing"}
-      </small>
-      {plan ? (
-        <select
-          name={slot}
-          required
-          aria-label={title + " model"}
-          value={options.some((m) => m.id === selection.id) ? selection.id : ""}
-          onChange={(e) => choose(e.target.value)}
-        >
-          <option value="">
-            {go ? "Choose a Go model" : "Choose a ChatGPT model"}
-          </option>
-          {options.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.display_name || m.id}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <div className="searchbox">
-          <input
-            role="combobox"
+    <div className="stack model-field">
+      <label>
+        Model
+        {plan ? (
+          <select
             name={slot}
-            aria-label={title + " model"}
-            autoComplete="off"
-            aria-autocomplete="list"
-            aria-controls={id}
-            aria-expanded={expanded}
-            aria-activedescendant={
-              expanded && matches[active] ? id + "-" + active : undefined
-            }
-            value={selection.id}
             required
-            maxLength={128}
-            placeholder="Search or enter a model ID"
-            onFocus={(e) => {
-              e.target.select();
-              show(true);
-              search("");
-            }}
-            onClick={() => show(true)}
-            onBlur={() => {
-              show(false);
-              highlight(-1);
-            }}
-            onChange={(e) => {
-              const value = e.target.value.trim();
-              change({ id: value, mode: "default" });
-              search(value);
-              show(true);
-              highlight(-1);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
+            aria-label={title + " model"}
+            value={
+              options.some((m) => m.id === selection.id) ? selection.id : ""
+            }
+            onChange={(e) => choose(e.target.value)}
+          >
+            <option value="">
+              {go ? "Choose a Go model" : "Choose a ChatGPT model"}
+            </option>
+            {options.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.display_name || m.id}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <div className="searchbox">
+            <input
+              role="combobox"
+              name={slot}
+              aria-label={title + " model"}
+              autoComplete="off"
+              aria-autocomplete="list"
+              aria-controls={id}
+              aria-expanded={expanded}
+              aria-activedescendant={
+                expanded && matches[active] ? id + "-" + active : undefined
+              }
+              value={selection.id}
+              required
+              maxLength={128}
+              placeholder="Search or enter a model ID"
+              onFocus={(e) => {
+                e.target.select();
+                show(true);
+                search("");
+              }}
+              onClick={() => show(true)}
+              onBlur={() => {
                 show(false);
                 highlight(-1);
-              }
-              if (e.key === "Enter" && expanded) {
-                e.preventDefault();
-                if (matches[active]) choose(matches[active].id);
-                else if (matches.length === 1) choose(matches[0].id);
-                else show(false);
-              }
-              if (
-                (e.key === "ArrowDown" || e.key === "ArrowUp") &&
-                matches.length
-              ) {
-                e.preventDefault();
+              }}
+              onChange={(e) => {
+                const value = e.target.value.trim();
+                change({ id: value, mode: "default" });
+                search(value);
                 show(true);
-                const i =
-                  e.key === "ArrowDown"
-                    ? (active + 1) % matches.length
-                    : active <= 0
-                      ? matches.length - 1
-                      : active - 1;
-                highlight(i);
-                requestAnimationFrame(() =>
-                  document
-                    .getElementById(id + "-" + i)
-                    ?.scrollIntoView?.({ block: "nearest" }),
-                );
-              }
-            }}
-          />
-          <ul
-            role="listbox"
-            aria-label={title + " models"}
-            id={id}
-            hidden={!expanded}
-          >
-            {expanded &&
-              matches.map((m, i) => (
-                <li
-                  id={id + "-" + i}
-                  key={m.id}
-                  role="option"
-                  aria-selected={i === active}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => choose(m.id)}
-                >
-                  {m.id}
-                  <small>
-                    {m.rate
-                      ? "$" +
-                        m.rate.input_per_1m +
-                        " in / $" +
-                        m.rate.output_per_1m +
-                        " out per 1M"
-                      : "Price required"}
-                  </small>
-                </li>
-              ))}
-          </ul>
-        </div>
-      )}
+                highlight(-1);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  show(false);
+                  highlight(-1);
+                }
+                if (e.key === "Enter" && expanded) {
+                  e.preventDefault();
+                  if (matches[active]) choose(matches[active].id);
+                  else if (matches.length === 1) choose(matches[0].id);
+                  else show(false);
+                }
+                if (
+                  (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+                  matches.length
+                ) {
+                  e.preventDefault();
+                  show(true);
+                  const i =
+                    e.key === "ArrowDown"
+                      ? (active + 1) % matches.length
+                      : active <= 0
+                        ? matches.length - 1
+                        : active - 1;
+                  highlight(i);
+                  requestAnimationFrame(() =>
+                    document
+                      .getElementById(id + "-" + i)
+                      ?.scrollIntoView?.({ block: "nearest" }),
+                  );
+                }
+              }}
+            />
+            <ul
+              role="listbox"
+              aria-label={title + " models"}
+              id={id}
+              hidden={!expanded}
+            >
+              {expanded &&
+                matches.map((m, i) => (
+                  <li
+                    id={id + "-" + i}
+                    key={m.id}
+                    role="option"
+                    aria-selected={i === active}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => choose(m.id)}
+                  >
+                    {m.id}
+                    <small>
+                      {m.rate
+                        ? "$" +
+                          m.rate.input_per_1m +
+                          " in / $" +
+                          m.rate.output_per_1m +
+                          " out per 1M"
+                        : "Price required"}
+                    </small>
+                  </li>
+                ))}
+            </ul>
+          </div>
+        )}
+      </label>
       {!plan &&
         selection.id &&
         options.length > 0 &&
@@ -237,7 +236,7 @@ export function ModelField({
             })}
           </div>
         </>
-      )}{" "}
-    </fieldset>
+      )}
+    </div>
   );
 }

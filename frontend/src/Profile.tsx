@@ -23,8 +23,9 @@ import {
   Run,
 } from "./api";
 import { Choices } from "./Choices";
-import { roles, suggestions } from "./roles";
+import { adjacentOptions, roleAliases, roles, suggestions } from "./roles";
 import { Trail } from "./Trail";
+import { prepareExtractionChime, playExtractionChime } from "./extractionChime";
 
 type Props = {
   data: Data;
@@ -196,6 +197,7 @@ function Preferences({
       ? profile.expanded_roles.adjacent
       : [],
   );
+  const adjacentChoices = adjacentOptions(targets);
   const recommended = suggestions(targets, adjacent);
   return (
     <form
@@ -258,8 +260,9 @@ function Preferences({
           label="Target roles"
           values={targets}
           options={roles}
+          aliases={roleAliases}
           change={setTargets}
-          placeholder="Try nurse, electrician or any job title"
+          placeholder="Try software developer, nurse, electrician…"
         />
         <small>
           Choose a match or press Enter to add a custom entry. Remove selections
@@ -268,9 +271,16 @@ function Preferences({
         <Choices
           label="Adjacent roles"
           values={adjacent}
-          options={roles}
+          options={adjacentChoices}
+          aliases={roleAliases}
           change={setAdjacent}
-          placeholder="Optional related roles"
+          placeholder={
+            targets.length === 0
+              ? "Add target roles first, or type a related role"
+              : adjacentChoices.length > 0
+                ? "Search related roles or add your own"
+                : "Type a related role and press Enter"
+          }
         />
         {recommended.length > 0 && (
           <div>
@@ -693,6 +703,7 @@ function Intake({
               disabled={!confirmed || !draft.redacted_text.trim()}
               onClick={() =>
                 run("Extracting experience and skills", async () => {
+                  const chime = prepareExtractionChime();
                   const latest = await persist(draft);
                   if (latest.redacted_text !== draft.redacted_text)
                     throw new ApiError(
@@ -737,6 +748,7 @@ function Intake({
                     patch({ claims: await api<Claim[]>("/claims") });
                     change();
                     done();
+                    playExtractionChime(chime);
                   } finally {
                     setElapsed(undefined);
                   }
@@ -934,40 +946,44 @@ function Claims({ data, patch, run, next }: Props) {
   return (
     <div className="stack">
       <div className="spread">
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={onlyDrafts}
-            onChange={(e) => filter(e.target.checked)}
-          />
-          Needs review ({visible.length - verified})
-        </label>
-        {copies.size > 0 && (
+        <div className="row">
           <label className="check">
             <input
               type="checkbox"
-              checked={showCopies}
-              onChange={(e) => toggleCopies(e.target.checked)}
+              checked={onlyDrafts}
+              onChange={(e) => filter(e.target.checked)}
             />
-            Show duplicate details ({copies.size})
+            Needs review ({visible.length - verified})
           </label>
-        )}
-        <button
-          className="secondary"
-          disabled={adding || editing !== undefined}
-          onClick={() => setAdding(true)}
-        >
-          <Plus size={15} />
-          Add job or project
-        </button>
-        <button
-          className="secondary"
-          disabled={adding || editing !== undefined}
-          onClick={() => edit(null)}
-        >
-          <Plus size={15} />
-          Add detail
-        </button>
+          {copies.size > 0 && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={showCopies}
+                onChange={(e) => toggleCopies(e.target.checked)}
+              />
+              Show duplicate details ({copies.size})
+            </label>
+          )}
+        </div>
+        <div className="row">
+          <button
+            className="secondary"
+            disabled={adding || editing !== undefined}
+            onClick={() => setAdding(true)}
+          >
+            <Plus size={15} />
+            Add job or project
+          </button>
+          <button
+            className="secondary"
+            disabled={adding || editing !== undefined}
+            onClick={() => edit(null)}
+          >
+            <Plus size={15} />
+            Add detail
+          </button>
+        </div>
       </div>
       {adding && (
         <ExperienceForm

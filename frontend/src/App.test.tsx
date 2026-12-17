@@ -134,10 +134,57 @@ afterEach(() => {
   cleanup();
   unlock("");
   calls.length = 0;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("My Profile", () => {
+  it("focuses adjacent role options on selected target roles", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    const targets = await screen.findByRole("combobox", {
+      name: "Target roles",
+    });
+    const adjacent = screen.getByRole("combobox", { name: "Adjacent roles" });
+
+    await user.click(adjacent);
+    expect(
+      screen.queryByRole("option", { name: "Registered Nurse" }),
+    ).toBeNull();
+
+    await user.type(targets, "Software Developer{Enter}");
+    await user.click(adjacent);
+    expect(
+      screen.getByRole("option", { name: "Software Engineer" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("option", { name: "Full-Stack Developer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("option", { name: "Registered Nurse" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("option", { name: "Software Developer" }),
+    ).toBeNull();
+
+    await user.type(adjacent, "nurse");
+    expect(
+      screen.queryByRole("option", { name: "Registered Nurse" }),
+    ).toBeNull();
+    await user.clear(adjacent);
+
+    await user.type(adjacent, "sre{ArrowDown}{Enter}");
+    await user.click(await button(/Save & continue/));
+    expect(
+      calls.find((c) => c.path === "/profile" && c.body)?.body,
+    ).toMatchObject({
+      preferences: { target_roles: ["Software Developer"] },
+      expanded_roles: {
+        adjacent: ["Site Reliability Engineer"],
+      },
+    });
+  });
+
   it("finds roles outside tech and offers adjacent choices from both targets", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -209,6 +256,63 @@ describe("My Profile", () => {
     expect(calls.some((c) => c.path.includes("centres"))).toBe(false);
   });
 
+  const startNote = vi.fn();
+  it.each([
+    { hidden: true, focused: true, timeout: false, notes: 2 },
+    { hidden: false, focused: false, timeout: false, notes: 2 },
+    { hidden: false, focused: true, timeout: false, notes: 2 },
+    { hidden: true, focused: false, timeout: true, notes: 0 },
+  ])(
+    "plays $notes notes after extraction (hidden=$hidden, focused=$focused, timeout=$timeout)",
+    async ({ hidden, focused, timeout, notes }) => {
+      const user = userEvent.setup();
+      startNote.mockClear();
+      // The app reuses its audio context across extractions.
+      vi.stubGlobal(
+        "AudioContext",
+        class {
+          state = "running";
+          currentTime = 0;
+          createOscillator() {
+            return {
+              frequency: {},
+              connect: vi.fn(),
+              start: startNote,
+              stop: vi.fn(),
+            };
+          }
+          createGain() {
+            return {
+              connect: vi.fn(),
+              gain: {
+                setValueAtTime: vi.fn(),
+                linearRampToValueAtTime: vi.fn(),
+                exponentialRampToValueAtTime: vi.fn(),
+              },
+            };
+          }
+        },
+      );
+      if (timeout)
+        responses["/intake/extractions/run"] = Response.json(
+          { detail: "Fast model timed out." },
+          { status: 504 },
+        );
+      render(<App />);
+      await user.click(await button(/Save & continue/));
+      await user.type(screen.getByLabelText("Full name"), "Alex");
+      await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
+      await user.click(await button("Preview redactions"));
+      await user.type(await screen.findByLabelText("Redacted text"), ".");
+      await user.click(screen.getByLabelText(/I reviewed/));
+      vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
+      vi.spyOn(document, "hasFocus").mockReturnValue(focused);
+      await user.click(await button("Extract experience & skills"));
+      if (timeout) await screen.findByText(/Fast model timed out/);
+      else await button("Add detail");
+      expect(startNote).toHaveBeenCalledTimes(notes);
+    },
+  );
   it("keeps the saved preview editable after a timed-out extraction", async () => {
     const user = userEvent.setup();
     responses["/connection"] = {
@@ -595,17 +699,24 @@ it("loads only auth, health and connection until explicit test and save", async 
   const submit = await button("Test & save");
   expect(submit.disabled).toBe(true);
   expect(screen.queryByRole("navigation")).toBeNull();
+  await user.click(await button("Add provider"));
+  const picker = screen.getByRole("dialog", { name: "Add a provider" });
   for (const name of [
-    "ChatGPT via Codex · Device code",
-    "ChatGPT direct · Browser callback",
-    "OpenAI API · API key",
+    /ChatGPT via Codex/,
+    /ChatGPT direct/,
+    /OpenAI API/,
+    /OpenCode Go/,
+    /OpenRouter/,
   ]) {
-    expect(screen.getByRole("option", { name })).toBeTruthy();
+    expect(within(picker).getByRole("button", { name })).toBeTruthy();
   }
+  await user.click(within(picker).getByRole("button", { name: "Close" }));
   expect(
     calls.every((c) => ["/healthz", "/me", "/connection"].includes(c.path)),
   ).toBe(true);
+  await user.click(await button("Configure OpenAI API"));
   await user.type(screen.getByLabelText(/API key/), "synthetic");
+  await user.click(await button("Done"));
   await user.click(await button("Use 20 requests per day"));
   expect(submit.disabled).toBe(true);
   await user.click(screen.getByRole("checkbox", { name: /I agree/ }));
@@ -635,6 +746,7 @@ it("drops old endpoint secrets and clears rates when switching providers", async
   render(<App />);
   await user.click(await button("Ops"));
   await user.click(await button("Model connection"));
+  await user.click(await button("Configure OpenAI API"));
   const key = await screen.findByLabelText<HTMLInputElement>(/API key/);
   expect(key.value).toBe("");
   await user.type(key, "temporary");
@@ -647,6 +759,7 @@ it("drops old endpoint secrets and clears rates when switching providers", async
   expect(
     screen.getByDisplayValue("https://opencode.ai/inference/openai/v1"),
   ).toBeTruthy();
+  await user.click(await button("Done"));
   expect(
     screen.getByLabelText<HTMLInputElement>("fast In USD per million tokens")
       .value,
@@ -735,13 +848,15 @@ it("uses Go subscription discovery and shows usage without API rates", async () 
   };
   const user = userEvent.setup();
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(
     await screen.findByLabelText("Provider"),
     "OpenCode Go",
   );
   await user.click(screen.getByLabelText(/API key/));
   await user.paste("synthetic");
-  await screen.findByText(/rolling 17%/);
+  await screen.findAllByText(/rolling 17%/);
+  await user.click(await button("Done"));
   expect(screen.queryByLabelText("fast In USD per million tokens")).toBeNull();
   await user.selectOptions(screen.getByLabelText("Fast model"), "flash");
   await user.selectOptions(screen.getByLabelText("Deep model"), "flash");
@@ -767,6 +882,7 @@ it("approves and forgets only this LAN address without starting OAuth", async ()
   responses["/connection"] = firstRun;
   responses[path] = { connected: false, lan_trusted: false };
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
   await screen.findByText(window.location.origin);
   for (const trust of [true, false]) {
@@ -796,6 +912,7 @@ it("shows the paste field with the server explanation when manual return is disa
     manual_problem: "Pasting is disabled. Check the proxy.",
   };
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
   await screen.findByText(/This tab has no active return link/);
   await user.click(await button("Continue with ChatGPT"));
@@ -820,6 +937,7 @@ it("returns the private callback only to the initiating slot", async () => {
   responses[path + "/callback"] = { received: true };
   responses["/connection/models"] = { models: [] };
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
   expect(
     screen.getByLabelText<HTMLInputElement>("ChatGPT return URL").disabled,
@@ -862,6 +980,7 @@ it("lists models on paste, shares rates and submits independent fast and deep se
   responses["/connection/models"] = catalog;
   const user = userEvent.setup();
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(
     await screen.findByLabelText("Provider"),
     "OpenCode Console",
@@ -869,6 +988,7 @@ it("lists models on paste, shares rates and submits independent fast and deep se
   await user.click(screen.getByLabelText(/API key/));
   await user.paste("synthetic");
   await screen.findByText(/3 models available/);
+  await user.click(await button("Done"));
   expect(calls.filter((c) => c.body)).toHaveLength(1);
   expect(calls.find((c) => c.path === "/connection/models")?.body).toEqual({
     llm_base_url: "https://opencode.ai/inference/openai/v1",
@@ -915,10 +1035,12 @@ it("waits for blur, supports refresh and leaves unknown prices blank", async () 
   responses["/connection/models"] = catalog;
   const user = userEvent.setup();
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.type(await screen.findByLabelText(/API key/), "synthetic");
   expect(calls.filter((c) => c.body)).toHaveLength(0);
   await user.tab();
   await screen.findByText(/3 models available/);
+  await user.click(await button("Done"));
   await user.click(screen.getByLabelText("Fast model"));
   await user.click(screen.getByRole("option", { name: /private-model/ }));
   expect(
@@ -929,6 +1051,7 @@ it("waits for blur, supports refresh and leaves unknown prices blank", async () 
     screen.getByLabelText<HTMLSelectElement>("Fast thinking").options.length,
   ).toBe(1);
   responses["/connection/models"] = { models: [catalog.models[0]] };
+  await user.click(await button("Configure OpenAI API"));
   await user.click(await button("Refresh models"));
   await screen.findByText(/1 model.*available/);
   expect(calls.filter((c) => c.body)).toHaveLength(2);
@@ -960,8 +1083,10 @@ it("ignores a late saved-key lookup after switching to keyless local", async () 
       ),
     ).toBe(true),
   );
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(screen.getByLabelText("Provider"), "Local");
   await screen.findByText(/1 model.*available/);
+  await user.click(await button("Done"));
   expect(calls.find((c) => c.body)?.body).toEqual({
     llm_base_url: "http://ollama:11434/v1",
     llm_keyless_local: true,
@@ -990,6 +1115,7 @@ it("assigns a single browser login to either task and keeps its catalog and cred
     manual_proof: "synthetic",
   };
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(await screen.findByLabelText("Provider"), "ChatGPT");
   await screen.findByText(/Use your eligible ChatGPT/);
   responses[path] = { connected: true, account: "Account 123" };
@@ -997,19 +1123,18 @@ it("assigns a single browser login to either task and keeps its catalog and cred
   await waitFor(() =>
     expect(screen.getAllByRole("option", { name: "Astra" })).toHaveLength(2),
   );
+  await user.click(await button("Done"));
   expect(replace).toHaveBeenCalledWith("https://auth.openai.com/mock");
   expect(screen.queryByText(/Use the same provider/)).toBeNull();
   await user.selectOptions(screen.getByLabelText("Deep model"), "astra");
   await user.selectOptions(screen.getByLabelText("Deep thinking"), "high");
   await user.click(await button("Add provider"));
   responses["/connection/models"] = catalog;
-  await user.selectOptions(
-    screen.getAllByLabelText("Provider").at(-1)!,
-    "OpenCode Console",
-  );
-  await user.click(screen.getByLabelText(/API key/));
+  await user.click(await button(/OpenCode Console/));
+  await user.click(await screen.findByLabelText(/API key/));
   await user.paste("synthetic-key");
   await screen.findByText(/3 models available/);
+  await user.click(await button("Done"));
   await user.selectOptions(screen.getByLabelText("Fast provider"), "p2");
   await user.type(
     screen.getByLabelText("Fast model"),
@@ -1104,6 +1229,7 @@ it("shows the local device QR and clears the temporary code on cancel and comple
     ],
   };
   render(<App />);
+  await user.click(await button("Configure OpenAI API"));
   await user.selectOptions(
     await screen.findByLabelText("Provider"),
     "Codex · Device code",
@@ -1149,4 +1275,29 @@ it("shows the local device QR and clears the temporary code on cancel and comple
   expect(screen.queryByRole("option", { name: "Listed model" })).toBeNull();
   expect(JSON.stringify(calls)).not.toContain("ABCD-1234");
   expect(calls.some((c) => c.path.includes("/chatgpt/"))).toBe(false);
+});
+
+it("adds, configures, and removes providers through pop-up dialogs with provider logos", async () => {
+  responses["/connection"] = { ...firstRun, max_daily_requests: 20 };
+  responses["/connection/models"] = catalog;
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await button("Add provider"));
+  const picker = screen.getByRole("dialog", { name: "Add a provider" });
+  expect(picker.querySelectorAll(".provider-logo svg").length).toBe(8);
+  await user.click(within(picker).getByRole("button", { name: /OpenRouter/ }));
+  const config = await screen.findByRole("dialog", { name: "OpenRouter" });
+  expect(config.querySelector(".provider-logo.tone-openrouter svg")).toBeTruthy();
+  await user.click(within(config).getByLabelText(/API key/));
+  await user.paste("or-key");
+  await within(config).findByText(/3 models available/);
+  await user.click(within(config).getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "Configure OpenRouter" }),
+  ).toBeTruthy();
+  await user.click(await button("Remove OpenAI API"));
+  expect(
+    screen.queryByRole("button", { name: "Configure OpenAI API" }),
+  ).toBeNull();
 });
