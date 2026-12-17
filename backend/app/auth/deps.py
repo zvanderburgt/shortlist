@@ -1,4 +1,4 @@
-"""Phase 1 authentication dependencies (Tailscale-first trusted_network + passcode stub)."""
+"""Authentication for the single-owner workspace."""
 
 from __future__ import annotations
 
@@ -24,8 +24,13 @@ async def get_current_user(
     """Resolve the active user based on configured AUTH_MODE.
 
     - trusted_network: Tailscale/localhost-only deployment; auto-seeds and returns default@local.
-    - passcode: Phase-1 minimal `.env` passcode gate (Argon2id login arrives in Phase 2).
+    - passcode: legacy .env passcode gate.
+    - password: Argon2id login with revocable HTTPS sessions.
     """
+    if settings.auth_mode == "password":
+        request.app.state.sessions.require(request)
+        return await ensure_default_user(db, email=settings.default_user_email)
+
     if settings.auth_mode == "trusted_network":
         return await ensure_default_user(db, email=settings.default_user_email)
 

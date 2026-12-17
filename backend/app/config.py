@@ -58,8 +58,9 @@ class Settings(BaseSettings):
     )
 
     # Auth
-    auth_mode: Literal["trusted_network", "passcode"] = "trusted_network"
+    auth_mode: Literal["trusted_network", "passcode", "password"] = "trusted_network"
     app_passcode: str | None = Field(default=None, repr=False)
+    app_password_hash: str = Field(default="", repr=False)
     default_user_email: str = "default@local"
 
     # LLM Gateway (OpenAI-compatible)

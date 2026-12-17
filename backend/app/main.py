@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -25,8 +26,11 @@ from app.api.jobs import router as jobs_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
 from app.api.sources import router as sources_router
+from app.api.uploads import router as uploads_router
 from app.api.variants import router as variants_router
 from app.auth.deps import get_current_user
+from app.auth.password import Sessions
+from app.auth.password import router as password_router
 from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.seed import ensure_default_user
@@ -139,6 +143,9 @@ def create_app() -> FastAPI:
             auth_mode=cfg.auth_mode,
         )
 
+    application.state.sessions = Sessions()
+    application.include_router(password_router)
+    application.state.import_lock = asyncio.Lock()
     application.state.extractions = Extractions()
     application.state.devices = Logins()
     application.include_router(device_router)
@@ -147,6 +154,7 @@ def create_app() -> FastAPI:
     application.include_router(connection_router)
     for router in (
         intake_router,
+        uploads_router,
         jobs_router,
         profile_router,
         sources_router,

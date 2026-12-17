@@ -186,6 +186,8 @@ function Preferences({
   profile: Profile;
   save: (p: Partial<Profile>) => void;
 }) {
+  const [guided, setGuided] = useState(false);
+  const [step, setStep] = useState(0);
   const p = profile.preferences;
   const [targets, setTargets] = useState(p.target_roles);
   const [locations, setLocations] = useState(p.target_locations);
@@ -200,6 +202,10 @@ function Preferences({
       className="stack"
       onSubmit={(e) => {
         e.preventDefault();
+        if (guided && step < 5) {
+          setStep(step + 1);
+          return;
+        }
         const f = new FormData(e.currentTarget);
         const get = (key: string) => String(f.get(key) || "").trim();
         const aliases: Record<string, string[]> = {};
@@ -232,7 +238,22 @@ function Preferences({
         });
       }}
     >
-      <div className="columns">
+      <div className="spread">
+        <small>
+          {guided
+            ? "Question " + (step + 1) + " of 6 · All questions are optional"
+            : "Set the preferences that matter to you."}
+        </small>
+        <button
+          className="secondary"
+          type="button"
+          onClick={() => setGuided(!guided)}
+        >
+          {guided ? "Show all preferences" : "Guide me through setup"}
+        </button>
+      </div>
+      <div className="stack" hidden={guided && step !== 0}>
+        <h3>What work would you like to do?</h3>
         <Choices
           label="Target roles"
           values={targets}
@@ -240,6 +261,38 @@ function Preferences({
           change={setTargets}
           placeholder="Try nurse, electrician or any job title"
         />
+        <small>
+          Choose a match or press Enter to add a custom entry. Remove selections
+          with ×.
+        </small>
+        <Choices
+          label="Adjacent roles"
+          values={adjacent}
+          options={roles}
+          change={setAdjacent}
+          placeholder="Optional related roles"
+        />
+        {recommended.length > 0 && (
+          <div>
+            <small>Suggested from your targets · select to include</small>
+            <div className="chips">
+              {recommended.map((r) => (
+                <button
+                  type="button"
+                  className="secondary"
+                  key={r}
+                  onClick={() => setAdjacent([...adjacent, r])}
+                >
+                  <Plus size={14} />
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+      <div className="stack" hidden={guided && step !== 1}>
+        <h3>Where could you commute?</h3>
         <Choices
           label="Preferred locations"
           values={locations}
@@ -247,70 +300,42 @@ function Preferences({
           change={setLocations}
           placeholder="Search cities or add your own"
         />
-      </div>
-      <small>
-        Choose a match or press Enter to add a custom entry. Remove selections
-        with ×.
-      </small>
-      <Choices
-        label="Adjacent roles"
-        values={adjacent}
-        options={roles}
-        change={setAdjacent}
-        placeholder="Optional related roles"
-      />
-      {recommended.length > 0 && (
-        <div>
-          <small>Suggested from your targets · select to include</small>
-          <div className="chips">
-            {recommended.map((r) => (
-              <button
-                type="button"
-                className="secondary"
-                key={r}
-                onClick={() => setAdjacent([...adjacent, r])}
-              >
-                <Plus size={14} />
-                {r}
-              </button>
-            ))}
+        <div className="columns">
+          <Hometown
+            initial={p.hometown ?? ""}
+            cities={cities}
+            locations={locations}
+          />
+          <div className="columns">
+            <label>
+              Soft radius
+              <input
+                type="number"
+                name="radius"
+                min="0.1"
+                max="10000"
+                step="any"
+                placeholder="30"
+                defaultValue={p.commute_radius ?? ""}
+              />
+            </label>
+            <label>
+              Measure
+              <select name="unit" defaultValue={p.commute_unit || "minutes"}>
+                <option value="minutes">Driving minutes</option>
+                <option value="km">Kilometres</option>
+              </select>
+            </label>
           </div>
         </div>
-      )}
-      <div className="columns">
-        <Hometown
-          initial={p.hometown ?? ""}
-          cities={cities}
-          locations={locations}
-        />
-        <div className="columns">
-          <label>
-            Soft radius
-            <input
-              type="number"
-              name="radius"
-              min="0.1"
-              max="10000"
-              step="any"
-              placeholder="30"
-              defaultValue={p.commute_radius ?? ""}
-            />
-          </label>
-          <label>
-            Measure
-            <select name="unit" defaultValue={p.commute_unit || "minutes"}>
-              <option value="minutes">Driving minutes</option>
-              <option value="km">Kilometres</option>
-            </select>
-          </label>
-        </div>
+        <small>
+          Set both hometown and radius for a soft preference. Offline city
+          centres give straight-line km or rough drive times. Longer trips stay
+          eligible. Unknown distances are neutral.
+        </small>
       </div>
-      <small>
-        Set both hometown and radius for a soft preference. Offline city centres
-        give straight-line km or rough drive times. Longer trips stay eligible.
-        Unknown distances are neutral.
-      </small>
-      <div className="columns">
+      <div className="stack" hidden={guided && step !== 2}>
+        <h3>Which work arrangements suit you?</h3>
         <fieldset>
           <legend>Work arrangement</legend>
           <div className="options">
@@ -327,29 +352,27 @@ function Preferences({
             ))}
           </div>
         </fieldset>
-        <label>
-          Minimum annual salary (CAD)
+        <label className="check">
           <input
-            type="text"
-            name="salary"
-            placeholder="85,000 or 85.5K"
-            defaultValue={p.min_salary_cad ?? ""}
+            type="checkbox"
+            name="remote"
+            defaultChecked={p.canada_remote_ok}
           />
+          Include remote roles open to candidates across Canada
         </label>
       </div>
-      <label className="check">
-        <input
-          type="checkbox"
-          name="remote"
-          defaultChecked={p.canada_remote_ok}
-        />
-        Include remote roles open to candidates across Canada
-      </label>
-      <details>
-        <summary>
-          More preferences <ChevronDown size={16} />
-        </summary>
+      <div className="stack" hidden={guided && step !== 3}>
+        <h3>What salary and seniority are you targeting?</h3>
         <div className="columns">
+          <label>
+            Minimum annual salary (CAD)
+            <input
+              type="text"
+              name="salary"
+              placeholder="85,000 or 85.5K"
+              defaultValue={p.min_salary_cad ?? ""}
+            />
+          </label>
           {(["min", "max"] as const).map((k) => (
             <label key={k}>
               {k === "min" ? "Minimum" : "Maximum"} seniority
@@ -366,42 +389,50 @@ function Preferences({
               </select>
             </label>
           ))}
-          <label>
-            Blocked companies
-            <input
-              name="blocked"
-              defaultValue={p.blocked_companies.join(", ")}
-            />
-          </label>
-          <label>
-            Blocked terms
-            <input name="terms" defaultValue={p.blocked_terms.join(", ")} />
-          </label>
-          <label>
-            Dealbreakers
-            <input
-              name="dealbreakers"
-              defaultValue={p.dealbreakers.join(", ")}
-            />
-          </label>
-          <label>
-            Skill aliases
-            <textarea
-              name="aliases"
-              placeholder="Postgres = PostgreSQL, PG"
-              defaultValue={Object.entries(profile.skill_aliases)
-                .map(([n, a]) => n + " = " + a.join(", "))
-                .join("\n")}
-            />
-            <small>
-              One group per line. Separate alternatives with commas.
-            </small>
-          </label>
         </div>
-      </details>
+      </div>
+      <div className="stack" hidden={guided && step !== 4}>
+        <h3>What would rule out a job?</h3>
+        <label>
+          Blocked companies
+          <input name="blocked" defaultValue={p.blocked_companies.join(", ")} />
+        </label>
+        <label>
+          Blocked terms
+          <input name="terms" defaultValue={p.blocked_terms.join(", ")} />
+        </label>
+        <label>
+          Dealbreakers
+          <input name="dealbreakers" defaultValue={p.dealbreakers.join(", ")} />
+        </label>
+      </div>
+      <div className="stack" hidden={guided && step !== 5}>
+        <h3>Which names describe the same skill?</h3>
+        <label>
+          Skill aliases
+          <textarea
+            name="aliases"
+            placeholder="Postgres = PostgreSQL, PG"
+            defaultValue={Object.entries(profile.skill_aliases)
+              .map(([n, a]) => n + " = " + a.join(", "))
+              .join("\n")}
+          />
+          <small>One group per line. Separate alternatives with commas.</small>
+        </label>
+      </div>
       <div className="end">
+        {guided && step > 0 && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setStep(step - 1)}
+          >
+            Back
+          </button>
+        )}
         <button>
-          Save & continue <ArrowRight size={17} />
+          {guided && step < 5 ? "Next question" : "Save & continue"}{" "}
+          <ArrowRight size={17} />
         </button>
       </div>
     </form>
@@ -414,6 +445,7 @@ function Intake({
   run,
   done,
 }: Omit<Props, "next"> & { done: () => void }) {
+  const [fileName, setFileName] = useState("");
   const [elapsed, setElapsed] = useState<number>();
   const [draft, set] = useState<Preview>(),
     [confirmed, confirm] = useState(false);
@@ -456,7 +488,7 @@ function Intake({
                 );
             }}
           >
-            <option value="">Paste a new resume</option>
+            <option value="">Import or paste a new resume</option>
             {data.docs.map((d) => (
               <option key={d.source_doc_id} value={d.source_doc_id}>
                 {docName(d)}
@@ -474,11 +506,12 @@ function Intake({
               const result = await api<Preview>("/intake/scrub-preview", {
                 raw_text: text,
                 full_name: name,
-                filename: "Resume " + (data.docs.length + 1),
+                filename: fileName || "Resume " + (data.docs.length + 1),
               });
               change(result);
               patch({ docs: [result, ...data.docs] });
               setText("");
+              setFileName("");
               setName("");
             });
           }}
@@ -493,6 +526,56 @@ function Intake({
               placeholder="As it appears on your resume"
             />
           </label>
+          {!text && (
+            <label>
+              Import PDF or DOCX
+              <input
+                type="file"
+                accept=".pdf,.docx"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (!file) return;
+                  run("Reading resume locally", async () => {
+                    if (file.size > 5 * 1024 ** 2)
+                      throw new ApiError(
+                        413,
+                        "Choose a PDF or DOCX up to 5 MiB.",
+                      );
+                    const result = await api<{ text: string }>(
+                      "/intake/read-file",
+                      file,
+                    );
+                    setText(result.text);
+                    setFileName(file.name.slice(0, 255));
+                  });
+                }}
+              />
+              <small>
+                Up to 5 MiB · Text PDFs up to 30 pages. You can also paste
+                below.
+              </small>
+            </label>
+          )}
+          {fileName && text && (
+            <div className="inset">
+              <strong>{fileName}</strong>
+              <p>
+                Check column order and missing text before previewing. Only the
+                text you review is saved.
+              </p>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setFileName("");
+                  setText("");
+                }}
+              >
+                Clear import
+              </button>
+            </div>
+          )}
           <label>
             Resume text
             <textarea
@@ -500,7 +583,10 @@ function Intake({
               required
               maxLength={200000}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (!e.target.value) setFileName("");
+              }}
               placeholder="Paste a regular resume or a detailed career document. Plain text is fine."
             />
           </label>

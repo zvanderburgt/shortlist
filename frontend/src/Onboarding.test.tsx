@@ -1,0 +1,122 @@
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { ProfilePage } from "./Profile";
+import { App } from "./App";
+import { Data } from "./api";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it("keeps edits across questions and imports text before saving or extracting", async () => {
+  const user = userEvent.setup();
+  const profile = {
+    version: 1,
+    preferences: {
+      target_roles: [],
+      target_locations: [],
+      work_modes: [],
+      blocked_terms: [],
+      blocked_companies: [],
+      dealbreakers: [],
+      canada_remote_ok: true,
+    },
+    expanded_roles: {},
+    skill_aliases: {},
+  };
+  const request = vi.fn(async (path: string, _init: RequestInit) => {
+    if (path === "/api/profile") return Response.json(profile);
+    if (path === "/api/intake/read-file")
+      return Response.json({ text: "Imported text" });
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", request);
+  vi.stubGlobal("scrollTo", vi.fn());
+  render(
+    <ProfilePage
+      data={{ profile, locations: [], docs: [], claims: [] } as unknown as Data}
+      patch={vi.fn()}
+      run={(_, fn) => void fn()}
+      next={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByText("Guide me through setup"));
+  const next = () => user.click(screen.getByText("Next question"));
+  await next();
+  await next();
+  await next();
+  await user.type(screen.getByLabelText("Minimum annual salary (CAD)"), "85K");
+  await next();
+  await user.click(screen.getByText("Back"));
+  expect(screen.getByDisplayValue("85K")).toBeTruthy();
+  await next();
+  await next();
+  await user.click(screen.getByText(/Save & continue/));
+  expect(
+    JSON.parse(String(request.mock.calls[0][1].body)).preferences
+      .min_salary_cad,
+  ).toBe("85K");
+  const file = new File(["sample"], "resume.pdf", { type: "application/pdf" });
+  await user.upload(await screen.findByLabelText(/Import PDF or DOCX/), file);
+  expect(await screen.findByDisplayValue("Imported text")).toBeTruthy();
+  expect(request.mock.calls[1][1].body).toBe(file);
+  await user.type(screen.getByLabelText("Resume text"), " edited");
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("uses the server challenge to sign in and revokes the session on lock", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("location", new URL("https://shortlist.example"));
+  let signed = false;
+  const request = vi.fn(async (path: string, _init: RequestInit) => {
+    if (path === "/api/auth/login" || path === "/api/auth/logout") {
+      signed = path.endsWith("login");
+      return new Response(null, { status: 204 });
+    }
+    if (path === "/api/me" && !signed)
+      return Response.json(
+        { detail: "Sign in" },
+        { status: 401, headers: { "WWW-Authenticate": "ShortlistPassword" } },
+      );
+    if (path === "/api/me") return Response.json({ auth_mode: "password" });
+    if (path === "/api/connection") return Response.json({ ready: true });
+    if (path === "/api/profile")
+      return Response.json({
+        version: 1,
+        preferences: {
+          target_roles: [],
+          target_locations: [],
+          work_modes: [],
+          blocked_terms: [],
+          blocked_companies: [],
+          dealbreakers: [],
+        },
+        expanded_roles: {},
+        skill_aliases: {},
+      });
+    if (path.includes("llm-usage"))
+      return Response.json({
+        daily_cost_usd: "0",
+        daily_usd_cap: "2",
+        daily_tokens: 0,
+        daily_requests: 0,
+        recent_runs: [],
+      });
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", request);
+  render(<App />);
+  await user.type(await screen.findByLabelText("Password"), "example");
+  await user.click(screen.getByText("Unlock"));
+  await user.click(await screen.findByText("Lock"));
+  await screen.findByLabelText("Password");
+  expect(signed).toBe(false);
+  expect(
+    request.mock.calls.every(
+      ([, options]) =>
+        !new Headers(options.headers).has("X-Shortlist-Passcode"),
+    ),
+  ).toBe(true);
+});

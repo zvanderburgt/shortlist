@@ -162,6 +162,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public passwordRequired = false,
   ) {
     super(message);
   }
@@ -180,10 +181,18 @@ export async function api<T>(
     method,
     signal,
     headers: {
+      "X-Shortlist-Client": "web",
       ...(passcode ? { "X-Shortlist-Passcode": passcode } : {}),
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(body !== undefined
+        ? {
+            "Content-Type":
+              body instanceof Blob
+                ? "application/octet-stream"
+                : "application/json",
+          }
+        : {}),
     },
-    body: JSON.stringify(body),
+    body: body instanceof Blob ? body : JSON.stringify(body),
     cache: "no-store",
     mode: "same-origin",
     redirect: "error",
@@ -201,13 +210,18 @@ export async function api<T>(
       : value?.detail;
     throw new ApiError(
       res.status,
-      res.status === 429 && !String(detail).includes("ChatGPT")
-        ? path === "/connection"
-          ? detail || "Test budget reached. Review the limits."
-          : "Model budget reached. Review limits in Ops before trying again."
-        : res.status === 401
-          ? "Enter your workspace passcode."
-          : detail || "Unable to load workspace. Check the API connection.",
+      path.startsWith("/auth/")
+        ? detail || "Sign-in failed."
+        : res.headers.get("WWW-Authenticate") === "ShortlistPassword"
+          ? "Sign in to Shortlist."
+          : res.status === 429 && !String(detail).includes("ChatGPT")
+            ? path === "/connection"
+              ? detail || "Test budget reached. Review the limits."
+              : "Model budget reached. Review limits in Ops before trying again."
+            : res.status === 401
+              ? "Enter your workspace passcode."
+              : detail || "Unable to load workspace. Check the API connection.",
+      res.headers.get("WWW-Authenticate") === "ShortlistPassword",
     );
   }
   return value;

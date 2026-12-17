@@ -21,10 +21,9 @@ Browser (Tailscale / LAN)
 - **Backend (`backend/`):** Python 3.12+, FastAPI, async SQLAlchemy 2, Alembic, Pydantic v2, `structlog` (with secret/PII log scrubbing).
 - **Database:** PostgreSQL 16 + `pgvector` tuned for low RAM (`shared_buffers=96MB`, `max_connections=30`).
 - **LLM Gateway (`backend/app/llm/`):** Independent Fast and Deep routes using ChatGPT plan access or an OpenAI-compatible client (OpenCode Console, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
-- **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** Paste-first intake with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
+- **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** PDF, DOCX and pasted text with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
-- **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional `.env` `AUTH_MODE=passcode` support (Argon2id login arrives in Phase 2).
-- **Coming in Phase 2:** PDF/DOCX parsing, guided onboarding and stronger login.
+- **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional Argon2id password login over HTTPS and legacy passcode support.
 
 ## Start Shortlist
 
@@ -363,10 +362,47 @@ the original key volume. For a lost key, restore the matching private key
 from backup with mode 0600 and API user ownership, or reconnect. Return to
 `main` and review the database selection before any further upgrade.
 
+### Test an upgrade backup
+
+Run this from the project directory with `backup` set to the private backup
+directory printed during upgrade. Use a trusted dump and allow disk space for a
+second database. The script creates a temporary database, restores the dump,
+checks its revision, prints counts and drops only the test database on exit.
+Compare the counts with the expected snapshot. This checks database recovery
+only. Keep the matching provider key and environment file separately and verify
+provider access during a full recovery.
+
+```sh
+docker compose exec -T postgres sh -c "$(cat scripts/test-restore.sh)" < "$backup/db.dump"
+```
+
+### Optional password login
+
+The default private-network mode still works over Tailscale HTTP. Keep access
+restricted to the owner. To add a password, first put Shortlist behind HTTPS
+(for example Tailscale Serve) and run this in your upgraded project directory.
+
+```sh
+docker compose exec api python -m app.auth.password
+```
+
+Enter a 15–512 character password twice. Copy the generated `APP_PASSWORD_HASH`
+line into your private `.env`, set `AUTH_MODE=password`, and run `./start.sh`.
+Keep `DEFAULT_USER_EMAIL` unchanged to retain your workspace. Visit the HTTPS
+URL. The login form will stay disabled over HTTP. To reset the password,
+generate a replacement hash and recreate the API with the updated settings.
+
+This mode uses a single owner, Argon2id verification and a limit of five
+failed attempts per minute across the API. The browser gets a Secure, HttpOnly,
+SameSite=Strict cookie. Sessions expire after 12 hours or an API restart.
+**Lock** revokes the current session. Run the standard single API process.
+Existing `AUTH_MODE=passcode` installations can continue using their passcode.
+
 ### Use the workspace
 
 1. **My Profile** — Set roles, locations, work arrangements and pay.
-   Expand More preferences for seniority, aliases and exclusions. Paste a resume
+   Choose **Guide me through setup** for six questions, or edit everything on one page.
+   Paste a resume or import a PDF or DOCX under **Resume Import**
    and check the local contact header. Edit the preview and confirm the exact
    text before extraction. Every edit clears consent.
 2. Confirm individual details under **Experience & Skills**. Edits need another review. Use **Add detail**
@@ -686,6 +722,14 @@ metrics, duplicated bullets and incorrect employers. Live latency varies by prov
 with synthetic input and simulate provider responses.
 
 ### Resume extraction and timeouts
+
+Files are read locally on your server in a separate process. The binary file
+is discarded. Correct reading order and check for missing content in the
+editable text before selecting **Preview redactions**. That step saves the
+reviewed source text and filename. Only confirmed redacted text goes to extraction.
+The limit is 5 MiB and 200,000 characters. Text PDFs can have up to 30 pages.
+Scans need OCR elsewhere. DOCX import reads paragraphs, tables, text boxes,
+headers and footers. Complex layouts can change order. Paste is always available.
 
 Extraction follows the saved Fast thinking setting in **Ops → Model connection**.
 You can paste a conventional resume or a detailed career document. Both plain

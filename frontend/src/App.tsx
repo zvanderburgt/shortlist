@@ -81,7 +81,10 @@ export function App() {
     try {
       await fn();
     } catch (e) {
-      if (e instanceof ApiError && e.status === 401) lock();
+      if (e instanceof ApiError && e.status === 401) {
+        if (e.passwordRequired) setAuth("password");
+        lock();
+      }
       if (e instanceof ApiError && e.status === 428) {
         setData(undefined);
         try {
@@ -103,8 +106,9 @@ export function App() {
       if (data) void updateUsage().catch(() => {});
     }
   };
-  function load() {
+  function load(password?: string) {
     run("Opening workspace", async () => {
+      if (password !== undefined) await api("/auth/login", { password });
       const me = await api<{ auth_mode: string }>("/me");
       setAuth(me.auth_mode);
       setLocked(false);
@@ -154,6 +158,7 @@ export function App() {
         }}
       />
     );
+  const passwordMode = auth === "password";
   if (!data)
     return (
       <main className="gate">
@@ -163,16 +168,23 @@ export function App() {
           {error && <p role="alert">{error}</p>}
           {busy ? (
             <p role="status">{busy}…</p>
+          ) : locked && passwordMode && location.protocol !== "https:" ? (
+            <p>Open Shortlist over HTTPS to use password sign-in.</p>
           ) : locked ? (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                unlock(String(new FormData(e.currentTarget).get("pass")));
+                const value = String(new FormData(e.currentTarget).get("pass"));
+                if (passwordMode) {
+                  load(value);
+                  return;
+                }
+                unlock(value);
                 load();
               }}
             >
               <label>
-                Passcode
+                {passwordMode ? "Password" : "Passcode"}
                 <input
                   name="pass"
                   required
@@ -183,7 +195,7 @@ export function App() {
               <button>Unlock</button>
             </form>
           ) : (
-            <button onClick={load}>Try again</button>
+            <button onClick={() => load()}>Try again</button>
           )}
         </div>
       </main>
@@ -257,8 +269,19 @@ export function App() {
               <LockKeyhole size={14} />
               Private workspace
             </span>
-            {auth === "passcode" && (
-              <button className="ghost" onClick={lock} disabled={!!busy}>
+            {(auth === "passcode" || passwordMode) && (
+              <button
+                className="ghost"
+                onClick={() =>
+                  passwordMode
+                    ? run("Signing out", async () => {
+                        await api("/auth/logout", {});
+                        lock();
+                      })
+                    : lock()
+                }
+                disabled={!!busy}
+              >
                 <LogOut size={16} />
                 Lock
               </button>
