@@ -336,7 +336,8 @@ describe("Experience", () => {
     await screen.findByText(/Fast model timed out/);
     expect(screen.queryByLabelText(/Skip DeepSeek thinking/)).toBeNull();
     expect(
-      screen.getByText(/DeepSeek reasoning and extracted details/).textContent,
+      screen.getByText(/Shortlist reserves .* tokens per attempt for DeepSeek/)
+        .textContent,
     ).toContain("420 seconds");
     expect(
       screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,

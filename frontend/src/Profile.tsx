@@ -862,11 +862,10 @@ function Intake({
           </details>
           {data.highClaimLimits && (
             <p className="info">
-              DeepSeek reasoning and extracted details share up to{" "}
-              {data.highClaimLimits.tokens.toLocaleString()} output tokens per
-              attempt. Shortlist will wait up to {data.highClaimLimits.seconds}{" "}
-              seconds. For faster extraction, choose Low under Ops → Model
-              connection.
+              Shortlist reserves {data.highClaimLimits.tokens.toLocaleString()}{" "}
+              tokens per attempt for DeepSeek reasoning and extracted details.
+              Shortlist will wait up to {data.highClaimLimits.seconds} seconds.
+              For faster extraction, choose Low under Ops → Model connection.
             </p>
           )}
           <label className="check">

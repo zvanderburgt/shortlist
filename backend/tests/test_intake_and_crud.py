@@ -469,14 +469,14 @@ async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code
 @pytest.mark.parametrize(
     "reason,content,tokens",
     [
-        (None, '{"claims":[', 16384),
-        (None, None, 16384),
+        (None, '{"claims":[', 12000),
+        (None, None, 12000),
         ("length", "", 8000),
         (
             "stop",
             '{"claims":[{"category":"skill","claim_text":"Python",'
             '"employer_or_context":"General Skills","date_range":null}]}',
-            16384,
+            20000,
         ),
     ],
 )
@@ -485,6 +485,8 @@ async def test_go_claim_output_limit_and_saved_thinking(test_env, reason, conten
     settings.llm_base_url = GO_URL
     settings.llm_fast_model = "deepseek-v4.1-flash"
     settings.llm_fast_thinking = "low"
+    if reason is None:
+        settings.llm_extract_claims_tokens = 12000
     async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
         route = router.post(GO_URL + "/chat/completions").respond(
             200,
@@ -510,7 +512,11 @@ async def test_go_claim_output_limit_and_saved_thinking(test_env, reason, conten
         assert route.call_count == 1
         payload = json.loads(route.calls[0].request.content)
         assert "thinking" not in payload
-        assert payload["reasoning_effort"] == "low" and payload["max_tokens"] == 16384
+        assert payload["reasoning_effort"] == "low"
+        if reason is None:
+            assert payload["max_tokens"] == 12000
+        else:
+            assert "max_tokens" not in payload and "max_completion_tokens" not in payload
         assert settings.llm_fast_thinking == "low"
         (run,) = (await client.get("/api/ops/llm-usage")).json()["recent_runs"]
         assert run["output_tokens"] == tokens
@@ -650,12 +656,14 @@ async def test_go_flash_extra_reasoning_space_and_budget(test_env, mode, blocked
         assert result.status_code == 201 and route.call_count == 1
         request = route.calls[0].request
         payload = json.loads(request.content)
-        assert payload["max_tokens"] == 32768 and payload["reasoning_effort"] == mode
+        assert "max_tokens" not in payload and "max_completion_tokens" not in payload
+        assert payload["reasoning_effort"] == mode
         assert request.extensions["timeout"]["read"] == 420
         assert settings.llm_extract_claims_tokens == 16384
         usage = (await client.get("/api/ops/llm-usage")).json()
         (run,) = usage["recent_runs"]
         assert run["diagnostics"]["output_limit"] == 32768
+        assert run["diagnostics"]["reservation_only"] is True
         assert run["diagnostics"]["visible_tokens"] == 4330
         assert usage["daily_tokens"] == 23221
 

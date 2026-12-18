@@ -8,7 +8,7 @@ from decimal import Decimal, DecimalException
 
 import httpx
 
-from app.config import Settings
+from app.config import DEFAULT_CLAIM_RESERVATION, Settings
 from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, GO_URL
 
 PROVIDERS = {
@@ -49,7 +49,7 @@ def high_claim_limits(cfg: Settings) -> tuple[int, float] | None:
     tokens = cfg.llm_extract_claims_tokens
     seconds = cfg.claim_extraction_timeout_seconds
     return (
-        cfg.llm_go_high_claims_tokens or (32768 if tokens == 16384 else tokens),
+        cfg.llm_go_high_claims_tokens or (32768 if tokens == DEFAULT_CLAIM_RESERVATION else tokens),
         cfg.go_high_claims_timeout_seconds or (420 if seconds == 240 else seconds),
     )
 
