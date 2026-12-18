@@ -29,6 +29,8 @@ Pair status colour with words. Use `.status-pill` with `.status-ready`, `.status
 
 ## Layout and spacing
 
+Use `.scenic-header` with a decorative `Trail` scene for a compact section introduction, as in Digest and Sources. Keep controls outside the illustration so focus outlines stay visible. Reserve the larger `.hero` for My Profile.
+
 Choose the container first. Let its `gap` do the work rather than adding margins to every child.
 
 | Relationship | Use | Desktop spacing |

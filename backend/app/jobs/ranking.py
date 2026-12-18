@@ -30,6 +30,7 @@ from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError, LLMRequestError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.openai_compat import OpenAICompatClient
+from app.llm.plan import PlanError
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema
 
@@ -348,16 +349,33 @@ def discovery_client(factory, cfg):
 
 
 FAST_BATCH = 8
+FAST_TIMEOUT = 120.0
+MAX_FAST_TIMEOUT = 180.0
+SLICE_SECONDS = 90
+MAX_FAILURE_STREAK = 5
+
+
+def is_fatal_error(exc: Exception) -> bool:
+    return (isinstance(exc, LLMRequestError) and exc.status_code in {401, 403, 404}) or (
+        isinstance(exc, PlanError) and exc.status_code in {401, 403, 422, 428}
+    )
+
+
+def is_timeout(exc: Exception) -> bool:
+    return isinstance(exc, TimeoutError) or (
+        isinstance(exc, LLMRequestError) and exc.error_code == "timeout"
+    )
 
 
 async def score_pending(factory, owner, candidates, ctx, cfg, report, started, today, progress):
     client = discovery_client(factory, cfg)
-    skipped = set(progress.get("timeouts", []))
+    skipped = set(progress.get("skipped", progress.get("timeouts", [])))
     attempts = 0
+    call_timeout = min(max(cfg.llm_timeout_seconds, FAST_TIMEOUT), MAX_FAST_TIMEOUT)
     for candidate in candidates:
         if str(candidate.uid) in skipped:
             continue
-        if attempts >= FAST_BATCH or (attempts and time.monotonic() - started >= 25):
+        if attempts >= FAST_BATCH or (attempts and time.monotonic() - started >= SLICE_SECONDS):
             report["resume"] = True
             return
         async with factory() as db:
@@ -376,24 +394,26 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
         else:
             attempts += 1
             try:
-                async with asyncio.timeout(40):
+                async with asyncio.timeout(call_timeout + 15):
                     facts = await extraction.extract(
-                        restore_posting(posting), owner, client, cfg.llm_fast_model, timeout=35
+                        restore_posting(posting),
+                        owner,
+                        client,
+                        cfg.llm_fast_model,
+                        timeout=call_timeout,
                     )
             except BudgetExceededError:
                 report["fallback"] = "budget"
                 return
             except Exception as exc:
-                if isinstance(exc, TimeoutError) or (
-                    isinstance(exc, LLMRequestError) and exc.error_code == "timeout"
-                ):
-                    progress.setdefault("timeouts", []).append(str(candidate.uid))
-                    progress["streak"] = progress.get("streak", 0) + 1
-                    if progress["streak"] < 3:
-                        continue
-                    report["fallback"] = "repeated_timeouts"
-                else:
+                if is_fatal_error(exc):
                     report["fallback"] = "fast_unavailable"
+                    return
+                progress.setdefault("skipped", []).append(str(candidate.uid))
+                progress["streak"] = progress.get("streak", 0) + 1
+                if progress["streak"] < MAX_FAILURE_STREAK:
+                    continue
+                report["fallback"] = "repeated_timeouts" if is_timeout(exc) else "fast_unavailable"
                 return
             progress["streak"] = 0
             report["computed"] += 1
@@ -531,7 +551,11 @@ async def rank(factory, owner, settings=None, *, unranked_only=False, progress=N
             if progress is None:
                 progress = {}
             await score_pending(factory, owner, pending, ctx, cfg, report, started, today, progress)
-            if progress.get("timeouts") and not report.get("resume") and report["pending"]:
-                report.setdefault("fallback", "timed_out_jobs")
+            if (
+                (progress.get("skipped") or progress.get("timeouts"))
+                and not report.get("resume")
+                and report["pending"]
+            ):
+                report.setdefault("fallback", "skipped_jobs")
     report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return report

@@ -1,4 +1,5 @@
 import { Bookmark, ChevronDown, RotateCcw } from "lucide-react";
+import { JobDescription } from "./JobDescription";
 import { DiscoveryHistory } from "./DiscoveryHistory";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useState } from "react";
@@ -812,7 +813,7 @@ export function Inbox({
                         )
                       ))}
                   </div>
-                  <p style={{ overflowWrap: "anywhere" }}>{p.description}</p>
+                  {expanded[id] && <JobDescription text={p.description} />}
                 </div>
               </details>
             </article>

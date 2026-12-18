@@ -19,7 +19,7 @@ from app.jobs.sources import CATALOG, Preferences, Schedule
 
 HEALTH_KEY = "shortlist:worker:health"
 ACTIVE = ("queued", "running")
-JOB_TIMEOUT = 90
+JOB_TIMEOUT = 300
 
 
 def selected(prefs: Preferences):
@@ -344,7 +344,7 @@ async def check_sources(ctx, run_id: str):
             if resume:
                 return
     # Rank saved listings even if a remote source is temporarily unavailable.
-    # A Fast slice can take up to 65s. Start a fresh worker slice after a slow fetch.
+    # A Fast slice can take up to 285s. Start a fresh worker slice after a slow fetch.
     previous = report.get("ranking", {})
     try:
         if time.monotonic() > deadline - 30 and await fast_enabled(factory, owner):

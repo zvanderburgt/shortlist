@@ -178,9 +178,10 @@ async def test_resume_by_url_and_feed_schedule(test_env, monkeypatch):
         async with factory.begin() as db:
             row = await db.get(DiscoveryRun, uid)
             assert [result["target"] for result in row.report["results"]] == [A.url]
-            assert await pending(db, row.started_at.replace(tzinfo=UTC) + timedelta(minutes=3)) == [
-                (uid, 1)
-            ]
+            assert await pending(
+                db,
+                row.started_at.replace(tzinfo=UTC) + timedelta(seconds=discovery.JOB_TIMEOUT + 35),
+            ) == [(uid, 1)]
         await check_sources(ctx, str(uid))
         assert calls == [A.url, B.url, B.url, feed.url]
 

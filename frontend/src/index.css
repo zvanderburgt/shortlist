@@ -236,13 +236,29 @@ header.spread {
   display: grid;
   gap: 20px;
 }
-.hero {
+.hero,
+.scenic-header {
   isolation: isolate;
   position: relative;
   overflow: hidden;
+  background: linear-gradient(105deg, #e2f0e5, #dcefe4 52%, #c2e4db);
+}
+.scenic-header {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  padding: 20px 44% 20px 24px;
+  min-height: 130px;
+  border-radius: 12px;
+}
+.scenic-header .trail {
+  width: 49%;
+  height: auto;
+  max-width: 365px;
+}
+.hero {
   display: flex;
   align-items: center;
-  background: linear-gradient(105deg, #e2f0e5, #dcefe4 52%, #c2e4db);
   min-height: 195px;
   border-radius: 20px;
   padding: 30px 36px;
@@ -633,6 +649,13 @@ iframe {
   .columns {
     grid-template-columns: 1fr;
   }
+  .scenic-header {
+    padding: 16px 16px 92px;
+  }
+  .scenic-header .trail {
+    width: 255px;
+    max-width: 100%;
+  }
   .hero {
     padding: 21px 21px 115px;
     align-items: flex-start;
@@ -930,6 +953,51 @@ dialog.delete-claims {
 }
 .review-job .info p {
   margin-block: 8px;
+}
+
+.job-facts:not(:empty) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 14px;
+  margin-block: 18px;
+  overflow-wrap: anywhere;
+}
+.job-facts dt {
+  text-transform: capitalize;
+  color: var(--muted);
+  font-size: 13px;
+}
+.job-facts dd,
+.job-description h4 {
+  font-weight: 650;
+}
+.job-description {
+  border-top: 1px solid var(--border);
+  padding-top: 18px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.job-description h4 {
+  color: var(--green);
+  margin-top: 18px;
+}
+.job-description > div {
+  max-width: 76ch;
+}
+.job-description p {
+  font: inherit;
+  color: inherit;
+  margin-top: 10px;
+}
+.job-description ul {
+  list-style: disc;
+  padding-left: 1.4em;
+}
+.job-description li {
+  margin-top: 6px;
+}
+.job-description li::marker {
+  color: var(--green);
 }
 
 /* Providers & Model Connection UI */
@@ -1242,6 +1310,17 @@ dialog.provider-dialog-wide {
 }
 
 .section-switch,
+.digest-list {
+  padding-top: 12px;
+}
+.digest-match {
+  display: grid;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+.digest-match .spread > span {
+  margin-left: auto;
+}
 .digest-actions,
 .digest-totals {
   display: flex;
