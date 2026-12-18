@@ -19,12 +19,20 @@ type Activity = {
     id: string;
     trigger: "scheduled" | "manual" | "ranking";
     queued_at: string;
-    status: "queued" | "running" | "completed" | "failed";
+    status: "queued" | "running" | "completed" | "partial" | "failed";
     attempts: number;
     report:
       | {
           kind: "discovery";
+          preview?: boolean;
+          resume_daily?: boolean;
           ranking?: {
+            top_titles?: string[];
+            selected?: number;
+            deferred?: number;
+            requests?: number;
+            screening_error?: string;
+            cap?: string;
             count?: number;
             mode?: string;
             pending?: number;
@@ -60,6 +68,10 @@ type Activity = {
 };
 
 const fallback: Record<string, string> = {
+  stopped:
+    "Stopped. Completed scores are saved. Choose Rank unranked jobs to continue.",
+  rate_limited:
+    "The provider rate-limited Fast. Wait for the provider limit to reset before retrying.",
   budget:
     "Discovery or workspace limit reached. Unscored jobs stay pending until the next run.",
   skipped_jobs:
@@ -71,10 +83,19 @@ const fallback: Record<string, string> = {
   fast_unavailable:
     "Fast could not finish scoring. Check the connection in Ops, then choose Rank unranked jobs to continue.",
   profile_changed:
-    "Your profile changed during ranking. Choose Rank existing jobs to apply the latest changes.",
+    "Your profile or scoring settings changed. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
 };
+const capNames: Record<string, string> = {
+  discovery_daily: "Discovery daily requests or cost",
+  max_daily_requests: "Workspace daily requests",
+  max_daily_tokens: "Workspace daily tokens",
+  daily_usd_cap: "Workspace daily cost",
+  monthly_usd_cap: "Workspace monthly cost",
+  discovery_disabled: "Fast scoring disabled",
+};
 const errors: Record<string, string> = {
+  stop_requested: "Stopping after the current request…",
   all_failed: "All sources failed. Expand the results for details.",
   no_enabled_sources:
     "Enable a source and follow a company if using followed-only mode.",
@@ -338,6 +359,22 @@ export function Discovery({
         always your choice.
       </p>
       <Matching run={run} />
+      <p>
+        Preview saved screening settings in Recent runs without spending Fast
+        requests or changing scores. First use downloads the local model.
+      </p>
+      <button
+        className="secondary"
+        disabled={active && !failed}
+        onClick={() =>
+          run("Queueing screening preview", async () => {
+            await api("/sources/rank?preview=true", undefined, "POST");
+            refresh((v) => v + 1);
+          })
+        }
+      >
+        Preview screening
+      </button>
       <div className="end">
         {[false, true].map((unrankedOnly) => (
           <button
@@ -466,32 +503,83 @@ export function Discovery({
         <div key={r.id} className="inset">
           <div className="spread">
             <strong>
-              {r.trigger === "ranking"
-                ? "Ranking"
-                : r.trigger === "manual"
-                  ? "Manual"
-                  : "Scheduled"}{" "}
+              {r.report?.kind === "discovery" && r.report.preview
+                ? "Screening preview"
+                : r.trigger === "ranking"
+                  ? "Ranking"
+                  : r.trigger === "manual"
+                    ? "Manual"
+                    : "Scheduled"}{" "}
               · {r.status}
             </strong>
             {date(r.queued_at)}
           </div>
           {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
+          {(r.status === "queued" || r.status === "running") &&
+            r.report?.kind === "discovery" &&
+            !r.report.preview &&
+            (r.trigger === "ranking" || r.report.ranking) &&
+            !r.error_code && (
+              <button
+                className="secondary"
+                onClick={() =>
+                  run("Stopping ranking", async () => {
+                    await api(`/sources/runs/${r.id}/stop`, undefined, "POST");
+                    refresh((v) => v + 1);
+                  })
+                }
+              >
+                Stop ranking
+              </button>
+            )}
           {r.error_code && (
             <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
           )}
           {r.report?.kind === "discovery" && r.report.ranking && (
             <>
-              {r.report.ranking.count !== undefined && (
+              {r.report.preview && r.report.ranking.count !== undefined && (
+                <p>
+                  {r.report.ranking.count} checked · {r.report.ranking.cached}{" "}
+                  cached · {r.report.ranking.pending} eligible and uncached. No
+                  Fast requests made.
+                </p>
+              )}
+              {r.report.ranking.selected !== undefined && (
+                <p>
+                  {r.report.ranking.selected} selected ·{" "}
+                  {r.report.ranking.deferred} deferred ·{" "}
+                  {r.report.ranking.requests} distinct inputs before usage
+                  limits
+                </p>
+              )}
+              {!!r.report.ranking.top_titles?.length && (
+                <p>First in queue: {r.report.ranking.top_titles.join(" · ")}</p>
+              )}
+              {r.report.ranking.screening_error && (
+                <p className="warning">
+                  {r.report.ranking.screening_error === "no_roles"
+                    ? "Set target roles in Job Preferences to screen jobs."
+                    : "Local model unavailable. Check the worker’s model download."}{" "}
+                  Using rules order instead.
+                </p>
+              )}
+              {!r.report.preview && r.report.ranking.count !== undefined && (
                 <p>
                   {r.report.ranking.count} checked ·{" "}
                   {r.report.ranking.mode === "fast"
-                    ? `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${r.report.ranking.pending} pending`
+                    ? `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
                     : r.report.ranking.mode === "off"
                       ? "Local rules"
                       : "Previous ranking"}{" "}
                   · {r.report.ranking.elapsed_ms} ms total ·{" "}
                   {r.report.ranking.rules_ms} ms rules
                 </p>
+              )}
+              {r.report.ranking.cap && (
+                <p>{capNames[r.report.ranking.cap] ?? r.report.ranking.cap}</p>
+              )}
+              {r.report.resume_daily && (
+                <p>Daily continuation requested for the next UTC day.</p>
               )}
               {r.report.ranking.fallback && (
                 <p className="warning">

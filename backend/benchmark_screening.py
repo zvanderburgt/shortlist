@@ -108,30 +108,14 @@ async def queue(db, owner, settings):
     )
 
 
-def vectors(texts):
-    matrix = np.asarray(local_model.encode(texts), dtype=np.float32)
-    return matrix / np.maximum(np.linalg.norm(matrix, axis=1, keepdims=True), 1e-12)
-
-
 def preview(roles, items, budget):
     if not items:
         return {"message": "No uncached eligible jobs."}
     started = time.monotonic()
-    targets = vectors(list(roles))
-    if not targets.any():
-        raise SystemExit("No target roles could be encoded.")
-    weights = np.array(list(roles.values()))
-    titles = list(dict.fromkeys(item.title for item in items))
-    scores = (vectors(titles) @ targets.T) * weights
-    best = dict(zip(titles, scores.argmax(axis=1), strict=True))
-    similarity = dict(zip(titles, scores.max(axis=1), strict=True))
-    semantic = np.array([similarity[item.title] for item in items])
-    # Experimental tie-breaker: descriptions can rescue weak titles, never lower them.
-    ambiguous = [i for i, item in enumerate(items) if semantic[i] < 0.5 and item.excerpt]
-    for start in range(0, len(ambiguous), 64):
-        batch = ambiguous[start : start + 64]
-        evidence = vectors([items[i].excerpt for i in batch]) @ targets.T * weights
-        semantic[batch] = np.maximum(semantic[batch], evidence.max(axis=1))
+    try:
+        best, similarity, semantic, excerpts = local_model.similarities(roles, items)
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
     rules = np.array([item.rules for item in items])
     saved = {i for i, item in enumerate(items) if item.saved}
     methods = {
@@ -170,8 +154,8 @@ def preview(roles, items, budget):
 
     return dict(
         model=local_model.MODEL,
-        unique_titles=len(titles),
-        excerpts=len(ambiguous),
+        unique_titles=len(similarity),
+        excerpts=excerpts,
         budget=budget,
         deferred=len(items) - len(hybrid),
         saved_examples=len(saved),

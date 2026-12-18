@@ -15,13 +15,14 @@ from app.config import get_settings
 from app.db.models import (
     CandidateProfile,
     DiscoveryExtraction,
+    DiscoveryRun,
     Job,
     Listing,
     ListingReview,
     ProfileClaim,
     User,
 )
-from app.jobs import extraction, gaps, handled
+from app.jobs import extraction, gaps, handled, local_model
 from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize
 from app.jobs.decisions import evaluate, fingerprint, known_skills
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
@@ -257,6 +258,9 @@ class Candidate:
     key: str
     values: dict
     ids: list[UUID]
+    title: str = ""
+    excerpt: str = ""
+    first_seen: float = 0
 
 
 def apply_fast(candidate, posting, metadata, extracted, ctx, today):
@@ -334,7 +338,7 @@ async def hydrate(db, owner, candidates, ctx, today):
     return pending
 
 
-def discovery_client(factory, cfg):
+def discovery_client(factory, cfg, run_id):
     # Leave at least a fifth of each shared cap available for interactive work.
     cfg = cfg.model_copy(
         update={
@@ -345,13 +349,15 @@ def discovery_client(factory, cfg):
             "llm_max_retries": 0,
         }
     )
-    return OpenAICompatClient(cfg, LlmBudgetLedger(factory, cfg, discovery=True))
+    return OpenAICompatClient(
+        cfg, LlmBudgetLedger(factory, cfg, discovery=True, discovery_run_id=run_id)
+    )
 
 
 FAST_BATCH = 8
 FAST_TIMEOUT = 120.0
 MAX_FAST_TIMEOUT = 180.0
-SLICE_SECONDS = 90
+SLICE_SECONDS = 70
 MAX_FAILURE_STREAK = 5
 
 
@@ -367,17 +373,87 @@ def is_timeout(exc: Exception) -> bool:
     )
 
 
-async def score_pending(factory, owner, candidates, ctx, cfg, report, started, today, progress):
-    client = discovery_client(factory, cfg)
-    skipped = set(progress.get("skipped", progress.get("timeouts", [])))
+async def screen(pending, ctx, config, report):
+    roles = {role: 0.8 for role in ctx.adjacent if role.strip()}
+    roles.update({role: 1.0 for role in ctx.preferences.target_roles if role.strip()})
+    excerpts = 0
+    if not roles:
+        report["screening_error"] = "no_roles"
+    else:
+        try:
+            _, _, scores, excerpts = await asyncio.to_thread(
+                local_model.similarities, roles, pending, rescue=config.rescue, download=True
+            )
+        except Exception:
+            report["screening_error"] = "model_unavailable"
+        else:
+            for item, score in zip(pending, scores, strict=True):
+                item.values["fit_detail"]["similarity"] = round(float(score), 4)
+
+    def priority(item):
+        detail = item.values["fit_detail"]
+        return (
+            bool(detail.get("retry")),
+            item.values["decision"] == "watch",
+            -(detail["rules"] + 45 * detail["similarity"]),
+            -item.first_seen if config.newest else 0,
+        )
+
+    # These thresholds only defer automatic requests; no eligibility decision changes.
+    minimum = {"broad": -1, "balanced": 0, "strict": 0.35}[config.screening]
+    selected = []
+    keys = set()
+    ordered = pending if report.get("screening_error") else sorted(pending, key=priority)
+    for item in ordered:
+        detail = item.values["fit_detail"]
+        if detail.get("similarity", minimum) < minimum or (
+            not config.include_watch and item.values["decision"] == "watch"
+        ):
+            detail["deferred"] = True
+            continue
+        if item.key not in keys and len(keys) >= config.daily_requests:
+            report["overflow"] = True
+            detail["deferred"] = True
+            continue
+        keys.add(item.key)
+        selected.append(item)
+    report.update(
+        selected=len(selected),
+        deferred=len(pending) - len(selected),
+        excerpts=excerpts,
+        requests=len(keys),
+        top_titles=[c.title for c in selected[:5]],
+    )
+    return selected
+
+
+async def score_pending(
+    factory, owner, candidates, ctx, cfg, report, started, today, progress, run_id
+):
+    client = discovery_client(factory, cfg, run_id)
+    skipped = set(progress.get("skipped", [])) | set(progress.get("timeouts", []))
     attempts = 0
     call_timeout = min(max(cfg.llm_timeout_seconds, FAST_TIMEOUT), MAX_FAST_TIMEOUT)
-    for candidate in candidates:
+    for index, candidate in enumerate(candidates):
+        if attempts >= FAST_BATCH or time.monotonic() - started >= SLICE_SECONDS:
+            progress["queue"] = [str(c.uid) for c in candidates[index:]] + progress.get("queue", [])
+            break
         if str(candidate.uid) in skipped:
             continue
-        if attempts >= FAST_BATCH or (attempts and time.monotonic() - started >= SLICE_SECONDS):
-            report["resume"] = True
-            return
+        if run_id:
+            async with factory.begin() as db:
+                run = await db.get(DiscoveryRun, run_id, with_for_update=True)
+                if not run or run.status != "running" or run.error_code == "stop_requested":
+                    report["fallback"] = "stopped"
+                    return
+                run.report = {
+                    **run.report,
+                    "ranking": {
+                        **report,
+                        "elapsed_ms": report.get("elapsed_ms", 0)
+                        + round((time.monotonic() - started) * 1000),
+                    },
+                }
         async with factory() as db:
             row = await db.get(Listing, candidate.uid)
             if (
@@ -402,13 +478,31 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
                         cfg.llm_fast_model,
                         timeout=call_timeout,
                     )
-            except BudgetExceededError:
-                report["fallback"] = "budget"
+            except BudgetExceededError as exc:
+                if exc.cap_type == "stopped":
+                    report["fallback"] = "stopped"
+                else:
+                    report.update(fallback="budget", cap=exc.cap_type)
                 return
             except Exception as exc:
+                if isinstance(exc, (LLMRequestError, PlanError)) and exc.status_code == 429:
+                    report["fallback"] = "rate_limited"
+                    return
                 if is_fatal_error(exc):
                     report["fallback"] = "fast_unavailable"
                     return
+                detail = candidate.values["fit_detail"]
+                detail["retry"] = True
+                async with factory.begin() as db:
+                    await db.execute(
+                        update(Listing)
+                        .where(
+                            Listing.user_id == owner,
+                            Listing.id.in_(candidate.ids),
+                            Listing.fit.is_(None),
+                        )
+                        .values(fit_detail=detail)
+                    )
                 progress.setdefault("skipped", []).append(str(candidate.uid))
                 progress["streak"] = progress.get("streak", 0) + 1
                 if progress["streak"] < MAX_FAILURE_STREAK:
@@ -427,6 +521,7 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
             if not await current(db, owner, ctx):
                 report["fallback"] = "profile_changed"
                 return
+            candidate.values["fit_detail"].pop("retry", None)
             apply_fast(candidate, posting, metadata, facts, ctx, today)
             await db.execute(
                 update(Listing)
@@ -434,6 +529,61 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
                 .values(**candidate.values)
             )
         report["pending"] -= 1
+
+
+async def resume_batch(db, owner, progress, model, ctx, today):
+    queue = progress["queue"]
+    batch = [UUID(uid) for uid in queue[:FAST_BATCH]]
+    progress["queue"] = queue[FAST_BATCH:]
+    stmt = (
+        ranking_rows(owner)
+        .where(Listing.id.in_(batch), Listing.fit.is_(None))
+        .add_columns(Listing.fit_detail)
+    )
+    rows = {row.id: row for row in await db.execute(stmt)}
+    copies = {row.group_id: [] for row in rows.values()}
+    for uid, group in await db.execute(
+        select(Listing.id, Listing.group_id).where(
+            Listing.user_id == owner,
+            Listing.group_id.in_(copies),
+            Listing.fit.is_(None),
+            Listing.available(datetime.now(UTC)),
+        )
+    ):
+        copies[group].append(uid)
+    candidates = []
+    for uid in batch:
+        row = rows.get(uid)
+        if not row or not row.fit_detail:
+            continue
+        # A long queue can cross the UTC posting-age cutoff between slices.
+        job = restore_posting(row.posting)
+        if job.posted_at and (today - job.posted_at).days > 30:
+            prefs = ctx.preferences
+            decision = (
+                evaluate(job, prefs.criteria, prefs, ctx.skills, today, row.source_metadata)
+                if prefs.criteria
+                else None
+            )
+            detail = estimate(row.posting, ctx, today, decision)
+            await db.execute(
+                update(Listing)
+                .where(Listing.user_id == owner, Listing.id.in_(copies[row.group_id]))
+                .values(
+                    fit=-1,
+                    fit_detail=detail,
+                    decision="reject" if decision else None,
+                    decision_detail=decision,
+                    decision_hash=None,
+                    evaluated_at=datetime.now(UTC),
+                )
+            )
+            continue
+        values = dict(fit_detail=row.fit_detail, decision_detail=row.decision_detail)
+        candidates.append(
+            Candidate(uid, extraction.input_hash(row.posting, model), values, copies[row.group_id])
+        )
+    return candidates
 
 
 def ranking_rows(owner):
@@ -460,19 +610,46 @@ def ranking_rows(owner):
     )
 
 
-async def rank(factory, owner, settings=None, *, unranked_only=False, progress=None):
+async def rank(
+    factory, owner, settings=None, *, unranked_only=False, progress=None, preview=False, run_id=None
+):
     started = time.monotonic()
     settings = settings or get_settings()
     async with factory() as db:
         ctx = await context(db, owner)
         user = await db.get(User, owner)
         config = extraction.preferences(user.matching)
-        fast = config.mode == "fast"
+        fast = config.mode == "fast" or preview
+        if progress is None:
+            progress = {}
         if fast:
             cfg, problem = resolve(user, settings)
+        today = datetime.now(UTC).date()
+        queue_signature = fingerprint(
+            ctx.signature,
+            ctx.version,
+            config.model_dump(mode="json"),
+            cfg.llm_fast_model if fast else None,
+        )
+        if progress.get("queue"):
+            if progress["signature"] != queue_signature or not fast:
+                return dict(mode=config.mode, fallback="profile_changed")
+            pending = await resume_batch(db, owner, progress, cfg.llm_fast_model, ctx, today)
+            report = progress["stats"].copy()
+            # A listing may have been handled, dismissed or expired between slices.
+            report["pending"] = (
+                len(pending)
+                + len(progress["queue"])
+                + len(progress.get("skipped", []))
+                + report.get("deferred", 0)
+            )
+            await db.commit()
+            return await finish_batch(
+                factory, owner, pending, ctx, cfg, problem, report, started, today, progress, run_id
+            )
         candidates = []
         lower = await dismissal_preferences(db, owner)
-        stmt = ranking_rows(owner)
+        stmt = ranking_rows(owner).add_columns(Listing.fit_detail, Listing.first_seen_at)
         if unranked_only:
             stmt = stmt.where(Listing.fit.is_(None))
         rows = await db.stream(stmt.execution_options(yield_per=64))
@@ -482,7 +659,17 @@ async def rank(factory, owner, settings=None, *, unranked_only=False, progress=N
         now = datetime.now(UTC)
         today = now.date()
         prefs = ctx.preferences
-        async for uid, group, posting, metadata, prior_hash, prior, evaluated_at in rows:
+        async for (
+            uid,
+            group,
+            posting,
+            metadata,
+            prior_hash,
+            prior,
+            evaluated_at,
+            old_detail,
+            first_seen,
+        ) in rows:
             if group not in groups:
                 result = signature = stamp = None
                 if prefs.criteria:
@@ -516,6 +703,8 @@ async def rank(factory, owner, settings=None, *, unranked_only=False, progress=N
                 copies[group] = []
                 if fast and local["fit"] >= 0:
                     detail["mode"] = "pending"
+                    if (old_detail or {}).get("retry"):
+                        detail["retry"] = True
                     local["fit"] = None
                     candidates.append(
                         Candidate(
@@ -523,13 +712,33 @@ async def rank(factory, owner, settings=None, *, unranked_only=False, progress=N
                             extraction.input_hash(posting, cfg.llm_fast_model),
                             local,
                             copies[group],
+                            posting["title"],
+                            posting["description"][:600],
+                            first_seen.timestamp(),
                         )
                     )
             copies[group].append(uid)
         candidates.sort(
-            key=lambda c: (c.values["decision"] == "watch", -c.values["fit_detail"]["rules"])
+            key=lambda c: (
+                bool(c.values["fit_detail"].get("retry")),
+                c.values["decision"] == "watch",
+                -c.values["fit_detail"]["rules"],
+            )
         )
         pending = await hydrate(db, owner, candidates, ctx, today)
+        report = dict(
+            count=len(groups),
+            mode="preview" if preview else config.mode,
+            computed=0,
+            cached=len(candidates) - len(pending),
+            pending=len(pending),
+        )
+        if (config.semantic or preview) and pending:
+            pending = await screen(pending, ctx, config, report)
+        if preview:
+            report.pop("overflow", None)
+            return report
+        report.pop("top_titles", None)
         changes = [dict(id=uid, **groups[group]) for group, ids in copies.items() for uid in ids]
         if changes:
             if not await current(db, owner, ctx):
@@ -539,27 +748,28 @@ async def rank(factory, owner, settings=None, *, unranked_only=False, progress=N
             if observations:
                 await gaps.observe(db, owner, observations, prefs.criteria, now)
             await db.commit()
-    rules_ms = round((time.monotonic() - started) * 1000)
-    report = dict(
-        count=len(groups),
-        mode=config.mode,
-        rules_ms=rules_ms,
-        computed=0,
-        cached=len(candidates) - len(pending),
-        pending=len(pending),
+    report["rules_ms"] = round((time.monotonic() - started) * 1000)
+    if not pending:
+        return report | {"elapsed_ms": report["rules_ms"]}
+    progress["signature"] = queue_signature
+    return await finish_batch(
+        factory, owner, pending, ctx, cfg, problem, report, started, today, progress, run_id
     )
-    if pending:
-        if problem:
-            report["fallback"] = "fast_unavailable"
-        else:
-            if progress is None:
-                progress = {}
-            await score_pending(factory, owner, pending, ctx, cfg, report, started, today, progress)
-            if (
-                (progress.get("skipped") or progress.get("timeouts"))
-                and not report.get("resume")
-                and report["pending"]
-            ):
-                report.setdefault("fallback", "skipped_jobs")
-    report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+
+
+async def finish_batch(
+    factory, owner, pending, ctx, cfg, problem, report, started, today, progress, run_id
+):
+    if problem:
+        report["fallback"] = "fast_unavailable"
+    else:
+        await score_pending(
+            factory, owner, pending, ctx, cfg, report, started, today, progress, run_id
+        )
+    report["elapsed_ms"] = report.get("elapsed_ms", 0) + round((time.monotonic() - started) * 1000)
+    if progress.get("queue") and not report.get("fallback"):
+        progress["stats"] = report.copy()
+        report["resume"] = True
+    elif progress.get("skipped") or progress.get("timeouts"):
+        report.setdefault("fallback", "skipped_jobs")
     return report

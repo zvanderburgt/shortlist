@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.db.models import LlmRun, User
+from app.db.models import DiscoveryRun, LlmRun, User
 from app.llm.errors import BudgetExceededError
 from app.llm.pricing import compute_cost_usd, is_go
 
@@ -62,8 +62,10 @@ class LlmBudgetLedger:
         settings: Settings,
         *,
         discovery: bool = False,
+        discovery_run_id: uuid.UUID | None = None,
     ) -> None:
         self._discovery = discovery
+        self._discovery_run_id = discovery_run_id
         self._session_factory = session_factory
         self._settings = settings
 
@@ -214,6 +216,20 @@ class LlmBudgetLedger:
                         select(User.id).where(User.id == user_id).with_for_update()
                     )
 
+                # Serialize Stop with each paid reservation, including schema repairs.
+                if self._discovery_run_id:
+                    active = await session.scalar(
+                        select(DiscoveryRun.id)
+                        .where(
+                            DiscoveryRun.id == self._discovery_run_id,
+                            DiscoveryRun.user_id == user_id,
+                            DiscoveryRun.status == "running",
+                            DiscoveryRun.error_code.is_distinct_from("stop_requested"),
+                        )
+                        .with_for_update()
+                    )
+                    if not active:
+                        raise BudgetExceededError("stopped", "Discovery ranking stopped.")
                 now = datetime.now(UTC)
                 (
                     daily_requests,

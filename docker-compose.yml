@@ -84,6 +84,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+asyncpg://shortlist:shortlist_dev_change_me@postgres:5432/shortlist}
       REDIS_URL: redis://redis:6379/0
       PROVIDER_KEY_DIR: /var/lib/shortlist
+      MATCH_MODEL_DIR: /var/lib/shortlist/models
       APP_MASTER_KEY: ${APP_MASTER_KEY:-}
       MAX_DAILY_TOKENS: ${MAX_DAILY_TOKENS:-500000}
       MAX_DAILY_REQUESTS: ${MAX_DAILY_REQUESTS:-300}
