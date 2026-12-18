@@ -53,14 +53,36 @@ def provider_id(
     return uuid.uuid5(user_id, f"shortlist:{slot}:{kind}")
 
 
+def can_bypass_daily_limits(cfg: Settings) -> bool:
+    # A zero workspace cap is an explicit pause, not an allowance to override.
+    return 0 not in (cfg.max_daily_requests, cfg.max_daily_tokens, cfg.daily_usd_cap)
+
+
+def exceeds(limit, used, reserved):
+    return limit is not None and (used >= limit or used + reserved > limit)
+
+
+def remaining(limit, used):
+    return None if limit is None else max(0, limit - used)
+
+
+def request_limit(*limits: int | None) -> int | None:
+    return min((value for value in limits if value is not None), default=None)
+
+
 def discovery_settings(cfg: Settings) -> Settings:
-    # Reserve at least a fifth of each shared cap for interactive work.
+    # Reserve at least a fifth of each finite shared cap for interactive work.
+    def share(limit):
+        if limit is None:
+            return None
+        return limit * 4 // 5 if isinstance(limit, int) else limit * Decimal("0.8")
+
     return cfg.model_copy(
         update={
-            "max_daily_requests": cfg.max_daily_requests * 4 // 5,
-            "max_daily_tokens": cfg.max_daily_tokens * 4 // 5,
-            "daily_usd_cap": cfg.daily_usd_cap * Decimal("0.8"),
-            "monthly_usd_cap": cfg.monthly_usd_cap * Decimal("0.8"),
+            "max_daily_requests": share(cfg.max_daily_requests),
+            "max_daily_tokens": share(cfg.max_daily_tokens),
+            "daily_usd_cap": share(cfg.daily_usd_cap),
+            "monthly_usd_cap": share(cfg.monthly_usd_cap),
             "llm_max_retries": 0,
         }
     )
@@ -80,7 +102,8 @@ class LlmBudgetLedger:
         self._discovery = discovery
         self._discovery_run_id = discovery_run_id
         self._session_factory = session_factory
-        self._settings = settings
+        self._can_skip_daily = discovery and can_bypass_daily_limits(settings)
+        self._settings = discovery_settings(settings) if discovery else settings
 
     @staticmethod
     def _window_starts(now: datetime) -> tuple[datetime, datetime]:
@@ -132,36 +155,25 @@ class LlmBudgetLedger:
         monthly_cost: Decimal,
         estimated_input_tokens: int,
         estimated_cost: Decimal,
+        skip_daily: bool,
     ) -> tuple[str, str] | None:
         cfg = self._settings
-        if cfg.max_daily_requests <= 0 or daily_requests + 1 > cfg.max_daily_requests:
+        if not skip_daily and exceeds(cfg.max_daily_requests, daily_requests, 1):
             return (
                 "max_daily_requests",
                 f"Daily LLM request cap reached ({daily_requests}/{cfg.max_daily_requests}).",
             )
-        if (
-            cfg.max_daily_tokens <= 0
-            or daily_tokens >= cfg.max_daily_tokens
-            or daily_tokens + estimated_input_tokens > cfg.max_daily_tokens
-        ):
+        if not skip_daily and exceeds(cfg.max_daily_tokens, daily_tokens, estimated_input_tokens):
             return (
                 "max_daily_tokens",
                 f"Daily LLM token cap reached ({daily_tokens}/{cfg.max_daily_tokens}).",
             )
-        if (
-            cfg.daily_usd_cap <= Decimal("0")
-            or daily_cost >= cfg.daily_usd_cap
-            or daily_cost + estimated_cost > cfg.daily_usd_cap
-        ):
+        if not skip_daily and exceeds(cfg.daily_usd_cap, daily_cost, estimated_cost):
             return (
                 "daily_usd_cap",
                 f"Daily LLM USD cap reached (${daily_cost:.4f}/${cfg.daily_usd_cap:.2f}).",
             )
-        if (
-            cfg.monthly_usd_cap <= Decimal("0")
-            or monthly_cost >= cfg.monthly_usd_cap
-            or monthly_cost + estimated_cost > cfg.monthly_usd_cap
-        ):
+        if exceeds(cfg.monthly_usd_cap, monthly_cost, estimated_cost):
             return (
                 "monthly_usd_cap",
                 f"Monthly LLM USD cap reached (${monthly_cost:.4f}/${cfg.monthly_usd_cap:.2f}).",
@@ -189,29 +201,31 @@ class LlmBudgetLedger:
         cfg = discovery_settings(settings)
         now = datetime.now(UTC)
         requests, tokens, daily, monthly = await cls._query_usage_totals(session, user_id, now)
+        skip_daily = config.skip_daily_limits and can_bypass_daily_limits(settings)
         count, spend = await cls._discovery_usage(session, user_id, now)
-        local_left = max(0, config.daily_requests - count)
-        shared_left = max(0, cfg.max_daily_requests - requests)
+        local_left = None if skip_daily else remaining(config.daily_requests, count)
+        shared_left = None if skip_daily else remaining(cfg.max_daily_requests, requests)
         return dict(
-            requests_left=min(local_left, shared_left),
+            skip_daily_limits=skip_daily,
+            requests_left=request_limit(local_left, shared_left),
             discovery_left=local_left,
             workspace_left=shared_left,
-            tokens_left=max(0, cfg.max_daily_tokens - tokens),
+            tokens_left=None if skip_daily else remaining(cfg.max_daily_tokens, tokens),
             output_reserve=cfg.llm_extract_jd_tokens,
-            discovery_usd_left=max(0, config.daily_usd - spend),
-            daily_usd_left=max(0, cfg.daily_usd_cap - daily),
-            monthly_usd_left=max(0, cfg.monthly_usd_cap - monthly),
+            discovery_usd_left=None if skip_daily else remaining(config.daily_usd, spend),
+            daily_usd_left=None if skip_daily else remaining(cfg.daily_usd_cap, daily),
+            monthly_usd_left=remaining(cfg.monthly_usd_cap, monthly),
         )
 
-    async def _discovery_limit(self, session, user_id, now, estimated_cost):
-        # Read live consent and caps under the same owner lock as the reservation.
-        config = await session.scalar(select(User.matching).where(User.id == user_id))
-        if not config or config.get("mode") != "fast":
+    async def _discovery_limit(self, session, user_id, now, estimated_cost, config):
+        if config.get("mode") != "fast":
             return ("discovery_disabled", "Automatic Fast scoring is disabled.")
         count, spend = await self._discovery_usage(session, user_id, now)
-        if count >= config["daily_requests"]:
+        if config["daily_requests"] is not None and count >= config["daily_requests"]:
             return ("discovery_requests", "Daily discovery request limit reached.")
-        if spend + estimated_cost > Decimal(str(config["daily_usd"])):
+        if config["daily_usd"] is not None and spend + estimated_cost > Decimal(
+            str(config["daily_usd"])
+        ):
             return ("discovery_cost", "Daily discovery cost limit reached.")
         return None
 
@@ -277,7 +291,20 @@ class LlmBudgetLedger:
                     monthly_cost,
                 ) = await self._query_usage_totals(session, user_id, now)
 
+                # Check the live opt-in under the owner lock, including on repairs.
+                config = {}
+                if self._discovery:
+                    config = (
+                        await session.scalar(select(User.matching).where(User.id == user_id)) or {}
+                    )
+                skip_daily = (
+                    self._can_skip_daily
+                    and slot == "fast"
+                    and config.get("mode") == "fast"
+                    and config.get("skip_daily_limits") is True
+                )
                 violation = self._check_caps(
+                    skip_daily=skip_daily,
                     daily_requests=daily_requests,
                     daily_tokens=daily_tokens,
                     daily_cost=daily_cost,
@@ -285,8 +312,10 @@ class LlmBudgetLedger:
                     estimated_input_tokens=estimated_input_tokens + estimated_output_tokens,
                     estimated_cost=estimated_cost,
                 )
-                if self._discovery and violation is None:
-                    violation = await self._discovery_limit(session, user_id, now, estimated_cost)
+                if self._discovery and not skip_daily and violation is None:
+                    violation = await self._discovery_limit(
+                        session, user_id, now, estimated_cost, config
+                    )
                 if violation is not None:
                     cap_type, detail = violation
                     blocked_run = LlmRun(

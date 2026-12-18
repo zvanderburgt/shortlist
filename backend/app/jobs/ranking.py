@@ -28,7 +28,7 @@ from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.jobs.scoring import LEVELS, baseline, geography, hard_rules
 from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError, LLMRequestError
-from app.llm.ledger import LlmBudgetLedger, discovery_settings
+from app.llm.ledger import LlmBudgetLedger, discovery_settings, request_limit
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
 from app.resume.pii import scrub_resume_pii
@@ -351,9 +351,9 @@ async def hydrate(db, owner, candidates, ctx, today):
 
 
 def discovery_client(factory, cfg, run_id):
-    cfg = discovery_settings(cfg)
     return OpenAICompatClient(
-        cfg, LlmBudgetLedger(factory, cfg, discovery=True, discovery_run_id=run_id)
+        discovery_settings(cfg),
+        LlmBudgetLedger(factory, cfg, discovery=True, discovery_run_id=run_id),
     )
 
 
@@ -419,7 +419,7 @@ async def screen(pending, ctx, config, report, slots):
             detail["deferred_reason"] = "watch"
         elif detail.get("similarity", minimum) < minimum:
             detail["deferred_reason"] = "similarity"
-        elif item.key not in keys and len(keys) >= slots:
+        elif slots is not None and item.key not in keys and len(keys) >= slots:
             report["overflow"] = True
             detail["deferred_reason"] = "budget"
         else:
@@ -754,15 +754,17 @@ async def rank(
             allowance = await LlmBudgetLedger.discovery_allowance(db, owner, cfg, config)
             # Keep previews useful even after today's requests have been exhausted.
             slots = allowance["requests_left"]
-            if preview:
+            if preview and slots is not None:
                 report["today_slots"] = slots
-                slots = min(config.daily_requests, discovery_settings(cfg).max_daily_requests)
+                slots = request_limit(
+                    config.daily_requests, discovery_settings(cfg).max_daily_requests
+                )
             pending = await screen(pending, ctx, config, report, slots)
-            if not preview and not slots and report.get("overflow"):
+            if not preview and slots == 0 and report.get("overflow"):
                 report.update(
                     fallback="budget",
                     cap="discovery_requests"
-                    if not allowance["discovery_left"]
+                    if allowance["discovery_left"] == 0
                     else "max_daily_requests",
                 )
         if preview:

@@ -1635,6 +1635,37 @@ it("opens Digest after setup and starts, archives and reopens a discovered appli
   ).toEqual(["completed", "in_progress"]);
 });
 
+it("saves unlimited workspace caps without resetting previously unlimited fields", async () => {
+  const user = userEvent.setup();
+  responses["/connection"] = {
+    ...firstRun,
+    ready: true,
+    has_key: true,
+    problem: null,
+    max_daily_tokens: null,
+    tested_ids: ["p1"],
+  };
+  responses["/ops/llm-usage"] = { ...usage, max_daily_tokens: null };
+  render(<App />);
+  await user.click(await link("Ops"));
+  expect(await screen.findByText("/ Unlimited")).toBeTruthy();
+  expect(screen.queryByText(/Workspace limit reached/)).toBeNull();
+  await user.click(await button("Model connection"));
+  await user.click(await screen.findByLabelText("Unlimited: Requests per day"));
+  await user.click(screen.getByLabelText("Unlimited: Daily USD"));
+  await user.click(await button("Save changes"));
+  await waitFor(() =>
+    expect(
+      calls.find((c) => c.path === "/connection" && c.body)?.body,
+    ).toMatchObject({
+      max_daily_requests: null,
+      max_daily_tokens: null,
+      daily_usd_cap: null,
+      monthly_usd_cap: "10",
+    }),
+  );
+});
+
 it("saves limits on a known provider without requesting test consent", async () => {
   const user = userEvent.setup();
   responses["/connection"] = {

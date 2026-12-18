@@ -97,6 +97,21 @@ async def test_setup(workspace, test_env, caplog):
         assert (await client.get("/api/profile")).status_code == 428
 
 
+async def test_unlimited_caps_persist_and_count_usage(workspace):
+    new, _ = workspace
+    caps = dict(
+        max_daily_requests=None, max_daily_tokens=None, daily_usd_cap=None, monthly_usd_cap=None
+    )
+    async with new() as client, respx.mock() as router:
+        router.post(URL + "/chat/completions").mock(return_value=response({"ok": True}))
+        assert (await client.post("/api/connection", json=BODY | caps)).is_success
+    async with new() as client:
+        saved = (await client.get("/api/connection")).json()
+        ops = (await client.get("/api/ops/llm-usage")).json()
+        assert saved["ready"] and ops["daily_requests"] == 2
+        assert all(saved[key] is None and ops[key] is None for key in caps)
+
+
 async def test_keyless_and_failure_atomicity(workspace):
     new, cfg = workspace
     cfg.llm_api_key = "previous-key"

@@ -352,10 +352,14 @@ export function App() {
     );
   const { usage, connection } = data;
   const capped =
-    usage.daily_requests >= usage.max_daily_requests ||
-    usage.daily_tokens >= usage.max_daily_tokens ||
-    Number(usage.daily_cost_usd) >= Number(usage.daily_usd_cap) ||
-    Number(usage.monthly_cost_usd) >= Number(usage.monthly_usd_cap);
+    (usage.max_daily_requests !== null &&
+      usage.daily_requests >= usage.max_daily_requests) ||
+    (usage.max_daily_tokens !== null &&
+      usage.daily_tokens >= usage.max_daily_tokens) ||
+    (usage.daily_usd_cap !== null &&
+      Number(usage.daily_cost_usd) >= Number(usage.daily_usd_cap)) ||
+    (usage.monthly_usd_cap !== null &&
+      Number(usage.monthly_cost_usd) >= Number(usage.monthly_usd_cap));
   const patch = (part: Partial<Data>) => setData((d) => d && { ...d, ...part });
   const message = error || failures[page];
   const anyPending = !!busy || Object.values(pending).some(Boolean);
@@ -467,7 +471,7 @@ export function App() {
           )}
           {capped && !message && (
             <div className="warning mb-4" role="status">
-              Model calls paused. Check the limits in Ops. You can still edit
+              Workspace limit reached. Check limits in Ops. You can still edit
               profile details and export reviewed drafts.
             </div>
           )}
@@ -624,17 +628,21 @@ export function App() {
                     [
                       "Daily spend",
                       cost(usage.daily_cost_usd),
-                      cost(usage.daily_usd_cap),
+                      usage.daily_usd_cap === null
+                        ? null
+                        : cost(usage.daily_usd_cap),
                     ],
                     [
                       "Monthly spend",
                       cost(usage.monthly_cost_usd),
-                      cost(usage.monthly_usd_cap),
+                      usage.monthly_usd_cap === null
+                        ? null
+                        : cost(usage.monthly_usd_cap),
                     ],
                     [
                       "Daily tokens",
                       usage.daily_tokens.toLocaleString(),
-                      usage.max_daily_tokens.toLocaleString(),
+                      usage.max_daily_tokens?.toLocaleString(),
                     ],
                     [
                       "Daily requests",
@@ -645,7 +653,7 @@ export function App() {
                     <div key={name} className="card">
                       <p>{name}</p>
                       <h2>
-                        {v} <small> / {max}</small>
+                        {v} <small> / {max ?? "Unlimited"}</small>
                       </h2>
                     </div>
                   ))}

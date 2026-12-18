@@ -1,16 +1,18 @@
 import { useState } from "react";
 import { api, Run } from "./api";
+import { limitValue, UsageLimit } from "./UsageLimit";
 
 type Config = {
   mode: "off" | "fast";
-  daily_requests: number;
-  daily_usd: string;
+  daily_requests: number | null;
+  daily_usd: string | null;
   semantic: boolean;
   screening: "broad" | "balanced" | "strict";
   rescue: boolean;
   newest: boolean;
   include_watch: boolean;
   resume_daily: boolean;
+  skip_daily_limits: boolean;
 };
 
 export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
@@ -39,12 +41,16 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
                 await api<Config>(
                   path,
                   {
-                    ...Object.fromEntries(fields),
+                    mode: fields.get("mode"),
+                    screening: fields.get("screening"),
+                    daily_requests: limitValue(fields, "daily_requests"),
+                    daily_usd: limitValue(fields, "daily_usd"),
                     semantic: fields.has("semantic"),
                     rescue: fields.has("rescue"),
                     newest: fields.has("newest"),
                     include_watch: fields.has("include_watch"),
                     resume_daily: fields.has("resume_daily"),
+                    skip_daily_limits: fields.has("skip_daily_limits"),
                   },
                   "PUT",
                 ),
@@ -121,32 +127,39 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
               Include Watch jobs after matches
             </label>
           </fieldset>
-          <label>
-            Daily Fast discovery requests
-            <input
-              type="number"
+          <div className="columns">
+            <UsageLimit
+              label="Daily Fast discovery requests"
               name="daily_requests"
-              min="1"
-              required
-              defaultValue={config.daily_requests}
+              initial={config.daily_requests}
+              min={1}
             />
-          </label>
-          <label>
-            Daily discovery budget (USD)
-            <input
-              type="number"
+            <UsageLimit
+              label="Daily discovery budget (USD)"
               name="daily_usd"
-              min="0.000001"
-              step="0.000001"
-              max="1000"
-              required
-              defaultValue={config.daily_usd}
+              initial={config.daily_usd}
+              min={0.000001}
+              step={0.000001}
+              max={1000}
             />
+          </div>
+          <p>
+            Unlimited removes only that discovery cap. Fast still stops at 80%
+            of each workspace limit set in Ops → Model connection.
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              name="skip_daily_limits"
+              defaultChecked={config.skip_daily_limits}
+            />{" "}
+            Skip all daily limits for Fast discovery
           </label>
           <p>
-            These limits apply to automatic Fast scoring. Discovery also stops
-            at 80% of shared workspace request, token or spending limits.
-            Raising the request count here does not raise those limits.
+            Overrides both discovery and workspace daily limits for manual and
+            scheduled runs on any provider. This can incur charges, even after
+            switching providers. Usage still counts toward limits for other
+            calls. Provider limits and any monthly spending cap still apply.
           </p>
           <label>
             <input

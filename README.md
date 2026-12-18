@@ -217,8 +217,11 @@ secret or third-party client ID is needed.
    Only shared connections share one price for the same ID. Edit a rate if your contract
    differs. When listing fails or a private model is missing, enter its exact
    ID and prices manually. Enter zero only for a known free rate.
-4. Choose a positive daily request limit or click **Use 20 requests per day**.
-   Expand **Token and USD limits** to review the other caps. Zero pauses access.
+4. In **Usage limits**, choose a positive limit or **Unlimited** independently
+   for requests per day, tokens per day, daily USD and monthly USD. Expand
+   **Token and USD limits** to see all four. Zero still pauses access. These
+   limits apply across providers, including after switching to a paid API.
+   Unlimited removes Shortlist’s cap, not provider quotas or charges.
    On new connections, confirm **Test & save** for one small JSON check per combination
    of provider, model and thinking setting. Different modes on one model use two checks.
    Only successful checks replace the saved connection. Each attempt counts
@@ -715,13 +718,23 @@ you start an application. Changed descriptions or models can require new calls.
 
 Discovery defaults to 50 requests and $0.50 estimated spend per day. You can set
 **Daily Fast discovery requests** above 1,000. Configure model pricing for accurate
-estimates. Automatic calls still stop at 80% of shared request, token and spending
-limits. For example, a workspace limit of 300 requests allows at most 240 discovery
+estimates. By default, automatic calls stop at 80% of each finite workspace
+request, token and spending limit. For example, a workspace limit of 300 requests allows at most 240 discovery
 requests per day, even if you set discovery to 2,500. **Fast allowance today**
 shows remaining request slots, shared tokens and estimated spending room. It counts
 pending reservations, failed calls and repairs, not blocked attempts. The smaller
 of the two request balances applies. Tokens, costs or provider throttling can stop
 scoring earlier; a request slot is not a guaranteed assessment.
+
+In **Discovery scoring**, **Unlimited** next to requests or USD removes only
+that discovery cap. Finite workspace limits still apply. To process the backlog
+in one run on any provider, enable **Skip all daily limits for Fast discovery**,
+save, then choose **Rank unranked jobs**. This overrides discovery and workspace
+daily limits for manual and scheduled discovery, even after changing providers.
+Screening, provider quotas, explicit zero-limit pauses and any monthly spending
+cap still apply. Usage is recorded and can pause other calls until the daily
+reset. Paid providers may charge for every request.
+
 If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
 until a later ranking run. Check **Recent runs** for progress, limits and fallback
 reasons. **Stop ranking** lets an in-flight request finish. **Rank unranked jobs**

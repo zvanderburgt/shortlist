@@ -373,11 +373,11 @@ class LlmUsageOpsResponse(BaseModel):
     """Response body for GET /api/ops/llm-usage."""
 
     daily_requests: int
-    max_daily_requests: int
+    max_daily_requests: int | None
     daily_tokens: int
-    max_daily_tokens: int
+    max_daily_tokens: int | None
     daily_cost_usd: Decimal
-    daily_usd_cap: Decimal
+    daily_usd_cap: Decimal | None
     monthly_cost_usd: Decimal
-    monthly_usd_cap: Decimal
+    monthly_usd_cap: Decimal | None
     recent_runs: list[LlmRunItem]

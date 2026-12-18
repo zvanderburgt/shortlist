@@ -107,11 +107,11 @@ class Settings(BaseSettings):
     llm_default_input_usd_per_1m: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
     llm_default_output_usd_per_1m: Decimal = Field(default=Decimal("0"), ge=Decimal("0"))
 
-    # Fail-closed spend caps
-    max_daily_tokens: int = Field(default=500_000, ge=0)
-    max_daily_requests: int = Field(default=300, ge=0)
-    daily_usd_cap: Decimal = Field(default=Decimal("2.00"), ge=Decimal("0"))
-    monthly_usd_cap: Decimal = Field(default=Decimal("25.00"), ge=Decimal("0"))
+    # Explicit null means unlimited; zero still pauses calls.
+    max_daily_tokens: int | None = Field(default=500_000, ge=0)
+    max_daily_requests: int | None = Field(default=300, ge=0)
+    daily_usd_cap: Decimal | None = Field(default=Decimal("2.00"), ge=0)
+    monthly_usd_cap: Decimal | None = Field(default=Decimal("25.00"), ge=0)
 
     def for_slot(self, slot: str) -> Settings:
         if slot == "deep" and self.deep_override:

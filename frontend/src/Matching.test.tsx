@@ -28,7 +28,11 @@ it("opts into Fast with discovery limits and allows switching back to local", as
   await user.selectOptions(mode, "fast");
   await user.click(screen.getByLabelText(/local Model2Vec/));
   await user.click(screen.getByLabelText(/Include Watch/));
-  const requests = screen.getByLabelText(/Daily Fast/);
+  await user.click(screen.getByLabelText(/Skip all daily limits/));
+  await user.click(
+    screen.getByRole("checkbox", { name: /Unlimited: Daily discovery budget/ }),
+  );
+  const requests = screen.getByLabelText("Daily Fast discovery requests");
   await user.clear(requests);
   await user.type(requests, "2500");
   await user.click(screen.getByText("Save scoring"));
@@ -37,13 +41,14 @@ it("opts into Fast with discovery limits and allows switching back to local", as
     {
       mode: "fast",
       daily_requests: "2500",
-      daily_usd: "0.50",
+      daily_usd: null,
       semantic: true,
       screening: "balanced",
       rescue: true,
       newest: false,
       include_watch: false,
       resume_daily: false,
+      skip_daily_limits: true,
     },
   ]);
   await user.selectOptions(screen.getByLabelText("Scoring mode"), "off");

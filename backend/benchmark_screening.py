@@ -102,12 +102,9 @@ async def queue(db, owner, settings):
         cached_inputs=len(keys) - len(pending),
         uncached_inputs=len(pending),
     )
-    return (
-        roles,
-        list(pending.values()),
-        counts,
-        extraction.preferences(user.matching).daily_requests,
-    )
+    config = extraction.preferences(user.matching)
+    budget = None if config.skip_daily_limits else config.daily_requests
+    return roles, list(pending.values()), counts, budget if budget is not None else len(pending)
 
 
 LABELS = ("strong", "relevant", "adjacent", "unrelated", "uncertain")

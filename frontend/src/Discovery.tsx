@@ -13,14 +13,15 @@ export type Schedule = {
 type Activity = {
   fast_enabled?: boolean;
   allowance?: {
-    requests_left: number;
-    discovery_left: number;
-    workspace_left: number;
-    tokens_left: number;
+    skip_daily_limits: boolean;
+    requests_left: number | null;
+    discovery_left: number | null;
+    workspace_left: number | null;
+    tokens_left: number | null;
     output_reserve: number;
-    discovery_usd_left: number;
-    daily_usd_left: number;
-    monthly_usd_left: number;
+    discovery_usd_left: number | null;
+    daily_usd_left: number | null;
+    monthly_usd_left: number | null;
   } | null;
   worker: "online" | "offline" | "queue_unavailable";
   next_at: string | null;
@@ -359,6 +360,8 @@ export function Discovery({
     schedule.recurrence,
   ]);
   const allowance = activity?.allowance;
+  const dollarsLeft = (v: number | null) =>
+    v === null ? "Unlimited" : cost(String(v));
   const active = failed
     ? undefined
     : activity?.runs.find(
@@ -403,28 +406,39 @@ export function Discovery({
           <div className="inset">
             <div className="spread">
               <strong>Fast allowance today</strong>
-              <small>Resets at 00:00 UTC</small>
+              <small>
+                {allowance.skip_daily_limits
+                  ? "Daily limits skipped"
+                  : "Daily limits reset at 00:00 UTC"}
+              </small>
             </div>
             <p>
-              Up to {allowance.requests_left.toLocaleString()}{" "}
-              {allowance.requests_left === 1 ? "request" : "requests"} left ·{" "}
-              {allowance.tokens_left.toLocaleString()} shared tokens left
+              {allowance.requests_left === null
+                ? "Unlimited requests"
+                : `Up to ${allowance.requests_left.toLocaleString()} ${allowance.requests_left === 1 ? "request" : "requests"} left`}{" "}
+              ·{" "}
+              {allowance.tokens_left === null
+                ? "Unlimited shared tokens"
+                : `${allowance.tokens_left.toLocaleString()} shared tokens left`}
             </p>
             {allowance.requests_left === 0 ? (
               <p className="warning">
                 {allowance.discovery_left === 0 ? "Discovery" : "Workspace"}{" "}
                 request limit reached.
               </p>
-            ) : allowance.tokens_left <= allowance.output_reserve ? (
+            ) : allowance.tokens_left !== null &&
+              allowance.tokens_left <= allowance.output_reserve ? (
               <p className="warning">
                 Not enough tokens for the next job. Fast reserves{" "}
                 {allowance.output_reserve.toLocaleString()} output tokens plus
                 the input.
               </p>
             ) : null}
-            {(!allowance.daily_usd_left || !allowance.monthly_usd_left) && (
+            {(allowance.daily_usd_left === 0 ||
+              allowance.monthly_usd_left === 0) && (
               <p className="warning">
-                Workspace {allowance.monthly_usd_left ? "daily" : "monthly"}{" "}
+                Workspace{" "}
+                {allowance.monthly_usd_left === 0 ? "monthly" : "daily"}{" "}
                 spending limit reached.
               </p>
             )}
@@ -437,20 +451,23 @@ export function Discovery({
             <details>
               <summary>What limits Fast?</summary>
               <p>
-                Requests remaining: {allowance.discovery_left.toLocaleString()}{" "}
-                in Discovery and {allowance.workspace_left.toLocaleString()}{" "}
+                Requests remaining:{" "}
+                {allowance.discovery_left?.toLocaleString() ?? "Unlimited"} in
+                Discovery and{" "}
+                {allowance.workspace_left?.toLocaleString() ?? "Unlimited"}{" "}
                 under the workspace share. The smaller allowance applies.
                 Repairs count separately.
               </p>
               <p>
                 Estimated USD remaining:{" "}
-                {cost(String(allowance.discovery_usd_left))} in Discovery today
-                · {cost(String(allowance.daily_usd_left))} shared today ·{" "}
-                {cost(String(allowance.monthly_usd_left))} shared this month.
+                {dollarsLeft(allowance.discovery_usd_left)} in Discovery today ·{" "}
+                {dollarsLeft(allowance.daily_usd_left)} shared today ·{" "}
+                {dollarsLeft(allowance.monthly_usd_left)} shared this month.
               </p>
               <p>
-                Shared balances reserve 20% for interactive work. Token, cost
-                and provider limits can stop scoring before requests run out.
+                Finite shared limits reserve 20% for interactive work. Token,
+                cost and provider limits can stop scoring before requests run
+                out.
               </p>
             </details>
           </div>

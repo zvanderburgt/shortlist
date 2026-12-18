@@ -11,9 +11,10 @@ from app.db.models import DiscoveryExtraction, DiscoveryRun, Listing, ListingRev
 from app.jobs import discovery, extraction, local_model, ranking
 from app.jobs.schemas import ExtractedJob
 from app.llm.errors import LLMRequestError
+from app.llm.pricing import GO_URL
 from benchmark_screening import Item, blind_review, preview, queue, summarize
 from tests.conftest import _make_client_for_user
-from tests.test_ranking import profile, seed
+from tests.test_ranking import completion, profile, seed
 
 
 async def test_preview_queue_is_owner_scoped_and_skips_cached_and_filtered(test_env):
@@ -222,6 +223,84 @@ async def test_allowance_and_preview_use_same_limits_as_live_screening(test_env,
         live = await ranking.rank(factory, owner.id, settings)
         assert live["computed"] == 1
         assert live["deferred_reasons"] == {"watch": 0, "budget": 2, "similarity": 0}
+
+
+@pytest.mark.parametrize("go, opt_in", [(True, True), (True, False), (False, True)])
+async def test_daily_override_for_any_opted_in_discovery_provider(test_env, go, opt_in):
+    factory, owner, _, settings = test_env
+    await seed(factory, owner)
+    if go:
+        settings.llm_base_url = GO_URL
+    settings.max_daily_requests = 2
+    settings.max_daily_tokens = 10
+    async with (
+        _make_client_for_user(factory, owner, settings) as client,
+        respx.mock(assert_all_called=False) as mock,
+    ):
+        config = dict(mode="fast", semantic=True, daily_requests=1, skip_daily_limits=opt_in)
+        assert (await client.put("/api/sources/matching", json=config)).is_success
+        route = mock.post(settings.llm_base_url + "/chat/completions").mock(
+            side_effect=lambda request: completion()
+        )
+        allowance = (await client.get("/api/sources/runs")).json()["allowance"]
+        preview = await ranking.rank(factory, owner.id, settings, preview=True)
+        live = await ranking.rank(factory, owner.id, settings)
+        if opt_in:
+            assert allowance["skip_daily_limits"] and "today_slots" not in preview
+            assert preview["selected"] == live["computed"] == len(route.calls) == 4
+            assert live["deferred"] == 0
+        else:
+            assert allowance["requests_left"] == preview["selected"] == 1
+            assert live["cap"] == "max_daily_tokens" and not route.calls
+
+
+@pytest.mark.parametrize(
+    "workspace, local, expected", [(None, 2, 2), (3, None, 2), (None, None, 4)]
+)
+async def test_unlimited_caps_respect_remaining_limits(test_env, workspace, local, expected):
+    factory, owner, _, settings = test_env
+    await seed(factory, owner)
+    settings.max_daily_requests = workspace
+    settings.max_daily_tokens = settings.daily_usd_cap = settings.monthly_usd_cap = None
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        config = dict(mode="fast", semantic=True, daily_requests=local, daily_usd=None)
+        assert (await client.put("/api/sources/matching", json=config)).is_success
+        route = mock.post(settings.llm_base_url + "/chat/completions").mock(
+            side_effect=lambda request: completion()
+        )
+        preview = await ranking.rank(factory, owner.id, settings, preview=True)
+        live = await ranking.rank(factory, owner.id, settings)
+        assert preview["selected"] == live["computed"] == len(route.calls) == expected
+        allowance = (await client.get("/api/sources/runs")).json()["allowance"]
+        assert allowance["requests_left"] == (None if expected == 4 else 0)
+        for field in ("tokens_left", "daily_usd_left", "monthly_usd_left", "discovery_usd_left"):
+            assert allowance[field] is None
+
+
+async def test_daily_override_preserves_monthly_and_interactive_limits(test_env):
+    factory, owner, _, settings = test_env
+    await seed(factory, owner)
+    settings.llm_base_url = GO_URL
+    async with factory.begin() as db:
+        db.add(
+            LlmRun(
+                user_id=owner.id,
+                task_type="extract_claims",
+                model_id="test",
+                status="success",
+                input_tokens=settings.max_daily_tokens,
+                output_tokens=0,
+                cost_usd=settings.monthly_usd_cap,
+            )
+        )
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock():
+        config = dict(mode="fast", skip_daily_limits=True)
+        assert (await client.put("/api/sources/matching", json=config)).is_success
+        live = await ranking.rank(factory, owner.id, settings)
+        assert live["cap"] == "monthly_usd_cap"
+        posting = (await client.get("/api/sources/listings")).json()["items"][0]["posting"]
+        result = await client.post("/api/jobs/manual", json=posting)
+        assert result.status_code == 429 and "Daily LLM token cap" in result.json()["detail"]
 
 
 async def test_stop_during_invalid_response_blocks_paid_repair(test_env):

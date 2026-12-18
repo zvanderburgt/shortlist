@@ -23,8 +23,9 @@ class DiscoveryScoring(BaseModel):
     newest: bool = False
     include_watch: bool = True
     resume_daily: bool = False
-    daily_requests: int = Field(default=50, ge=1)
-    daily_usd: Decimal = Field(default=Decimal("0.50"), gt=0, le=1000, decimal_places=6)
+    skip_daily_limits: bool = Field(default=False, strict=True)
+    daily_requests: int | None = Field(default=50, ge=1)
+    daily_usd: Decimal | None = Field(default=Decimal("0.50"), gt=0, le=1000, decimal_places=6)
 
 
 def preferences(raw):

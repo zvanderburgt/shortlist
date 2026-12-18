@@ -142,13 +142,13 @@ export interface Variant extends Summary {
 }
 export interface Usage {
   daily_requests: number;
-  max_daily_requests: number;
+  max_daily_requests: number | null;
   daily_tokens: number;
-  max_daily_tokens: number;
+  max_daily_tokens: number | null;
   daily_cost_usd: string;
-  daily_usd_cap: string;
+  daily_usd_cap: string | null;
   monthly_cost_usd: string;
-  monthly_usd_cap: string;
+  monthly_usd_cap: string | null;
   recent_runs: {
     id: string;
     status: string;

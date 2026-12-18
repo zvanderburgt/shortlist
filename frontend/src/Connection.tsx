@@ -18,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import { Device } from "./Device";
+import { limitValue, UsageLimit } from "./UsageLimit";
 import { ChatGPT, ManageUsage } from "./ChatGPT";
 import { api, ApiError } from "./api";
 import {
@@ -63,10 +64,10 @@ export interface ConnectionInfo extends ProviderInfo {
   deep_source?: string | null;
   fast_rate: Rate;
   deep_rate: Rate;
-  max_daily_tokens: number;
-  max_daily_requests: number;
-  daily_usd_cap: string;
-  monthly_usd_cap: string;
+  max_daily_tokens: number | null;
+  max_daily_requests: number | null;
+  daily_usd_cap: string | null;
+  monthly_usd_cap: string | null;
 }
 
 const limits = {
@@ -833,7 +834,10 @@ export function Connection({
   const [consent, allow] = useState(false),
     [error, setError] = useState(""),
     [testing, busy] = useState(false);
-  const [requests, setRequests] = useState(String(initial.max_daily_requests));
+  const [requests, setRequests] = useState(
+    initial.max_daily_requests?.toString() ?? null,
+  );
+  const zeroRequests = requests !== null && Number(requests) === 0;
   const [advanced, expand] = useState(
     !initial.daily_usd_cap ||
       !initial.monthly_usd_cap ||
@@ -843,7 +847,8 @@ export function Connection({
   );
 
   async function connect(form: HTMLFormElement) {
-    const f = Object.fromEntries(new FormData(form));
+    const data = new FormData(form);
+    const f = Object.fromEntries(data);
     const rate = (s: string) => ({
       input_per_1m: f[s + "In"] ?? "0",
       output_per_1m: f[s + "Out"] ?? "0",
@@ -864,10 +869,10 @@ export function Connection({
         fast_rate: rate("fast"),
         deep_rate: rate("deep"),
         consent,
-        max_daily_requests: requests,
-        max_daily_tokens: f.max_daily_tokens,
-        daily_usd_cap: f.daily_usd_cap,
-        monthly_usd_cap: f.monthly_usd_cap,
+        max_daily_requests: limitValue(data, "max_daily_requests"),
+        max_daily_tokens: limitValue(data, "max_daily_tokens"),
+        daily_usd_cap: limitValue(data, "daily_usd_cap"),
+        monthly_usd_cap: limitValue(data, "monthly_usd_cap"),
       });
       done();
     } catch (e) {
@@ -1169,18 +1174,14 @@ export function Connection({
             <div className="stack setup-section">
               <h2>Usage limits</h2>
               <div className="columns">
-                <label>
-                  Requests per day
-                  <input
-                    type="number"
-                    name="max_daily_requests"
-                    min="0"
-                    required
-                    value={requests}
-                    onChange={(e) => setRequests(e.target.value)}
-                  />
-                </label>
-                {Number(requests) === 0 && (
+                <UsageLimit
+                  label={limits.max_daily_requests}
+                  name="max_daily_requests"
+                  initial={initial.max_daily_requests}
+                  value={requests}
+                  onChange={setRequests}
+                />
+                {zeroRequests && (
                   <button
                     className="secondary self-end"
                     type="button"
@@ -1206,25 +1207,20 @@ export function Connection({
                       "monthly_usd_cap",
                     ] as const
                   ).map((k) => (
-                    <label key={k}>
-                      {limits[k]}
-                      <input
-                        name={k}
-                        type="number"
-                        step={k.startsWith("max") ? "1" : "any"}
-                        min="0"
-                        required
-                        defaultValue={initial[k]}
-                      />
-                    </label>
+                    <UsageLimit
+                      key={k}
+                      name={k}
+                      label={limits[k]}
+                      initial={initial[k]}
+                      step={k.startsWith("max") ? 1 : "any"}
+                    />
                   ))}
                 </div>
               </details>
               <small>
-                {Number(requests) === 0
-                  ? "Your daily request cap is zero. Enter a positive cap to enable testing. "
-                  : ""}
-                All limits must be positive.{" "}
+                {zeroRequests && "Your daily request cap is zero. "}
+                Choose a positive limit or Unlimited for each cap. Unlimited
+                applies across providers and can incur charges.{" "}
                 {needsTest
                   ? "Connection tests use a short JSON request and count against these limits."
                   : "Saving these changes uses no model tokens."}
@@ -1257,9 +1253,7 @@ export function Connection({
                 </button>
               )}
               <button
-                disabled={
-                  blocked || (needsTest && !consent) || Number(requests) <= 0
-                }
+                disabled={blocked || (needsTest && !consent) || zeroRequests}
               >
                 {needsTest
                   ? testing

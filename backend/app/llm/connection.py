@@ -65,10 +65,10 @@ class Connection(Credentials):
     llm_deep_thinking: Thinking = "default"
     fast_rate: Rate
     deep_rate: Rate
-    max_daily_requests: int = Field(ge=0)
-    max_daily_tokens: int = Field(ge=0)
-    daily_usd_cap: Decimal = Field(ge=0)
-    monthly_usd_cap: Decimal = Field(ge=0)
+    max_daily_requests: int | None = Field(ge=0)
+    max_daily_tokens: int | None = Field(ge=0)
+    daily_usd_cap: Decimal | None = Field(ge=0)
+    monthly_usd_cap: Decimal | None = Field(ge=0)
     consent: bool = Field(default=False, strict=True)
 
 
@@ -138,8 +138,8 @@ def issue(cfg: Settings) -> str | None:
             return "Choose ChatGPT sign-in, a provider key or a keyless local service."
     if any(not m.strip() or len(m) > 128 for m in (cfg.llm_fast_model, cfg.llm_deep_model)):
         return "Choose both model IDs."
-    if any(getattr(cfg, k) <= 0 for k in CAPS):
-        return "A zero limit pauses calls. Choose positive limits to enable testing."
+    if any(getattr(cfg, k) == 0 for k in CAPS):
+        return "A zero limit pauses calls. Choose a positive limit or Unlimited to enable testing."
     return None
 
 
