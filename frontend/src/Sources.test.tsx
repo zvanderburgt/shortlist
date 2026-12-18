@@ -113,6 +113,73 @@ it("saves a local schedule, queues a check and shows its result", async () => {
   expect(screen.getByText(/4 boards · 2 feeds/)).toBeTruthy();
 });
 
+it("explains the remaining workspace allowance and preview deferrals", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url === "/api/sources/runs")
+      return Response.json({
+        worker: "online",
+        fast_enabled: true,
+        allowance: {
+          requests_left: 3,
+          discovery_left: 70,
+          workspace_left: 3,
+          tokens_left: 1200,
+          output_reserve: 4096,
+          discovery_usd_left: 0.5,
+          daily_usd_left: 1,
+          monthly_usd_left: 4,
+        },
+        runs: [
+          {
+            id: "preview",
+            trigger: "ranking",
+            queued_at: "2026-12-18T00:00:00Z",
+            status: "completed",
+            report: {
+              kind: "discovery",
+              preview: true,
+              results: [],
+              ranking: {
+                count: 20,
+                filtered: 2,
+                cached: 0,
+                pending: 18,
+                selected: 12,
+                deferred: 6,
+                requests: 12,
+                today_slots: 3,
+                deferred_reasons: { similarity: 1, watch: 2, budget: 3 },
+              },
+            },
+          },
+        ],
+      });
+    return Response.json({
+      preferences: {
+        version: 0,
+        disabled: [],
+        followed: [],
+        followed_only: false,
+        schedule: { enabled: false, at: "02:30", timezone: "UTC" },
+      },
+      catalog: [],
+      hosts: {},
+    });
+  });
+  render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(
+    await screen.findByRole("button", { name: "Search & schedules" }),
+  );
+  await screen.findByText(/Up to 3 requests left/);
+  expect(screen.getByText(/Not enough tokens/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      /1 below cutoff.*2 Watch excluded.*3 over request allowance/,
+    ),
+  ).toBeTruthy();
+});
+
 it("filters the catalog by provider, deduplicates EU hosts and bulk imports boards", async () => {
   const user = userEvent.setup();
   const catalog = [

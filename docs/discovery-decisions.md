@@ -60,7 +60,7 @@ An unclear virtual posting stays Watch even when its stack score qualifies for M
 
 Start with a user-editable, measured city allowlist. Normalize aliases, punctuation and province names. For the Elmira 30-minute reference case, Kitchener (23 minutes) and Fergus (29) qualify, while Guelph (35) and Cambridge (42) fall outside the band. These are reference measurements, not default locations for every user.
 
-Keep manual overrides and the offline GeoNames estimate for soft commute credit. Never hard-reject on a rough drive estimate alone. Defer live routing. A future provider would require explicit consent, cached routes keyed by origin, destination and travel mode, and an offline fallback.
+For hybrid and onsite discovery, start with the setup locations and hometown, not a remote or virtual tag. A commute radius adds nearby offices in the home province using the offline GeoNames estimate. It does not override a province boundary or exclude a city explicitly selected in setup. An enabled strict city list can narrow that selection further. Manual commute overrides and distance-based scoring remain soft. No routing service receives the user's location.
 
 ### Stack decisions and existing ranking
 

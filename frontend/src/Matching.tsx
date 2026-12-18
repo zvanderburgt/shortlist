@@ -13,7 +13,7 @@ type Config = {
   resume_daily: boolean;
 };
 
-export function Matching({ run }: { run: Run }) {
+export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
   const [config, setConfig] = useState<Config>();
   const [saved, setSaved] = useState(false);
   const path = "/sources/matching";
@@ -50,6 +50,7 @@ export function Matching({ run }: { run: Run }) {
                 ),
               );
               setSaved(true);
+              onSaved?.();
             });
           }}
         >

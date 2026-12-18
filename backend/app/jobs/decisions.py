@@ -5,13 +5,13 @@ import json
 import re
 from datetime import date
 
-from app.jobs.commute import normalize
+from app.jobs.commute import normalize, office_mode, office_place
 from app.jobs.criteria import Criteria, compile_pattern
 from app.jobs.schemas import ManualJob
 from app.jobs.scoring import LEVELS, contains, hard_rules
 from app.resume.schemas import ProfilePreferencesSchema
 
-EVALUATOR_VERSION = 1
+EVALUATOR_VERSION = 2
 
 
 def fingerprint(*values) -> str:
@@ -33,15 +33,10 @@ def known_skills(claims: list[str], aliases: dict[str, list[str]]) -> str:
     return "\n".join([evidence, *grounded])
 
 
-def city_key(value: str) -> str:
-    place = normalize(value).removesuffix(" canada")
-    return re.sub(r" (?:on|ontario)$", "", place)
-
-
 def region(job: ManualJob, rules: Criteria, metadata: dict) -> tuple[str | None, str | None]:
     location = normalize(job.location or "")
     countries = metadata.get("countries", [])
-    virtual = job.work_mode == "remote" or metadata.get("virtual")
+    virtual = job.work_mode == "remote"
     canada = "CA" in countries or bool(re.search(r"\b(canada|ontario)\b", location))
     canada = canada or location in {"ca", "on", "remote on"} or location.endswith(" on")
     foreign = r"(?:us|usa|united states|uk|united kingdom|europe|australia)"
@@ -68,9 +63,13 @@ def region(job: ManualJob, rules: Criteria, metadata: dict) -> tuple[str | None,
     if location in {"", "canada", "ca", "ontario", "on", "unknown", "unspecified"}:
         return None, "confirm_location"
     if rules.allow_cities:
-        allowed = {city_key(city) for city in rules.allow_cities}
-        for place in re.split(r"\s*[|;/]\s*", job.location):
-            if city_key(place) in allowed:
+        allowed = [office_place(city) for city in rules.allow_cities]
+        for place in re.split(r"\s*[|;/]\s*|\s+or\s+", job.location, flags=re.I):
+            city, province = office_place(place)
+            if city and any(
+                city == name and (not province or not region or province == region)
+                for name, region in allowed
+            ):
                 return None, place
         return "outside_commute_band", None
     return None, None
@@ -100,12 +99,13 @@ def evaluate(
         facts.seniority = LEVELS[
             min(LEVELS.index("senior"), max(LEVELS.index(lower), LEVELS.index(minimum)))
         ]
+    facts.work_mode = office_mode(job) or facts.work_mode
     if not facts.work_mode and (
         (metadata or {}).get("virtual")
         or re.search(r"\b(remote|virtual)\b", job.location or "", re.I)
     ):
         facts.work_mode = "remote"
-    existing = hard_rules(job, facts, prefs, today)
+    existing = hard_rules(job, facts, prefs, today, discovery=True, metadata=metadata)
     reasons = [r for r in existing if r in {"blocked_company", "blocked_term", "stale"}]
     rule_ids = hits["title_include"] + hits["title_exclude"] + band
     if rules.title_include and not hits["title_include"]:
@@ -138,7 +138,9 @@ def evaluate(
     conflict, note = region(facts, rules, metadata or {})
     if conflict:
         reasons.append(conflict)
-    if "location_conflict" in existing and not rules.allow_cities:
+    if "location_conflict" in existing and (
+        not rules.allow_cities or facts.work_mode in {"hybrid", "onsite"}
+    ):
         reasons.append("location_conflict")
     if "work_mode_conflict" in existing:
         reasons.append("work_mode_conflict")

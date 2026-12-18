@@ -6,7 +6,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from app.jobs.schemas import ExtractedJob, ManualJob
+from app.jobs.schemas import Facts, ManualJob
 from app.resume.schemas import ProfilePreferencesSchema
 
 CITIES = json.loads(Path(__file__).with_name("cities.json").read_text(encoding="utf8"))
@@ -53,6 +53,89 @@ def index_cities() -> dict:
 
 
 INDEX = index_cities()
+CITY_PROVINCE = {
+    normalize(city): province.lower()
+    for city, province in (label.rsplit(", ", 1) for label in CITIES)
+    if INDEX.get(normalize(city))
+}
+
+
+def office_mode(job: ManualJob) -> str | None:
+    """An office requirement takes precedence over a board's virtual flag."""
+    if job.work_mode in {"hybrid", "onsite"}:
+        return job.work_mode
+    label = f"{job.title} | {job.location or ''}"
+    if re.search(
+        r"\bhybrid\b(?![ -]+(?:cloud|vehicle|engine|infrastructure|systems?)\b)", label, re.I
+    ) or re.search(
+        r"\b(?:hybrid (?:role|position|work(?:place|ing)? (?:model|schedule|arrangement)|schedule)|"
+        r"(?:role|position|job|work (?:mode|model|arrangement))[: ]+(?:is )?(?:a )?hybrid|"
+        r"(?:\d+|one|two|three|four) days? (?:per week |a week )?"
+        r"(?:in (?:the )?office|on[- ]?site))\b",
+        job.description,
+        re.I,
+    ):
+        return "hybrid"
+    if re.search(r"\bon[- ]?site\b", label, re.I):
+        return "onsite"
+    return None
+
+
+def office_place(value: str) -> tuple[str, str | None]:
+    """Canonical city and province; don't guess between namesakes."""
+    place = normalize(
+        re.sub(r"\b(?:hybrid|on[- ]?site|remote|in[- ]office)\b|[()]", " ", value, flags=re.I)
+    )
+    place = place.removeprefix("canada ").removeprefix("ca ").removesuffix(" canada")
+    if place in {"canada", "ca", "unknown", "unspecified"}:
+        return "", None
+    if place.endswith(" ca") and place.split()[-2] in PROVINCES.values():
+        place = place.removesuffix(" ca")
+    for name, code in PROVINCES.items():
+        if place in (name, code):
+            return "", code
+        for suffix in (name, code):
+            if place.endswith(" " + suffix):
+                return place.removesuffix(" " + suffix), code
+            if place.startswith(suffix + " "):
+                return place.removeprefix(suffix + " "), code
+    return place, CITY_PROVINCE.get(place)
+
+
+def office_fit(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
+    """Discovery accepts a selected office or a reachable city in the home province."""
+    if not prefs.target_locations and not prefs.hometown:
+        return None
+    targets = [
+        office_place(t)
+        for t in prefs.target_locations
+        if t.strip() and not re.search(r"\bremote\b", t, re.I)
+    ]
+    home = office_place(prefs.hometown) if prefs.hometown else None
+    if home:
+        targets.append(home)
+    if not targets:
+        return False
+    conflict = False
+    for site in re.split(r"[|;/]|\s+or\s+", job.location or "", flags=re.I):
+        city, province = office_place(site)
+        if not city and not province:
+            continue
+        if not city and any(region == province for _, region in targets):
+            continue  # The province matches but we don't yet know the office city.
+        conflict = True
+        for target, region in targets:
+            if region and province and region != province:
+                continue
+            if (city and city == target) or (not target and region and region == province):
+                return True
+        if home and prefs.commute_radius and province and province == home[1] and city:
+            trip = commute_fit(
+                job.model_copy(update={"location": f"{city}, {province}"}), prefs, None
+            )
+            if trip and trip["credit"] == 1:
+                return True
+    return False if conflict else None
 
 
 def distance(origin: str, destination: str) -> float | None:
@@ -68,7 +151,7 @@ def distance(origin: str, destination: str) -> float | None:
 
 
 def commute_fit(
-    job: ExtractedJob, prefs: ProfilePreferencesSchema, posting: ManualJob | None
+    job: Facts, prefs: ProfilePreferencesSchema, posting: ManualJob | None
 ) -> dict | None:
     if not prefs.hometown or not prefs.commute_radius or job.work_mode == "remote":
         return None

@@ -71,6 +71,8 @@ def test_public_contracts():
     assert jobs["AB12CD"].description == "Build APIs"
     assert jobs["AB12CD"].work_mode == "remote"
     assert str(jobs["AB12CD"].url) == WORKABLE.url + "/j/AB12CD"
+    jobs, _ = parse(WORKABLE, {"jobs": [dict(workable_row, workplaceType="Hybrid")]})
+    assert jobs["AB12CD"].work_mode == "hybrid"
     assert selected(
         Preferences(
             followed_only=True,

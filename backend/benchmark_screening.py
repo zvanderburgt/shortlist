@@ -3,12 +3,14 @@
 import argparse
 import asyncio
 import json
+import random
 import resource
 import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from uuid import UUID
+from pathlib import Path
+from uuid import UUID, uuid4
 
 import numpy as np
 from sqlalchemy import select
@@ -68,7 +70,7 @@ async def queue(db, owner, settings):
                 today,
                 row.source_metadata,
             )
-        detail = ranking.estimate(job, ctx, today, decision)
+        detail = ranking.estimate(job, ctx, today, decision, row.source_metadata)
         if detail["filters"]:
             rejected += 1
             continue
@@ -108,7 +110,68 @@ async def queue(db, owner, settings):
     )
 
 
-def preview(roles, items, budget):
+LABELS = ("strong", "relevant", "adjacent", "unrelated", "uncertain")
+
+
+def blind_review(directory, roles, items, baseline, hybrid):
+    """Keep the reviewer blind to which method selected each posting."""
+    groups = {
+        "both": baseline & hybrid,
+        "promoted": hybrid - baseline,
+        "displaced": baseline - hybrid,
+        "neither": set(range(len(items))) - baseline - hybrid,
+    }
+    samples = []
+    key = {}
+    rng = random.SystemRandom()
+    for group, indices in groups.items():
+        for index in rng.sample(sorted(indices), min(50, len(indices))):
+            item = items[index]
+            uid = uuid4().hex[:16]
+            key[uid] = group
+            samples.append(
+                dict(
+                    id=uid,
+                    title=ranking.clean(item.title),
+                    excerpt=ranking.clean(item.excerpt),
+                    label="",
+                )
+            )
+    rng.shuffle(samples)
+    review = dict(
+        targets=[r for r, weight in roles.items() if weight == 1],
+        adjacent=[r for r, weight in roles.items() if weight < 1],
+        labels=LABELS,
+        jobs=samples,
+    )
+    directory.mkdir(mode=0o700, exist_ok=False)
+    (directory / "key.json").write_text(json.dumps(key), encoding="utf-8")
+    (directory / "review.json").write_text(json.dumps(review, indent=2), encoding="utf-8")
+
+
+def summarize(directory):
+    key = json.loads((directory / "key.json").read_text(encoding="utf-8"))
+    review = json.loads((directory / "review.json").read_text(encoding="utf-8"))
+    if not isinstance(key, dict) or not key or not isinstance(review["jobs"], list):
+        raise ValueError("Invalid review files.")
+    counts = {}
+    for row in review["jobs"]:
+        group = key.pop(row["id"], None)
+        if group is None or row["label"] not in LABELS:
+            raise ValueError("Expected each original ID once with a valid review label.")
+        counts.setdefault(group, dict.fromkeys(LABELS, 0))[row["label"]] += 1
+    if key:
+        raise ValueError("Missing review rows. Use uncertain if there is not enough evidence.")
+    for values in counts.values():
+        total = sum(values.values())
+        values["sample_size"] = total
+        values["strong_or_relevant_share"] = round(
+            (values["strong"] + values["relevant"]) / total, 4
+        )
+    return counts
+
+
+def preview(roles, items, budget, *, review_dir=None):
     if not items:
         return {"message": "No uncached eligible jobs."}
     started = time.monotonic()
@@ -137,6 +200,9 @@ def preview(roles, items, budget):
         )
     baseline = set(orders["rules"][:budget])
     hybrid = set(orders["hybrid"][:budget])
+    elapsed = time.monotonic() - started
+    if review_dir is not None:
+        blind_review(review_dir, roles, items, baseline, hybrid)
     role_names = list(roles)
 
     def sample(order, exclude):
@@ -165,7 +231,7 @@ def preview(roles, items, budget):
         displaced=sample(orders["rules"][:budget], hybrid),
         first_deferred=sample(orders["hybrid"][budget:], set()),
         saved_outside_budget=sample(sorted(saved), hybrid),
-        screening_seconds=round(time.monotonic() - started, 3),
+        screening_seconds=round(elapsed, 3),
     )
 
 
@@ -179,7 +245,21 @@ async def main():
     parser.add_argument(
         "--budget", type=int, help="Compare top N jobs (default: discovery daily limit)"
     )
+    parser.add_argument(
+        "--review-dir", type=Path, help="Create a private blind review sample in a new directory"
+    )
+    action.add_argument(
+        "--summarize", type=Path, help="Count labels in a completed review directory offline"
+    )
     args = parser.parse_args()
+    if args.user is None and (args.review_dir or args.budget is not None):
+        parser.error("--review-dir and --budget require --user")
+    if args.summarize:
+        try:
+            print(json.dumps(summarize(args.summarize), indent=2))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            parser.error(f"Cannot summarize review: {exc}")
+        return
     if args.download:
         for name in local_model.FILES:
             local_model.artifact(name, download=True)
@@ -189,7 +269,10 @@ async def main():
         parser.error("--budget must be positive")
     async with get_session_factory()() as db:
         roles, items, counts, daily = await queue(db, args.user, get_settings())
-    report = preview(roles, items, args.budget or daily)
+    try:
+        report = preview(roles, items, args.budget or daily, review_dir=args.review_dir)
+    except FileExistsError:
+        parser.error("Review directory already exists. Choose a new directory.")
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     report["peak_rss_mib"] = round(rss / (1024**2 if sys.platform == "darwin" else 1024), 1)
     print(json.dumps({**counts, **report}, indent=2))

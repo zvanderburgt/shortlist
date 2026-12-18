@@ -53,6 +53,19 @@ def provider_id(
     return uuid.uuid5(user_id, f"shortlist:{slot}:{kind}")
 
 
+def discovery_settings(cfg: Settings) -> Settings:
+    # Reserve at least a fifth of each shared cap for interactive work.
+    return cfg.model_copy(
+        update={
+            "max_daily_requests": cfg.max_daily_requests * 4 // 5,
+            "max_daily_tokens": cfg.max_daily_tokens * 4 // 5,
+            "daily_usd_cap": cfg.daily_usd_cap * Decimal("0.8"),
+            "monthly_usd_cap": cfg.monthly_usd_cap * Decimal("0.8"),
+            "llm_max_retries": 0,
+        }
+    )
+
+
 class LlmBudgetLedger:
     """Atomic pre-flight budget guard and per-attempt llm_runs recorder."""
 
@@ -75,13 +88,14 @@ class LlmBudgetLedger:
         month_start = day_start.replace(day=1)
         return day_start, month_start
 
+    @classmethod
     async def _query_usage_totals(
-        self,
+        cls,
         session: AsyncSession,
         user_id: uuid.UUID,
         now: datetime,
     ) -> tuple[int, int, Decimal, Decimal]:
-        day_start, month_start = self._window_starts(now)
+        day_start, month_start = cls._window_starts(now)
 
         daily_stmt = select(
             func.count(LlmRun.id),
@@ -154,12 +168,9 @@ class LlmBudgetLedger:
             )
         return None
 
-    async def _discovery_limit(self, session, user_id, now, estimated_cost):
-        # Read live consent and caps under the same owner lock as the reservation.
-        config = await session.scalar(select(User.matching).where(User.id == user_id))
-        if not config or config.get("mode") != "fast":
-            return ("discovery_disabled", "Automatic Fast scoring is disabled.")
-        start, _ = self._window_starts(now)
+    @classmethod
+    async def _discovery_usage(cls, session, user_id, now):
+        start, _ = cls._window_starts(now)
         count, spend = (
             await session.execute(
                 select(func.count(LlmRun.id), func.coalesce(func.sum(LlmRun.cost_usd), 0)).where(
@@ -170,10 +181,38 @@ class LlmBudgetLedger:
                 )
             )
         ).one()
-        if count >= config["daily_requests"] or Decimal(str(spend)) + estimated_cost > Decimal(
-            str(config["daily_usd"])
-        ):
-            return ("discovery_daily", "Daily discovery limit reached.")
+        return count, Decimal(str(spend))
+
+    @classmethod
+    async def discovery_allowance(cls, session, user_id, settings, config):
+        """Snapshot only. The locked reservation still checks every attempt and repair."""
+        cfg = discovery_settings(settings)
+        now = datetime.now(UTC)
+        requests, tokens, daily, monthly = await cls._query_usage_totals(session, user_id, now)
+        count, spend = await cls._discovery_usage(session, user_id, now)
+        local_left = max(0, config.daily_requests - count)
+        shared_left = max(0, cfg.max_daily_requests - requests)
+        return dict(
+            requests_left=min(local_left, shared_left),
+            discovery_left=local_left,
+            workspace_left=shared_left,
+            tokens_left=max(0, cfg.max_daily_tokens - tokens),
+            output_reserve=cfg.llm_extract_jd_tokens,
+            discovery_usd_left=max(0, config.daily_usd - spend),
+            daily_usd_left=max(0, cfg.daily_usd_cap - daily),
+            monthly_usd_left=max(0, cfg.monthly_usd_cap - monthly),
+        )
+
+    async def _discovery_limit(self, session, user_id, now, estimated_cost):
+        # Read live consent and caps under the same owner lock as the reservation.
+        config = await session.scalar(select(User.matching).where(User.id == user_id))
+        if not config or config.get("mode") != "fast":
+            return ("discovery_disabled", "Automatic Fast scoring is disabled.")
+        count, spend = await self._discovery_usage(session, user_id, now)
+        if count >= config["daily_requests"]:
+            return ("discovery_requests", "Daily discovery request limit reached.")
+        if spend + estimated_cost > Decimal(str(config["daily_usd"])):
+            return ("discovery_cost", "Daily discovery cost limit reached.")
         return None
 
     async def reserve_attempt(

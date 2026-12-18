@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -10,7 +11,7 @@ from app.db.models import DiscoveryExtraction, DiscoveryRun, Listing, ListingRev
 from app.jobs import discovery, extraction, local_model, ranking
 from app.jobs.schemas import ExtractedJob
 from app.llm.errors import LLMRequestError
-from benchmark_screening import Item, preview, queue
+from benchmark_screening import Item, blind_review, preview, queue, summarize
 from tests.conftest import _make_client_for_user
 from tests.test_ranking import profile, seed
 
@@ -64,6 +65,26 @@ def test_preview_rescues_ambiguous_title_without_promoting_watch(monkeypatch):
     assert result["deferred"] == 2
 
 
+def test_review_hides_groups_and_rejects_incomplete_labels(tmp_path):
+    folder = tmp_path / "blind"
+    items = [Item(str(i), "Email user@example.com", i, False, True) for i in range(4)]
+    blind_review(folder, {"Analyst": 1}, items, {0, 1}, {0, 2})
+    path = folder / "review.json"
+    review = json.loads(path.read_text())
+    assert len(review["jobs"]) == 4
+    with pytest.raises(ValueError):
+        summarize(folder)
+    for job in review["jobs"]:
+        assert set(job) == {"id", "title", "excerpt", "label"}
+        assert "user@example.com" not in job["excerpt"]
+        job["label"] = "strong" if job["title"] == "2" else "uncertain"
+    path.write_text(json.dumps(review))
+    result = summarize(folder)
+    assert result["promoted"]["strong"] == result["displaced"]["uncertain"] == 1
+    with pytest.raises(FileExistsError):
+        blind_review(folder, {}, items, set(), set())
+
+
 @pytest.mark.parametrize("skip_first", [False, True])
 async def test_worker_preview_and_capped_screening_across_slices(test_env, monkeypatch, skip_first):
     factory, owner, other, settings = test_env
@@ -104,7 +125,11 @@ async def test_worker_preview_and_capped_screening_across_slices(test_env, monke
             assert not calls
         uid = (await client.post("/api/sources/rank")).json()["id"]
         await discovery.check_sources(worker, uid)
+        waiting = (await client.get("/api/sources/listings?fit=queued")).json()
+        assert waiting["total"] == 1 and waiting["items"][0]["queued"]
+        assert waiting["items"][0]["posting"]["title"] == "Warehouse Supervisor"
         await discovery.check_sources(worker, uid)
+        assert (await client.get("/api/sources/listings?fit=queued")).json()["total"] == 0
         assert screenings == [3, 3]
         assert calls == ["Logistics Coordinator", "Warehouse Supervisor"]
         deferred = (await client.get("/api/sources/listings?fit=deferred")).json()
@@ -150,6 +175,53 @@ async def test_large_request_allowance_keeps_other_limits(test_env):
         assert (await client.get(path)).json()["config"]["daily_requests"] == 2500
         for invalid in (dict(daily_requests=0), dict(daily_usd=1001)):
             assert (await client.put(path, json=config | invalid)).status_code == 422
+
+
+async def test_allowance_and_preview_use_same_limits_as_live_screening(test_env, monkeypatch):
+    factory, owner, other, settings = test_env
+    await seed(factory, owner)
+    settings.max_daily_requests = 4  # Three shared slots; two already in use.
+    async with factory.begin() as db:
+        for user, task, status in [
+            (owner, "discovery_jd:repair", "pending"),
+            (owner, "extract_claims", "success"),
+            (owner, "discovery_jd", "budget_blocked"),
+            (other, "discovery_jd", "success"),
+        ]:
+            db.add(
+                LlmRun(
+                    user_id=user.id,
+                    task_type=task,
+                    status=status,
+                    model_id="test",
+                    input_tokens=100,
+                    output_tokens=50,
+                    cost_usd="0.10",
+                )
+            )
+
+    def offline(*args, **kwargs):
+        raise OSError("offline")
+
+    async def score(*args, **kwargs):
+        return ExtractedJob(required_skills=[], preferred_skills=[], role_family=None)
+
+    monkeypatch.setattr(local_model, "similarities", offline)
+    monkeypatch.setattr(extraction, "extract", score)
+    async with _make_client_for_user(factory, owner, settings) as client:
+        await profile(client)
+        config = dict(mode="fast", semantic=True, daily_requests=2500)
+        assert (await client.put("/api/sources/matching", json=config)).is_success
+        limits = (await client.get("/api/sources/runs")).json()["allowance"]
+        assert limits["requests_left"] == limits["workspace_left"] == 1
+        assert limits["discovery_left"] == 2499 and limits["tokens_left"] == 79700
+        assert float(limits["discovery_usd_left"]) == 0.4
+        assert float(limits["daily_usd_left"]) == 1.4
+        preview = await ranking.rank(factory, owner.id, settings, preview=True)
+        assert preview["today_slots"] == 1 and preview["requests"] == 3
+        live = await ranking.rank(factory, owner.id, settings)
+        assert live["computed"] == 1
+        assert live["deferred_reasons"] == {"watch": 0, "budget": 2, "similarity": 0}
 
 
 async def test_stop_during_invalid_response_blocks_paid_repair(test_env):

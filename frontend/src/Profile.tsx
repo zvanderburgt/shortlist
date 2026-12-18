@@ -321,7 +321,7 @@ function Preferences({
           />
           <div className="columns">
             <label>
-              Soft radius
+              Commute radius
               <input
                 type="number"
                 name="radius"
@@ -342,9 +342,11 @@ function Preferences({
           </div>
         </div>
         <small>
-          Set both hometown and radius for a soft preference. Offline city
-          centres give straight-line km or rough drive times. Longer trips stay
-          eligible. Unknown distances are neutral.
+          For hybrid and onsite jobs, Discovery checks your preferred cities and
+          hometown. A radius also allows nearby cities in your home province,
+          using straight-line kilometres or estimated driving minutes. Add other
+          cities explicitly if you would commute or relocate there. Remote
+          Canada applies to fully remote jobs, not office visits.
         </small>
       </div>
       <div className="stack" hidden={guided && step !== 2}>

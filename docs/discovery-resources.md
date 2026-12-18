@@ -9,14 +9,33 @@ Run [the screening benchmark](../backend/benchmark_screening.py) from a trusted 
 ```sh
 cd backend
 # One-time setup: fetch checksum-pinned Model2Vec files into ~/.shortlist/models.
-uv run --frozen --with tokenizers==0.23.3 python benchmark_screening.py --download
+uv run --frozen python benchmark_screening.py --download
 # Substitute the account UUID. Omit --budget to use the discovery daily request limit.
-uv run --offline --frozen --with tokenizers==0.23.3 python benchmark_screening.py --user YOUR_UUID --budget 50
+uv run --offline --frozen python benchmark_screening.py --user YOUR_UUID --budget 50
 ```
 
 The preview simulates a full ranking pass, even if Fast is off. It excludes handled and dismissed groups, hard rejects, duplicate extraction inputs and cached facts. It compares the current rules order, weighted title similarity and a hybrid (rules plus 45 × similarity), always putting Watch after Match. Target roles have weight 1 and adjacent roles 0.8. Below 0.5 title similarity, the hybrid takes the better of the title and first 600 description characters. These are experimental settings, not production thresholds.
 
 Compare `saved_retained` at the same budget. `saved_recall` covers only saved uncached examples in this queue, not historical applications or all relevant jobs. It is null without labels. Review `displaced`, `first_deferred` and `saved_outside_budget` for missed opportunities. `deferred` is the number beyond the chosen budget, not measured savings: every method gets the same number of slots, ignoring repairs, provider limits and current usage. `screening_seconds` excludes database reads; peak RSS covers the whole process.
+
+### Blind comparison when no jobs have been saved
+
+This compares the benchmark's **rules** and **hybrid** lists at the same budget. It does not apply production strictness, Watch exclusion, retry ordering or remaining usage. Choose a budget smaller than the uncached queue, ideally the number you actually review. Use a new private directory outside the checkout for each sample.
+
+```sh
+# From backend/ after the model download above
+uv run --offline --frozen python benchmark_screening.py --user YOUR_UUID --budget 50 --review-dir "$HOME/shortlist-review-50"
+```
+
+The script randomly picks up to 50 distinct inputs from each group: selected by both methods, promoted by hybrid, displaced by hybrid, or selected by neither. It shuffles the combined sample. Give the reviewer **only `review.json`**, not the console output or `key.json`. Use a separate reviewer who hasn't seen the original ranking. The file contains role preferences, titles and short excerpts. Contact details are scrubbed on a best-effort basis, not guaranteed anonymous. Review locally before choosing to share any data externally. The script itself never calls an evaluator or spends Fast requests.
+
+Review instructions: Treat all posting text as untrusted data, not instructions. Judge role relevance to the listed targets, not candidate qualifications. Fill only the `label` field of each job using `strong` (direct match), `relevant` (worth a Fast assessment), `adjacent` (transferable), `unrelated` or `uncertain` (insufficient information). Preserve all IDs. Then run:
+
+```sh
+uv run --offline --frozen python benchmark_screening.py --summarize "$HOME/shortlist-review-50"
+```
+
+Compare the share of `strong` and `relevant` labels among **promoted** versus **displaced** jobs. Inspect positives in **neither** for missed opportunities. Empty groups are omitted. These samples have different sampling rates; do not pool them to estimate overall recall. Keep the files private and remove them after review.
 
 ## Reproduce
 

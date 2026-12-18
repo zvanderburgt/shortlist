@@ -1,7 +1,7 @@
 import { Matching } from "./Matching";
 import { useEffect, useState } from "react";
 import { Clock } from "lucide-react";
-import { api, date, Run } from "./api";
+import { api, cost, date, Run } from "./api";
 
 export type Schedule = {
   recurrence?: "daily" | "weekdays";
@@ -10,6 +10,17 @@ export type Schedule = {
   timezone: string;
 };
 type Activity = {
+  fast_enabled?: boolean;
+  allowance?: {
+    requests_left: number;
+    discovery_left: number;
+    workspace_left: number;
+    tokens_left: number;
+    output_reserve: number;
+    discovery_usd_left: number;
+    daily_usd_left: number;
+    monthly_usd_left: number;
+  } | null;
   worker: "online" | "offline" | "queue_unavailable";
   next_at: string | null;
   next_timezone?: string | null;
@@ -28,6 +39,13 @@ type Activity = {
           resume_daily?: boolean;
           ranking?: {
             top_titles?: string[];
+            filtered?: number;
+            today_slots?: number;
+            deferred_reasons?: {
+              watch: number;
+              similarity: number;
+              budget: number;
+            };
             selected?: number;
             deferred?: number;
             requests?: number;
@@ -88,6 +106,8 @@ const fallback: Record<string, string> = {
 };
 const capNames: Record<string, string> = {
   discovery_daily: "Discovery daily requests or cost",
+  discovery_requests: "Discovery daily requests",
+  discovery_cost: "Discovery daily cost",
   max_daily_requests: "Workspace daily requests",
   max_daily_tokens: "Workspace daily tokens",
   daily_usd_cap: "Workspace daily cost",
@@ -331,9 +351,14 @@ export function Discovery({
     schedule.timezone,
     schedule.recurrence,
   ]);
-  const active = activity?.runs.some(
-    (r) => r.status === "queued" || r.status === "running",
-  );
+  const allowance = activity?.allowance;
+  const active = failed
+    ? undefined
+    : activity?.runs.find(
+        (r) => r.status === "queued" || r.status === "running",
+      );
+  const current = active?.report?.kind === "discovery" ? active.report : null;
+  const ranking = active?.trigger === "ranking" || current?.ranking;
   return (
     <section className="card stack">
       <div className="spread">
@@ -342,7 +367,7 @@ export function Discovery({
           <h2>Job discovery</h2>
         </div>
         <button
-          disabled={active && !failed}
+          disabled={!!active}
           onClick={() =>
             run("Queueing job discovery", async () => {
               await api("/sources/runs", undefined, "POST");
@@ -350,7 +375,13 @@ export function Discovery({
             })
           }
         >
-          {active && !failed ? "Searching…" : "Run now"}
+          {!active
+            ? "Run now"
+            : current?.preview
+              ? "Previewing…"
+              : ranking
+                ? "Ranking…"
+                : "Searching…"}
         </button>
       </div>
       <p>
@@ -358,14 +389,76 @@ export function Discovery({
         scoring. Review results in Jobs → Discovered. Starting an application is
         always your choice.
       </p>
-      <Matching run={run} />
+      <Matching run={run} onSaved={() => refresh((v) => v + 1)} />
+      {!failed &&
+        activity?.fast_enabled &&
+        (allowance ? (
+          <div className="inset">
+            <div className="spread">
+              <strong>Fast allowance today</strong>
+              <small>Resets at 00:00 UTC</small>
+            </div>
+            <p>
+              Up to {allowance.requests_left.toLocaleString()}{" "}
+              {allowance.requests_left === 1 ? "request" : "requests"} left ·{" "}
+              {allowance.tokens_left.toLocaleString()} shared tokens left
+            </p>
+            {allowance.requests_left === 0 ? (
+              <p className="warning">
+                {allowance.discovery_left === 0 ? "Discovery" : "Workspace"}{" "}
+                request limit reached.
+              </p>
+            ) : allowance.tokens_left <= allowance.output_reserve ? (
+              <p className="warning">
+                Not enough tokens for the next job. Fast reserves{" "}
+                {allowance.output_reserve.toLocaleString()} output tokens plus
+                the input.
+              </p>
+            ) : null}
+            {(!allowance.daily_usd_left || !allowance.monthly_usd_left) && (
+              <p className="warning">
+                Workspace {allowance.monthly_usd_left ? "daily" : "monthly"}{" "}
+                spending limit reached.
+              </p>
+            )}
+            {allowance.discovery_usd_left === 0 && (
+              <p className="warning">
+                Discovery’s daily cost limit is used up. Only zero-cost requests
+                can proceed.
+              </p>
+            )}
+            <details>
+              <summary>What limits Fast?</summary>
+              <p>
+                Requests remaining: {allowance.discovery_left.toLocaleString()}{" "}
+                in Discovery and {allowance.workspace_left.toLocaleString()}{" "}
+                under the workspace share. The smaller allowance applies.
+                Repairs count separately.
+              </p>
+              <p>
+                Estimated USD remaining:{" "}
+                {cost(String(allowance.discovery_usd_left))} in Discovery today
+                · {cost(String(allowance.daily_usd_left))} shared today ·{" "}
+                {cost(String(allowance.monthly_usd_left))} shared this month.
+              </p>
+              <p>
+                Shared balances reserve 20% for interactive work. Token, cost
+                and provider limits can stop scoring before requests run out.
+              </p>
+            </details>
+          </div>
+        ) : (
+          <p className="warning">
+            Fast allowance unavailable. Check the saved connection in Ops.
+          </p>
+        ))}
       <p>
         Preview saved screening settings in Recent runs without spending Fast
         requests or changing scores. First use downloads the local model.
       </p>
       <button
         className="secondary"
-        disabled={active && !failed}
+        disabled={!!active}
         onClick={() =>
           run("Queueing screening preview", async () => {
             await api("/sources/rank?preview=true", undefined, "POST");
@@ -380,7 +473,7 @@ export function Discovery({
           <button
             key={String(unrankedOnly)}
             className="secondary"
-            disabled={active && !failed}
+            disabled={!!active}
             onClick={() =>
               run("Queueing ranking", async () => {
                 const query = unrankedOnly ? "?unranked_only=true" : "";
@@ -539,19 +632,37 @@ export function Discovery({
             <>
               {r.report.preview && r.report.ranking.count !== undefined && (
                 <p>
-                  {r.report.ranking.count} checked · {r.report.ranking.cached}{" "}
-                  cached · {r.report.ranking.pending} eligible and uncached. No
-                  Fast requests made.
+                  {r.report.ranking.count} checked ·{" "}
+                  {r.report.ranking.filtered !== undefined &&
+                    `${r.report.ranking.filtered} filtered · `}
+                  {r.report.ranking.cached} cached · {r.report.ranking.pending}{" "}
+                  eligible and uncached. No Fast requests made.
                 </p>
               )}
               {r.report.ranking.selected !== undefined && (
                 <p>
                   {r.report.ranking.selected} selected ·{" "}
                   {r.report.ranking.deferred} deferred ·{" "}
-                  {r.report.ranking.requests} distinct inputs before usage
-                  limits
+                  {r.report.ranking.requests} distinct inputs before token and
+                  cost checks
                 </p>
               )}
+              {r.report.ranking.today_slots !== undefined && (
+                <p>
+                  Preview uses a fresh day’s request allowance. At preview time,
+                  up to {r.report.ranking.today_slots.toLocaleString()} requests
+                  remained today.
+                </p>
+              )}
+              {r.report.ranking.deferred_reasons &&
+                !!r.report.ranking.deferred && (
+                  <p>
+                    Deferred: {r.report.ranking.deferred_reasons.similarity}{" "}
+                    below cutoff · {r.report.ranking.deferred_reasons.watch}{" "}
+                    Watch excluded · {r.report.ranking.deferred_reasons.budget}{" "}
+                    over request allowance
+                  </p>
+                )}
               {!!r.report.ranking.top_titles?.length && (
                 <p>First in queue: {r.report.ranking.top_titles.join(" · ")}</p>
               )}
@@ -566,6 +677,8 @@ export function Discovery({
               {!r.report.preview && r.report.ranking.count !== undefined && (
                 <p>
                   {r.report.ranking.count} checked ·{" "}
+                  {r.report.ranking.filtered !== undefined &&
+                    `${r.report.ranking.filtered} filtered · `}
                   {r.report.ranking.mode === "fast"
                     ? `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
                     : r.report.ranking.mode === "off"
