@@ -1012,6 +1012,12 @@ such as `## Experience`, then `### Role — Employer` and `#### Project`. Shortl
 uses unambiguous source lines to recover context. Re-extraction skips matching
 facts with the same context and dates. Existing verified facts keep their stored
 context and IDs. **Show duplicate details** reveals matching older copies.
+The career-record conventions Shortlist's claims model was written against —
+how roles, projects, open date ranges and claim limits are stored, where each
+fact came from, and how the ledger maps onto them — are in
+[experience-model.md](docs/experience-model.md),
+[experience-provenance.md](docs/experience-provenance.md) and
+[experience-claims-import.md](docs/experience-claims-import.md).
 
 Under **My Profile → Experience & Skills**, choose **Add job or project** to save a new entry
 without running extraction. Enter one accomplishment per line. Shortlist saves
