@@ -13,6 +13,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app import __version__
 
+DEFAULT_CLAIM_RESERVATION = 16384
+
 Thinking = Literal[
     "default", "disabled", "enabled", "none", "minimal", "low", "medium", "high", "xhigh", "max"
 ]
@@ -86,7 +88,7 @@ class Settings(BaseSettings):
     llm_go_stream_claims: bool = True
     llm_reasoning_test_tokens: int = Field(default=2048, ge=1, le=131072)
     llm_connection_test_tokens: int = Field(default=512, ge=1, le=131072)
-    llm_extract_claims_tokens: int = Field(default=16384, ge=1, le=131072)
+    llm_extract_claims_tokens: int = Field(default=DEFAULT_CLAIM_RESERVATION, ge=1, le=131072)
     llm_go_high_claims_tokens: int | None = Field(default=None, ge=1, le=131072)
     go_high_claims_timeout_seconds: float | None = Field(default=None, gt=0)
     llm_extract_jd_tokens: int = Field(default=4096, ge=1, le=131072)

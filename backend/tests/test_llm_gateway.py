@@ -313,6 +313,9 @@ async def test_structured_validation_triggers_at_most_one_repair(
         )
 
     assert route.call_count == 2
+    for call in route.calls:
+        payload = json.loads(call.request.content)
+        assert "max_tokens" not in payload and "max_completion_tokens" not in payload
     assert result.repair_used is True
     assert result.attempts == 2
     assert result.input_tokens == 280
@@ -323,7 +326,9 @@ async def test_structured_validation_triggers_at_most_one_repair(
     with respx.mock(assert_all_called=True) as router:
         route_fail = router.post("https://llm.example/v1/chat/completions").mock(
             side_effect=[
-                httpx.Response(200, json=_chat_completion_payload("not valid json")),
+                httpx.Response(
+                    200, json=_chat_completion_payload("not valid json", completion_tokens=20000)
+                ),
                 httpx.Response(200, json=_chat_completion_payload("still {bad json")),
             ]
         )

@@ -17,7 +17,7 @@ import httpx
 import structlog
 from pydantic import BaseModel, ValidationError
 
-from app.config import Settings
+from app.config import DEFAULT_CLAIM_RESERVATION, Settings
 from app.llm import codex, plan
 from app.llm.catalog import high_claim_limits, is_go_deepseek_flash, provider
 from app.llm.diagnostics import counters, read_completion
@@ -178,7 +178,9 @@ class OpenAICompatClient:
             headers["Authorization"] = f"Bearer {cfg.llm_api_key}"
         return headers
 
-    def _chat_request(self, cfg, model_id, messages, response_schema, mode, task_type):
+    def _chat_request(
+        self, cfg, model_id, messages, response_schema, mode, task_type, reservation_only
+    ):
         url = build_chat_completions_url(cfg.llm_base_url)
         headers = self._build_headers(cfg)
         payload = {
@@ -215,7 +217,8 @@ class OpenAICompatClient:
         ):
             payload.update(stream=True, stream_options={"include_usage": True})
         limit = "max_completion_tokens" if vendor == "openai" or modern else "max_tokens"
-        payload[limit] = estimate_out
+        if not reservation_only:
+            payload[limit] = estimate_out
         return url, headers, payload, estimated_tokens, estimate_out
 
     async def _post_with_retries(
@@ -228,6 +231,7 @@ class OpenAICompatClient:
         slot: Literal["fast", "deep"],
         conversation: str,
         cfg: Settings,
+        reservation_only: bool,
         timeout_seconds: float | None,
         messages: list[dict[str, str]],
         response_schema: type[BaseModel],
@@ -253,7 +257,7 @@ class OpenAICompatClient:
             estimate_out = cfg.output_limit(task_type, mode)
         else:
             url, headers, payload, estimated_tokens, estimate_out = self._chat_request(
-                cfg, model_id, messages, response_schema, mode, task_type
+                cfg, model_id, messages, response_schema, mode, task_type, reservation_only
             )
             if provider(cfg.llm_base_url) == "opencode-go":
                 headers = {
@@ -277,7 +281,7 @@ class OpenAICompatClient:
                 estimated_input_tokens=estimated_tokens,
                 estimated_output_tokens=estimate_out,
                 diagnostics=dict(
-                    thinking=mode, output_limit=estimate_out, reservation_only=bool(cfg.plan_slot)
+                    thinking=mode, output_limit=estimate_out, reservation_only=reservation_only
                 ),
                 slot=slot,
             )
@@ -347,7 +351,7 @@ class OpenAICompatClient:
                     in_tok, out_tok = _extract_usage_tokens(body)
                     cost = compute_cost_usd(model_id, in_tok, out_tok, cfg)
                     metrics = counters(body, out_tok, first_text_ms)
-                    at_limit = not cfg.plan_slot and estimate_out > 0 and out_tok >= estimate_out
+                    at_limit = not reservation_only and estimate_out > 0 and out_tok >= estimate_out
                     try:
                         raw_content = _extract_message_content(body)
                     except StructuredOutputError as exc:
@@ -550,12 +554,18 @@ class OpenAICompatClient:
         if not model_id:
             raise ValueError("LLM model ID must not be empty")
         cfg = self._settings.for_slot(slot)
+        # Older .env files explicitly set the default claim reservation.
+        reservation_only = bool(cfg.plan_slot) or (
+            task_type == "extract_claims"
+            and cfg.llm_extract_claims_tokens == DEFAULT_CLAIM_RESERVATION
+        )
         if (
             task_type == "extract_claims"
             and slot == "fast"
             and model_id == configured_model
             and (limits := high_claim_limits(self._settings))
         ):
+            reservation_only = reservation_only and cfg.llm_go_high_claims_tokens is None
             cfg = cfg.model_copy(update={"llm_extract_claims_tokens": limits[0]})
             timeout_seconds = limits[1]
 
@@ -588,6 +598,7 @@ class OpenAICompatClient:
                     slot=slot,
                     conversation=conversation,
                     cfg=cfg,
+                    reservation_only=reservation_only,
                     timeout_seconds=timeout_seconds,
                     messages=current_messages,
                     response_schema=response_schema,

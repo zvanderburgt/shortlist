@@ -967,7 +967,7 @@ labels and rounds coordinates. This data retains its separate license.
 
 Existing deployments inherit these defaults. Optional overrides go in `.env`.
 
-| Task | Output tokens | Setting |
+| Task | Reserved output tokens | Setting |
 | --- | ---: | --- |
 | Connection test | 512 | `LLM_CONNECTION_TEST_TOKENS` |
 | Test with explicit reasoning effort | 2,048 | `LLM_REASONING_TEST_TOKENS` |
@@ -976,7 +976,11 @@ Existing deployments inherit these defaults. Optional overrides go in `.env`.
 | Job description | 4,096 | `LLM_EXTRACT_JD_TOKENS` |
 | Resume tailoring | 16,384 | `LLM_TAILOR_RESUME_TOKENS` |
 
-Repairs share the original task's limit and require their own budget check.
+Resume extraction and repairs use the provider’s output limit by default.
+Shortlist reserves the amounts above for budget checks. Actual usage can exceed
+the reservation and push spending or token usage over a daily cap. A nondefault
+`LLM_EXTRACT_CLAIMS_TOKENS` or explicit `LLM_GO_HIGH_CLAIMS_TOKENS` also sets
+a hard request limit for Chat Completions. Repairs get their own budget check.
 A small remaining daily budget may block a request even if the eventual answer
 would have been short. Choose limits your model supports. For Go DeepSeek V4.1
 Flash, provider-default probes and job extraction request thinking off.
@@ -1051,8 +1055,8 @@ If you lose the page, check **Experience & Skills** before retrying from **Saved
 
 The standard extraction deadline is 240 seconds per attempt, including a separate
 deadline for any JSON repair. OpenCode Go DeepSeek V4.1 Flash with an explicit
-High or Max setting gets 420 seconds and 32,768 output tokens per attempt.
-Reasoning shares this space with the claims JSON. Low is a faster starting point.
+High or Max setting gets 420 seconds and reserves 32,768 output tokens per attempt.
+Reasoning and the claims JSON share the provider’s output allowance. Low is a faster starting point.
 The preview shows the longer allowance before confirmation. The daily budget
 must cover the input estimate plus the full output reservation.
 
