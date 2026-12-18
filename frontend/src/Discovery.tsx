@@ -1,5 +1,6 @@
 import { Matching } from "./Matching";
 import { useEffect, useState } from "react";
+import { useUnsaved } from "./hooks/useUnsaved";
 import { Clock } from "lucide-react";
 import { api, cost, date, Run } from "./api";
 
@@ -225,6 +226,7 @@ function ScheduleEditor({
     updated?.recurrence !== own?.recurrence ||
     updated?.at !== own?.at ||
     updated?.timezone !== own?.timezone;
+  useUnsaved(changed);
   return (
     <form
       className="stack"
@@ -285,6 +287,7 @@ function ScheduleEditor({
 }
 
 export function Discovery({
+  activePanel,
   schedule,
   version,
   targets,
@@ -295,6 +298,7 @@ export function Discovery({
 }: {
   schedule: Schedule;
   version: number;
+  activePanel: boolean;
   targets: Target[];
   overrides: Overrides;
   saveOverrides: (v: Overrides) => void;
@@ -312,7 +316,9 @@ export function Discovery({
     draft.enabled !== schedule.enabled ||
     draft.at !== schedule.at ||
     draft.timezone !== schedule.timezone;
+  useUnsaved(changed);
   useEffect(() => {
+    if (!activePanel) return;
     const controller = new AbortController();
     let timer: number;
     async function poll() {
@@ -345,6 +351,7 @@ export function Discovery({
     };
   }, [
     revision,
+    activePanel,
     version,
     schedule.enabled,
     schedule.at,
@@ -386,7 +393,7 @@ export function Discovery({
       </div>
       <p>
         Discovery checks eligibility and groups duplicate postings before
-        scoring. Review results in Jobs → Discovered. Starting an application is
+        scoring. Review results in Jobs → Discovery. Starting an application is
         always your choice.
       </p>
       <Matching run={run} onSaved={() => refresh((v) => v + 1)} />

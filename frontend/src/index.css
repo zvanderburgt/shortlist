@@ -14,6 +14,66 @@
 body {
   margin: 0;
 }
+html {
+  scroll-padding-top: 80px;
+}
+.skip:not(:focus) {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.skip:focus {
+  position: fixed;
+  top: 12px;
+  left: 12px;
+  padding: 12px;
+  background: white;
+  z-index: 8;
+}
+button,
+a,
+summary {
+  touch-action: manipulation;
+}
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+.undo-bar,
+.approval-bar {
+  position: sticky;
+  top: 8px;
+  z-index: 2;
+}
+.undo-bar span {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.job,
+.searchbox li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 90px;
+}
+.setup,
+dialog {
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  button.icon-btn,
+  .provider-card-actions button,
+  .chips button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+@media (max-height: 440px) {
+  .undo-bar,
+  .approval-bar {
+    position: static;
+  }
+}
 * {
   min-width: 0;
 }
@@ -21,7 +81,7 @@ body {
   display: none !important;
 }
 :focus-visible {
-  outline: 3px solid #db892c;
+  outline: 3px solid #b96a12;
   outline-offset: 4px;
 }
 h1,
@@ -62,6 +122,7 @@ p {
   text-align: center;
 }
 button,
+nav a,
 .row,
 .end,
 .spread,
@@ -173,7 +234,10 @@ nav {
   display: grid;
   gap: 7px;
 }
-nav button {
+nav a {
+  text-decoration: none;
+  padding: 10px 18px;
+  border-radius: 10px;
   background: transparent;
   color: #cee0d8;
   justify-content: flex-start;
@@ -183,11 +247,11 @@ nav button {
   font-weight: 530;
   text-align: left;
 }
-nav button[aria-current] {
+nav a[aria-current] {
   background: #245446;
   color: #e1fab7;
 }
-nav button:hover {
+nav a:hover {
   background: #224c41;
 }
 nav small {
@@ -382,7 +446,7 @@ textarea,
 select {
   background: white;
   color: #172b25;
-  border: 1px solid #cdd8d1;
+  border: 1px solid #82928a;
   border-radius: 9px;
   padding: 10px 12px;
   min-height: 44px;
@@ -397,7 +461,18 @@ textarea {
 }
 input::placeholder,
 textarea::placeholder {
-  color: #75827b;
+  color: #66756d;
+}
+input:user-invalid,
+select:user-invalid,
+textarea:user-invalid {
+  border-color: #a32c28;
+}
+.claim-group > div,
+.source-board {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+  overflow-clip-margin: 8px;
 }
 input[type="checkbox"] {
   width: 17px;
@@ -614,7 +689,7 @@ iframe {
     gap: 0;
     z-index: 5;
   }
-  nav button {
+  nav a {
     flex-direction: column;
     gap: 4px;
     justify-content: center;
@@ -742,7 +817,7 @@ iframe {
   .inset {
     padding: 12px;
   }
-  nav button {
+  nav a {
     font-size: 11px;
   }
 }
@@ -791,6 +866,7 @@ iframe {
   border: 1px solid var(--border);
   border-radius: 10px;
   max-height: 216px;
+  overscroll-behavior: contain;
   overflow: auto;
 }
 .searchbox li {
@@ -866,6 +942,7 @@ dialog.card {
   width: min(92vw, 420px);
   max-height: 90dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 dialog.card::backdrop {
   background: #132f2666;
@@ -1215,6 +1292,7 @@ dialog.provider-dialog-wide {
 .provider-dialog-body {
   padding: 20px 24px 24px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   gap: 16px;
 }
 .provider-dialog-body p {

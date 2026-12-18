@@ -48,6 +48,41 @@ it("saves a company follow, pauses its source and supports unfollowing", async (
   expect(preferences.followed).toEqual([]);
 });
 
+it("preserves unsaved digest settings and polls only on schedules", async () => {
+  const user = userEvent.setup();
+  const request = vi.fn(async (url: string) =>
+    Response.json(
+      url === "/api/sources"
+        ? {
+            preferences: {
+              version: 1,
+              disabled: [],
+              followed: [],
+              schedule: {},
+            },
+            catalog: [],
+            hosts: {},
+          }
+        : { at: "08:00", timezone: "UTC", min_fit: 55, limit: 5, mail: null },
+    ),
+  );
+  vi.stubGlobal("fetch", request);
+  render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(await screen.findByText("Digest & email"));
+  const fit = await screen.findByLabelText("Minimum fit");
+  await user.clear(fit);
+  await user.type(fit, "7");
+  await user.click(screen.getByText("Boards & feeds"));
+  await user.click(screen.getByText("Digest & email"));
+  expect((screen.getByLabelText("Minimum fit") as HTMLInputElement).value).toBe(
+    "7",
+  );
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    "/api/sources",
+    "/api/digests/settings",
+  ]);
+});
+
 it("saves a local schedule, queues a check and shows its result", async () => {
   const user = userEvent.setup();
   let preferences = {

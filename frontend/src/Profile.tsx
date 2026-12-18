@@ -22,6 +22,7 @@ import {
   Profile,
   Run,
 } from "./api";
+import { useUnsaved } from "./hooks/useUnsaved";
 import { CriteriaEditor } from "./CriteriaEditor";
 import { Choices } from "./Choices";
 import { adjacentOptions, roleAliases, roles, suggestions } from "./roles";
@@ -34,6 +35,7 @@ type Props = {
   run: Run;
   next: () => void;
   panel?: string;
+  active?: boolean;
   navigate?: (path: string) => void;
 };
 const lines = (value: string) =>
@@ -191,6 +193,8 @@ function Preferences({
   save: (p: Partial<Profile>) => void;
 }) {
   const [guided, setGuided] = useState(false);
+  const [changed, markChanged] = useState(false);
+  useUnsaved(changed);
   const [step, setStep] = useState(0);
   const p = profile.preferences;
   const [criteria, setCriteria] = useState(p.criteria ?? null);
@@ -207,14 +211,17 @@ function Preferences({
     <form
       className="stack"
       noValidate={guided}
+      onChange={() => markChanged(true)}
       onSubmit={(e) => {
         e.preventDefault();
         if (guided) {
           const invalid = e.currentTarget.querySelector<HTMLInputElement>(
-            step < 5 ? `:scope > :not([hidden]) input:invalid` : 'input:invalid',
+            step < 5
+              ? `:scope > :not([hidden]) input:invalid`
+              : "input:invalid",
           );
           if (invalid) {
-            if (invalid.closest('[hidden]')) setGuided(false);
+            if (invalid.closest("[hidden]")) setGuided(false);
             requestAnimationFrame(() => invalid.reportValidity());
             return;
           }
@@ -224,6 +231,18 @@ function Preferences({
           return;
         }
         const f = new FormData(e.currentTarget);
+        const min = levels.indexOf(String(f.get("min")));
+        const max = levels.indexOf(String(f.get("max")));
+        if (max >= 0 && min > max) {
+          if (guided) setStep(3);
+          const field =
+            e.currentTarget.querySelector<HTMLSelectElement>("[name=max]")!;
+          field.setCustomValidity(
+            "Choose a maximum at or above the minimum seniority.",
+          );
+          requestAnimationFrame(() => field.reportValidity());
+          return;
+        }
         const get = (key: string) => String(f.get(key) || "").trim();
         const aliases: Record<string, string[]> = {};
         for (const line of lines(get("aliases"))) {
@@ -333,20 +352,22 @@ function Preferences({
             locations={locations}
           />
           <div className="columns">
-            <label>
-              Commute radius
-              <input
-                type="number"
-                name="radius"
-                aria-describedby="radius-hint"
-                min="0.1"
-                max="10000"
-                step="any"
-                placeholder="30"
-                defaultValue={p.commute_radius ?? ""}
-              />
+            <div className="picker">
+              <label>
+                Commute radius
+                <input
+                  type="number"
+                  name="radius"
+                  aria-describedby="radius-hint"
+                  min="0.1"
+                  max="10000"
+                  step="any"
+                  placeholder="30"
+                  defaultValue={p.commute_radius ?? ""}
+                />
+              </label>
               <small id="radius-hint">Enter 0.1–10,000 or leave blank.</small>
-            </label>
+            </div>
             <label>
               Measure
               <select name="unit" defaultValue={p.commute_unit || "minutes"}>
@@ -408,6 +429,11 @@ function Preferences({
               {k === "min" ? "Minimum" : "Maximum"} seniority
               <select
                 name={k}
+                onChange={(e) =>
+                  e.currentTarget.form
+                    ?.querySelector<HTMLSelectElement>("[name=max]")
+                    ?.setCustomValidity("")
+                }
                 defaultValue={
                   p[k === "min" ? "min_seniority" : "max_seniority"] ?? ""
                 }
@@ -486,6 +512,7 @@ function Intake({
   const [name, setName] = useState(""),
     [text, setText] = useState(""),
     [saved, setSaved] = useState(false);
+  useUnsaved(dirty || !!text || !!name);
   function change(value?: Preview, edited = false) {
     markDirty(edited);
     set(value);
@@ -516,7 +543,11 @@ function Intake({
             value={draft?.source_doc_id || ""}
             onChange={(e) => {
               const id = e.target.value;
-              if (dirty && !window.confirm('Discard unsaved redaction and contact edits?')) return;
+              if (
+                dirty &&
+                !window.confirm("Discard unsaved redaction and contact edits?")
+              )
+                return;
               if (!id) change();
               else
                 run("Opening resume", async () =>
@@ -672,16 +703,19 @@ function Intake({
                             : (value ?? "")
                         }
                         onChange={(e) =>
-                          change({
-                            ...draft,
-                            contact_header: {
-                              ...draft.contact_header,
-                              [key]:
-                                key === "full_name"
-                                  ? e.target.value
-                                  : e.target.value.split("\n"),
+                          change(
+                            {
+                              ...draft,
+                              contact_header: {
+                                ...draft.contact_header,
+                                [key]:
+                                  key === "full_name"
+                                    ? e.target.value
+                                    : e.target.value.split("\n"),
+                              },
                             },
-                          }, true)
+                            true,
+                          )
                         }
                       />
                     </label>
@@ -798,9 +832,12 @@ function ExperienceForm({
   save: (entry: Record<string, FormDataEntryValue>) => void;
 }) {
   const [job, setJob] = useState(true);
+  const [dirty, markDirty] = useState(false);
+  useUnsaved(dirty);
   return (
     <form
       className="stack inset"
+      onChange={() => markDirty(true)}
       onSubmit={(e) => {
         e.preventDefault();
         save(Object.fromEntries(new FormData(e.currentTarget)));
@@ -925,7 +962,7 @@ function DeleteClaimsDialog({
   );
 }
 
-function Claims({ data, patch, run, next }: Props) {
+function Claims({ data, patch, run, next, active }: Props) {
   const [adding, setAdding] = useState(false);
   const [deletion, setDeletion] = useState<DeleteSelection | null>(null);
   function applyGroup(items: Claim[], deleting: boolean) {
@@ -951,8 +988,11 @@ function Claims({ data, patch, run, next }: Props) {
   }
   const [editing, edit] = useState<Claim | null>();
   const editor = useRef<HTMLFormElement>(null);
+  const [unsaved, markUnsaved] = useState(false);
+  useUnsaved(unsaved && editing !== undefined);
   useLayoutEffect(() => {
-    if (editing !== undefined) editor.current?.querySelector('input')?.focus();
+    markUnsaved(false);
+    if (editing !== undefined) editor.current?.querySelector("input")?.focus();
   }, [editing]);
   const [onlyDrafts, filter] = useState(false);
   const [showCopies, toggleCopies] = useState(false);
@@ -1041,6 +1081,7 @@ function Claims({ data, patch, run, next }: Props) {
         <form
           className="stack inset"
           ref={editor}
+          onChange={() => markUnsaved(true)}
           key={editing?.id ?? "new"}
           onSubmit={(e) => {
             e.preventDefault();
@@ -1206,7 +1247,7 @@ function Claims({ data, patch, run, next }: Props) {
           </div>
         </details>
       ))}
-      {deletion && (
+      {active && deletion && (
         <DeleteClaimsDialog
           selection={deletion}
           cancel={() => setDeletion(null)}
@@ -1229,7 +1270,7 @@ function Claims({ data, patch, run, next }: Props) {
 
 export function ProfilePage(props: Props) {
   const { data, patch, run } = props;
-  const panels = ['preferences', 'import', 'experience'];
+  const panels = ["preferences", "import", "experience"];
   const [localStep, setStep] = useState(
     data.claims.length
       ? 2
@@ -1239,9 +1280,12 @@ export function ProfilePage(props: Props) {
   );
   const count = data.claims.filter((c) => c.verified_by_user).length;
   const steps = ["Job Preferences", "Resume Import", "Experience & Skills"];
-  const step = props.panel && panels.includes(props.panel) ? panels.indexOf(props.panel) : localStep;
+  const step =
+    props.panel && panels.includes(props.panel)
+      ? panels.indexOf(props.panel)
+      : localStep;
   const go = (i: number) => {
-    if (props.navigate) return props.navigate('/profile/' + panels[i]);
+    if (props.navigate) return props.navigate("/profile/" + panels[i]);
     setStep(i);
     window.scrollTo(0, 0);
   };
@@ -1308,7 +1352,7 @@ export function ProfilePage(props: Props) {
           <Intake data={data} patch={patch} run={run} done={() => go(2)} />
         </div>
         <div hidden={step !== 2}>
-          <Claims {...props} />
+          <Claims {...props} active={props.active !== false && step === 2} />
         </div>
       </section>
     </div>

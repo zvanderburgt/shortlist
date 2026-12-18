@@ -935,6 +935,11 @@ export function Connection({
         >
           <fieldset className="stack" disabled={testing}>
             <div className="stack setup-section">
+              <p className="info">
+                Configure a provider, then assign your Fast and Deep models. One
+                provider can handle both. Save below to apply model and limit
+                changes.
+              </p>
               <div className="spread">
                 <div>
                   <h2>Providers</h2>

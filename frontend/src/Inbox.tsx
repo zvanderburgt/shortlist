@@ -2,7 +2,7 @@ import { Bookmark, ChevronDown, RotateCcw } from "lucide-react";
 import { JobDescription } from "./JobDescription";
 import { DiscoveryHistory } from "./DiscoveryHistory";
 import { Adzuna } from "./Adzuna";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import { ApiError, Feedback, api, date, readable } from "./api";
 
@@ -113,20 +113,59 @@ export function Inbox({
   initialDecision = "",
   initialMinFit,
   openRanked,
+  active = true,
+  query,
+  updateQuery,
 }: {
+  active?: boolean;
+  query?: string;
+  updateQuery?: (query: string) => void;
   build?: (p: Posting) => void;
   score?: (p: Posting) => void;
   initialDecision?: "" | "watch" | "match";
   initialMinFit?: number;
   openRanked?: (id: string) => void;
 }) {
-  const [view, show] = useState<View>("inbox");
-  const [filters, change] = useState({
-    ...defaults,
-    decision: initialDecision as string,
-    min_fit: initialMinFit?.toString() ?? "",
-  });
+  const [local, setLocal] = useState(() =>
+    new URLSearchParams({
+      decision: initialDecision,
+      min_fit: initialMinFit?.toString() ?? "",
+    }).toString(),
+  );
+  const search = query ?? local;
+  const { filters, view, offset } = useMemo(() => {
+    const params = new URLSearchParams(search);
+    const filters = { ...defaults };
+    for (const key of Object.keys(defaults) as (keyof typeof defaults)[])
+      filters[key] = params.get(key)?.slice(0, 120) || defaults[key];
+    const tab = params.get("view");
+    const view: View = tab === "saved" || tab === "dismissed" ? tab : "inbox";
+    const start = Number(params.get("offset"));
+    const offset =
+      Number.isInteger(start) &&
+      start > 0 &&
+      start <= 100000 &&
+      start % 10 === 0
+        ? start
+        : 0;
+    return { filters, view, offset };
+  }, [search]);
+  function update(values = filters, tab = view, start = 0) {
+    const params = new URLSearchParams();
+    if (tab !== "inbox") params.set("view", tab);
+    if (start) params.set("offset", String(start));
+    for (const key of Object.keys(defaults) as (keyof typeof defaults)[])
+      if (values[key] !== defaults[key]) params.set(key, values[key]);
+    (updateQuery ?? setLocal)(params.toString());
+  }
+  const undoButton = useRef<HTMLButtonElement>(null);
+  const results = useRef<HTMLDivElement>(null);
   const [pending, wait] = useState(false);
+  const filterPanel = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (active && filterPanel.current && (filters.decision || filters.min_fit))
+      filterPanel.current.open = true;
+  }, [active, filters.decision, filters.min_fit]);
   const [error, report] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -138,9 +177,7 @@ export function Inbox({
     try {
       await api("/sources/listings?confirm=all", undefined, "DELETE");
       offer(null);
-      show("inbox");
-      change(defaults);
-      page(0);
+      update(defaults, "inbox");
       set(undefined);
       setClears((n) => n + 1);
       setCleared(true);
@@ -163,9 +200,8 @@ export function Inbox({
     feedback?: Feedback | null;
     target: View;
   } | null>(null);
-  function filter(update: Partial<typeof defaults>) {
-    change({ ...filters, ...update });
-    page(0);
+  function filter(changes: Partial<typeof defaults>) {
+    update({ ...filters, ...changes });
   }
   async function move(
     id: string,
@@ -173,6 +209,7 @@ export function Inbox({
     target: View,
     reverse = false,
     dismissal?: Feedback,
+    finish?: (saved: boolean) => void,
   ) {
     wait(true);
     report("");
@@ -182,6 +219,7 @@ export function Inbox({
         { state: target, dismissal },
         "PUT",
       );
+      finish?.(true);
       offer(
         reverse
           ? null
@@ -201,13 +239,21 @@ export function Inbox({
           },
       );
       refresh((v) => v + 1);
+      requestAnimationFrame(() =>
+        (reverse ? results.current : undoButton.current)?.focus({
+          preventScroll: true,
+        }),
+      );
     } catch {
-      report("Couldn’t save your decision. Try again.");
+      if (finish) finish(false);
+      else report("Couldn’t save your decision. Try again.");
     } finally {
       wait(false);
     }
   }
-  const [offset, page] = useState(0);
+  function page(start: number) {
+    update(filters, view, start);
+  }
   const [data, set] = useState<Page>();
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const loading = state === "loading";
@@ -215,6 +261,7 @@ export function Inbox({
   const fitFilter = filters.fit || defaultFit;
   const [retry, refresh] = useState(0);
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     setState("loading");
     const params = new URLSearchParams({ view, offset: String(offset) });
@@ -246,10 +293,12 @@ export function Inbox({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [filters, fitFilter, view, offset, retry]);
-  const filtered = Object.entries(filters).some(
-    ([k, v]) => v !== defaults[k as keyof typeof defaults],
-  );
+  }, [filters, fitFilter, view, offset, retry, active]);
+  const filtered =
+    Object.entries(filters).some(
+      ([k, v]) => k !== "fit" && v !== defaults[k as keyof typeof defaults],
+    ) ||
+    (!!filters.fit && filters.fit !== "all");
   return (
     <section className="card stack">
       <div className="spread">
@@ -270,19 +319,34 @@ export function Inbox({
           >
             Refresh
           </button>
-          {score && !confirmClear && (
-            <button
-              className="secondary danger-text"
-              disabled={pending}
-              onClick={() => {
-                setCleared(false);
-                setConfirmClear(true);
-              }}
-            >
-              Clear all discovered jobs
-            </button>
-          )}
         </div>
+      </div>
+      {cleared && <p role="status">Discovered jobs cleared.</p>}
+      {score && (
+        <p>
+          Open a title to review the posting. Building a package starts with a
+          Fast score, then you choose when to generate a draft.
+        </p>
+      )}
+      <div className="review-views" role="group" aria-label="Review status">
+        {(Object.keys(views) as View[]).map((v) => (
+          <button
+            key={v}
+            disabled={pending}
+            className={view === v ? "" : "secondary"}
+            aria-pressed={view === v}
+            onClick={() => {
+              if (v !== view) {
+                update(filters, v);
+                set(undefined);
+                offer(null);
+                report("");
+              }
+            }}
+          >
+            {views[v]}
+          </button>
+        ))}
       </div>
       {score && confirmClear && (
         <div className="stack warning">
@@ -301,6 +365,7 @@ export function Inbox({
             <button
               className="ghost"
               disabled={pending}
+              id="cancel-clear"
               onClick={() => setConfirmClear(false)}
             >
               Cancel
@@ -315,34 +380,7 @@ export function Inbox({
           </div>
         </div>
       )}
-      {cleared && <p role="status">Discovered jobs cleared.</p>}
-      {score && (
-        <p>
-          Open a title to review the posting. Building a package starts with a
-          Fast score, then you choose when to generate a draft.
-        </p>
-      )}
-      <div className="review-views" role="group" aria-label="Review status">
-        {(Object.keys(views) as View[]).map((v) => (
-          <button
-            key={v}
-            disabled={pending}
-            className={view === v ? "" : "secondary"}
-            aria-pressed={view === v}
-            onClick={() => {
-              if (v !== view) {
-                show(v);
-                set(undefined);
-                page(0);
-                offer(null);
-                report("");
-              }
-            }}
-          >
-            {views[v]}
-          </button>
-        ))}
-      </div>
+
       <label>
         Search by title, company, location or work mode
         <input
@@ -352,7 +390,7 @@ export function Inbox({
           onChange={(e) => filter({ q: e.target.value })}
         />
       </label>
-      <details open={!!initialDecision || initialMinFit !== undefined}>
+      <details ref={filterPanel}>
         <summary>
           Filters &amp; sorting {filtered && " · Active"}
           <ChevronDown size={16} />
@@ -460,11 +498,25 @@ export function Inbox({
       </details>
       <div className="spread">
         <small>
+          {[
+            fitFilter === "location"
+              ? "Location conflicts hidden"
+              : filters.fit && readable(filters.fit),
+            filters.source,
+            filters.decision,
+            filters.work_mode,
+            filters.min_fit && `Fit ${filters.min_fit}+`,
+            filters.sort !== "fit" && readable(filters.sort),
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </small>
+        <small>
           {state === "ready" &&
             data?.total != null &&
             data.total + " " + (data.total === 1 ? "job" : "jobs")}
         </small>
-        {filtered && (
+        {(filtered || filters.fit) && (
           <button className="secondary" onClick={() => filter(defaults)}>
             Clear filters
           </button>
@@ -476,12 +528,13 @@ export function Inbox({
         </p>
       )}
       {undo && (
-        <div role="status" className="info spread">
+        <div role="status" className="info spread undo-bar">
           <span>
             {undo.title} ·{" "}
             {undo.target === "inbox" ? "Review cleared" : views[undo.target]}
           </span>
           <button
+            ref={undoButton}
             disabled={pending}
             className="secondary"
             onClick={() =>
@@ -509,20 +562,36 @@ export function Inbox({
         <p role="status">{data ? "Updating postings…" : "Loading postings…"}</p>
       ) : !data?.items.length ? (
         <p className="empty-state">
-          {filtered
-            ? "No jobs match these filters."
-            : view === "saved"
-              ? "Save a job from your inbox to return to it here."
-              : view === "dismissed"
-                ? "No dismissed jobs."
-                : score
-                  ? "Your inbox is empty. Run discovery in Sources to find more jobs."
-                  : "Your inbox is empty."}
+          {filtered ? (
+            "No jobs match these filters."
+          ) : view === "saved" ? (
+            "Save a job from your inbox to return to it here."
+          ) : view === "dismissed" ? (
+            "No dismissed jobs."
+          ) : fitFilter === "all" ? (
+            score ? (
+              "Your inbox is empty. Run discovery in Sources to find more jobs."
+            ) : (
+              "Your inbox is empty."
+            )
+          ) : (
+            <>
+              No jobs with the current location filter.{" "}
+              <button
+                className="secondary mx-auto"
+                onClick={() => filter({ fit: "all" })}
+              >
+                Show all jobs
+              </button>
+            </>
+          )}
         </p>
       ) : null}
       <div
         className="stack"
         role="region"
+        ref={results}
+        tabIndex={-1}
         aria-label="Postings"
         aria-busy={loading}
       >
@@ -655,8 +724,9 @@ export function Inbox({
                     <DismissJob
                       title={p.title}
                       disabled={pending}
-                      dismiss={(feedback) =>
-                        move(id, p.title, "dismissed", false, feedback)
+                      active={active}
+                      dismiss={(feedback, finish) =>
+                        move(id, p.title, "dismissed", false, feedback, finish)
                       }
                     />
                   )}
@@ -919,6 +989,23 @@ export function Inbox({
         }}
       />
       {score && <Adzuna score={score} />}
+      {score && !confirmClear && (
+        <div className="end">
+          <button
+            className="secondary danger-text"
+            disabled={pending}
+            onClick={() => {
+              setCleared(false);
+              setConfirmClear(true);
+              requestAnimationFrame(() =>
+                document.getElementById("cancel-clear")?.focus(),
+              );
+            }}
+          >
+            Clear all discovered jobs
+          </button>
+        </div>
+      )}
     </section>
   );
 }

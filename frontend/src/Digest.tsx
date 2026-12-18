@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useUnsaved } from "./hooks/useUnsaved";
 import { Trail } from "./Trail";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import { api, cost, date, readable, Run } from "./api";
@@ -103,7 +104,7 @@ function useDigest<T>(path: string) {
           className="secondary"
           onClick={() => refresh((x) => x + 1)}
         >
-          {state === "failed" ? "Retry" : "Refresh digest"}
+          {state === "failed" ? "Retry" : `Refresh ${name}`}
         </button>
       </>
     );
@@ -191,6 +192,10 @@ export function MorningDigest({
           </button>
         )}
       </div>
+      <small>
+        Counts reflect this report. Open a total to browse the current inbox,
+        not just this time period.
+      </small>
       <small>
         {report.fetched} listings checked · Workspace usage{" "}
         {report.tokens.toLocaleString()} tokens · {cost(String(report.usd))} USD
@@ -332,6 +337,7 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
     [notice, show] = useState("");
   const m = p.mail;
   const dirty = p !== saved || !!password;
+  useUnsaved(dirty);
   function edit(change: Partial<Config>) {
     set({ ...p, ...change });
     show("");
@@ -372,7 +378,9 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
         });
       }}
     >
-      <p>Find the daily report in Jobs. Set a time after discovery finishes.</p>
+      <p>
+        Find the daily report in Digest. Set a time after discovery finishes.
+      </p>
       <div className="columns">
         <label>
           Report time
@@ -401,8 +409,8 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
             required
             min={0}
             max={100}
-            value={p.min_fit}
-            onChange={(e) => edit({ min_fit: Number(e.target.value) })}
+            value={Number.isNaN(p.min_fit) ? "" : p.min_fit}
+            onChange={(e) => edit({ min_fit: e.target.valueAsNumber })}
           />
         </label>
         <label>
@@ -576,6 +584,9 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
         )}
         <button disabled={!dirty || p.unreadable}>Save digest</button>
       </div>
+      {dirty && (
+        <p role="status">Unsaved changes. Save digest to apply them.</p>
+      )}
       {notice && <p role="status">{notice}</p>}
     </form>
   );

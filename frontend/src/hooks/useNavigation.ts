@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export type Navigate = (path: string, replace?: boolean) => void;
 
@@ -14,47 +14,48 @@ export function useNavigation() {
 
   useEffect(() => {
     const previous = history.scrollRestoration;
-    history.scrollRestoration = 'manual';
+    history.scrollRestoration = "manual";
     function restore() {
       setPath(current());
     }
-    window.addEventListener('popstate', restore);
+    window.addEventListener("popstate", restore);
     return () => {
       history.scrollRestoration = previous;
-      window.removeEventListener('popstate', restore);
+      window.removeEventListener("popstate", restore);
     };
   }, []);
 
-  const base = path.split('#')[0];
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      if (!heading.current) return;
-      heading.current.focus({preventScroll: true});
-      window.scrollTo(0, positions.current.get(base) ?? 0);
-    });
-    return () => cancelAnimationFrame(frame);
+  const base = path.split("#")[0];
+  useLayoutEffect(() => {
+    if (!heading.current) return;
+    const switcher = document.activeElement?.closest(".section-switch, .steps");
+    if (switcher && !switcher.closest("[hidden]")) return;
+    heading.current.focus({ preventScroll: true });
+    window.scrollTo(0, positions.current.get(base) ?? 0);
   }, [base]);
 
-  useEffect(() => {
-    if (path === '/') return;
-    const root = base.split('/')[1];
+  useLayoutEffect(() => {
+    if (path === "/") return;
+    const root = base.split("/")[1];
     last.current[root] = path;
-    if (base === '/jobs') last.current.discovery = path;
+    if (base === "/jobs") last.current.discovery = path;
     const remember = () => positions.current.set(base, window.scrollY);
-    window.addEventListener('scroll', remember);
-    return () => window.removeEventListener('scroll', remember);
+    window.addEventListener("scroll", remember);
+    return () => window.removeEventListener("scroll", remember);
   }, [path]);
 
   const navigate: Navigate = (to, replace = false) => {
-    if (to === current() || (!replace && path !== current())) return;
-    if (replace) history.replaceState(null, '', to);
-    else history.pushState(null, '', to);
+    // A completed request must not redirect someone who already left the view.
+    if (to === current() || path !== current()) return;
+    if (replace) history.replaceState(null, "", to);
+    else history.pushState(null, "", to);
     setPath(to);
   };
   function reset() {
     last.current = {};
     positions.current.clear();
-    navigate('/', true);
+    history.replaceState(null, "", "/");
+    setPath("/");
   }
-  return {path, base, last: last.current, heading, navigate, reset};
+  return { path, base, last: last.current, heading, navigate, reset };
 }

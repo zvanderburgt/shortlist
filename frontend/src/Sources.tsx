@@ -50,8 +50,32 @@ function parseBulkBoards(text: string): Board[] {
   return boards;
 }
 
-export function Sources({ run }: { run: Run }) {
-  const [panel, setPanel] = useState("Boards & feeds");
+const sections = {
+  boards: "Boards & feeds",
+  schedules: "Search & schedules",
+  digest: "Digest & email",
+};
+export function Sources({
+  run,
+  active = true,
+  panelId,
+  navigate,
+}: {
+  run: Run;
+  active?: boolean;
+  panelId?: string;
+  navigate?: (path: string) => void;
+}) {
+  const [localPanel, setPanel] = useState("boards");
+  const panel = navigate
+    ? panelId && Object.hasOwn(sections, panelId)
+      ? panelId
+      : "boards"
+    : localPanel;
+  const [openedDigest, keepDigest] = useState(panel === "digest");
+  useEffect(() => {
+    if (panel === "digest") keepDigest(true);
+  }, [panel]);
   const [data, set] = useState<SourcesData>();
   const [query, search] = useState("");
   const [providerFilter, setProviderFilter] = useState("");
@@ -159,20 +183,21 @@ export function Sources({ run }: { run: Run }) {
   return (
     <div className="stack">
       <div className="section-switch" role="group" aria-label="Source settings">
-        {["Boards & feeds", "Search & schedules", "Digest & email"].map(
-          (name) => (
-            <button
-              key={name}
-              aria-pressed={panel === name}
-              onClick={() => setPanel(name)}
-            >
-              {name}
-            </button>
-          ),
-        )}
+        {Object.entries(sections).map(([id, name]) => (
+          <button
+            key={name}
+            aria-pressed={panel === id}
+            onClick={() =>
+              navigate ? navigate("/sources/" + id) : setPanel(id)
+            }
+          >
+            {name}
+          </button>
+        ))}
       </div>
-      <div hidden={panel !== "Search & schedules"}>
+      <div hidden={panel !== "schedules"}>
         <Discovery
+          activePanel={active && panel === "schedules"}
           schedule={p.schedule}
           version={p.version}
           targets={targets}
@@ -182,10 +207,10 @@ export function Sources({ run }: { run: Run }) {
           run={run}
         />
       </div>
-      <div hidden={panel !== "Digest & email"}>
-        {panel === "Digest & email" && <DigestSettings run={run} expanded />}
+      <div hidden={panel !== "digest"}>
+        {openedDigest && <DigestSettings run={run} expanded />}
       </div>
-      <div className="stack" hidden={panel !== "Boards & feeds"}>
+      <div className="stack" hidden={panel !== "boards"}>
         <div className="info">
           {p.followed_only
             ? "Following only"

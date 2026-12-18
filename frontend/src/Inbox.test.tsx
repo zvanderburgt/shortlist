@@ -190,6 +190,39 @@ it("keeps Adzuna results separate and requires a pasted description", async () =
   });
 });
 
+it("offers all locations and keeps the dismissal note on failure", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "PUT")
+      return Response.json({ detail: "Try again" }, { status: 500 });
+    return Response.json({
+      items: url.includes("fit=all")
+        ? [
+            {
+              id: "one",
+              posting: {
+                title: "Designer",
+                company: "Pine",
+                url: "https://example.com/job",
+              },
+              source: "Lever",
+              last_seen: "2026-01-01",
+            },
+          ]
+        : [],
+    });
+  });
+  render(<Inbox score={vi.fn()} />);
+  await user.click(
+    await screen.findByRole("button", { name: "Show all jobs" }),
+  );
+  await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+  await user.type(screen.getByLabelText(/Why skip/), "Too far");
+  await user.click(screen.getByText("Confirm dismissal"));
+  await screen.findByText(/Couldn’t save the dismissal/);
+  expect(screen.getByDisplayValue("Too far")).toBeTruthy();
+});
+
 it("filters, saves, dismisses and restores a grouped match without scoring", async () => {
   const user = userEvent.setup(),
     score = vi.fn();
@@ -246,6 +279,10 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
     screen.getByLabelText("Discovery decision"),
     "watch",
   );
+  const decision = screen.getByLabelText("Discovery decision");
+  await user.selectOptions(decision, "");
+  expect(decision.closest("details")?.open).toBe(true);
+  await user.selectOptions(decision, "watch");
   await user.selectOptions(screen.getByLabelText("Work mode"), "remote");
   await user.selectOptions(screen.getByLabelText("Source"), "Lever");
   await user.type(screen.getByLabelText("Minimum fit"), "60");

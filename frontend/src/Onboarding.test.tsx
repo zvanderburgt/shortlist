@@ -59,9 +59,15 @@ it("keeps edits across questions and imports text before saving or extracting", 
       next={vi.fn()}
     />,
   );
+  const radius = screen.getByLabelText(/Commute radius/);
+  await user.type(radius, "0");
   await user.click(screen.getByText("Guide me through setup"));
   const next = () => user.click(screen.getByText("Next question"));
   await next();
+  expect(screen.getByText(/Question 2 of/)).toBeTruthy();
+  await next();
+  expect(screen.getByText(/Question 2 of/)).toBeTruthy();
+  await user.clear(radius);
   await next();
   await next();
   await user.type(screen.getByLabelText("Minimum annual salary (CAD)"), "85K");
@@ -88,6 +94,7 @@ it("keeps edits across questions and imports text before saving or extracting", 
 
 it("uses the server challenge to sign in and revokes the session on lock", async () => {
   const user = userEvent.setup();
+  vi.stubGlobal("scrollTo", vi.fn());
   vi.stubGlobal("location", new URL("https://shortlist.example"));
   let signed = false;
   const request = vi.fn(async (path: string, _init: RequestInit) => {

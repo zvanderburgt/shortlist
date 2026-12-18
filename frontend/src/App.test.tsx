@@ -110,6 +110,7 @@ const calls: {
 let responses: Record<string, unknown>;
 const button = (name: string | RegExp) =>
   screen.findByRole<HTMLButtonElement>("button", { name });
+const link = (name: string) => screen.findByRole("link", { name });
 beforeEach(() => {
   responses = { ...data };
   vi.stubGlobal("scrollTo", vi.fn());
@@ -132,6 +133,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  history.replaceState(null, "", "/");
   unlock("");
   calls.length = 0;
   vi.restoreAllMocks();
@@ -562,7 +564,7 @@ describe("Draft approval", () => {
       extracted_json: {},
     };
     expect(screen.queryByRole("button", { name: "Tailor" })).toBeNull();
-    await user.click(await button("Jobs"));
+    await user.click(await link("Jobs"));
     await user.click(await button(/In progress/));
     await user.click(await button(/Developer/));
     await user.click(await button("Review & tailor"));
@@ -591,6 +593,26 @@ describe("Draft approval", () => {
       contact_source_doc_id: null,
     });
   });
+  it("keeps approvals when visiting another job not in the original list", async () => {
+    const user = await start();
+    await user.click(
+      await screen.findByRole("checkbox", { name: /Approve b1/ }),
+    );
+    responses["/jobs/other"] = {
+      ...(responses["/jobs/j"] as object),
+      id: "other",
+      title: "Designer",
+    };
+    responses["/jobs/other/variants"] = [];
+    history.pushState(null, "", "/jobs/other/tailor");
+    fireEvent(window, new PopStateEvent("popstate"));
+    await screen.findByText("Designer · Lab");
+    history.back();
+    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
+      name: /Approve b1/,
+    });
+    expect(checkbox.checked).toBe(true);
+  });
   it("requires a new review after evidence changes", async () => {
     responses["/variants/variant/render"] = Response.json(
       { detail: "Changed" },
@@ -613,6 +635,38 @@ describe("Draft approval", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("budget");
     expect(screen.queryByText("Create export")).toBeNull();
   });
+});
+
+it("keeps job drafts and discovery filters across navigation and Back", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await link("Jobs"));
+  await user.type(screen.getByRole("searchbox"), "nurse");
+  expect(window.location.hash).toBe("#q=nurse");
+  await user.click(await button("Add job"));
+  await user.type(screen.getByLabelText("Job description"), "draft posting");
+  await user.click(await link("Jobs"));
+  await user.click(await link("My Profile"));
+  history.back();
+  await screen.findByRole("heading", { name: "Add a job" });
+  expect(screen.getByDisplayValue("draft posting")).toBeTruthy();
+  await user.click(await button("Back to list"));
+  expect(screen.getByDisplayValue("nurse")).toBeTruthy();
+});
+
+it("focuses the detail editor and prevents switching over unsaved text", async () => {
+  responses["/claims"] = [
+    claim,
+    { ...claim, id: "C2", claim_text: "Other detail" },
+  ];
+  const user = userEvent.setup();
+  render(<App />);
+  const edits = await screen.findAllByRole("button", { name: "Edit" });
+  await user.click(edits[0]);
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("Employer or context"),
+  );
+  expect(edits[1].matches(":disabled")).toBe(true);
 });
 
 it("posts only the pasted job and shows ranking evidence and gaps", async () => {
@@ -641,7 +695,7 @@ it("posts only the pasted job and shows ranking evidence and gaps", async () => 
   responses["/jobs/manual"] = job;
   responses["/claims"] = [claim];
   render(<App />);
-  await user.click(await button("Jobs"));
+  await user.click(await link("Jobs"));
   await user.click(await button("Add job"));
   await user.type(
     screen.getByRole("textbox", { name: "Job title" }),
@@ -755,7 +809,7 @@ it("drops old endpoint secrets and clears rates when switching providers", async
   };
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await button("Ops"));
+  await user.click(await link("Ops"));
   await user.click(await button("Model connection"));
   await user.click(await button("Configure OpenAI API"));
   const key = await screen.findByLabelText<HTMLInputElement>(/API key/);
@@ -1232,7 +1286,7 @@ it("keeps the saved Deep route while Codex verifies and loads after Go", async (
   });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await button("Ops"));
+  await user.click(await link("Ops"));
   expect(screen.getByText("flash")).toBeTruthy();
   expect(screen.getByText("Thinking · Provider default")).toBeTruthy();
   expect(screen.getByText("gpt-test")).toBeTruthy();
@@ -1395,7 +1449,7 @@ it("keeps the paste on cancel and confirms each scoring warning with its own tok
     confirmation: "first",
   };
   render(<App />);
-  await user.click(await button("Jobs"));
+  await user.click(await link("Jobs"));
   await user.click(await button("Add job"));
   await user.type(screen.getByLabelText("Job title"), "Senior Developer");
   await user.type(screen.getByLabelText("Company"), "Lake");
@@ -1592,7 +1646,7 @@ it("saves limits on a known provider without requesting test consent", async () 
     tested_ids: ["p1"],
   };
   render(<App />);
-  await user.click(await button("Ops"));
+  await user.click(await link("Ops"));
   await user.click(await button("Model connection"));
   const requests = await screen.findByLabelText("Requests per day");
   await user.clear(requests);

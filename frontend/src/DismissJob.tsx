@@ -5,8 +5,10 @@ export function DismissJob({
   dismiss,
   title,
   disabled,
+  active,
 }: {
-  dismiss: (feedback: Feedback, failed: () => void) => void;
+  active: boolean;
+  dismiss: (feedback: Feedback, finish: (saved: boolean) => void) => void;
   title: string;
   disabled?: boolean;
 }) {
@@ -16,13 +18,21 @@ export function DismissJob({
   const [error, report] = useState(false);
   useEffect(() => {
     const dialog = ref.current;
-    if (!visible || !dialog || dialog.open) return;
+    if (!visible || !active || !dialog || dialog.open) return;
     if (dialog.showModal) dialog.showModal();
     else dialog.open = true;
-  }, [visible]);
+    return () => dialog.close?.();
+  }, [visible, active]);
   return (
     <>
-      <button className="ghost" disabled={disabled} onClick={() => { report(false); show(true); }}>
+      <button
+        className="ghost"
+        disabled={disabled}
+        onClick={() => {
+          report(false);
+          show(true);
+        }}
+      >
         Dismiss
       </button>
       {visible && (
@@ -30,7 +40,7 @@ export function DismissJob({
           ref={ref}
           className="card"
           aria-label="Dismiss job"
-          onCancel={(event) => saving ? event.preventDefault() : show(false)}
+          onCancel={(event) => (saving ? event.preventDefault() : show(false))}
         >
           <form
             className="stack"
@@ -39,47 +49,60 @@ export function DismissJob({
               const values = new FormData(event.currentTarget);
               wait(true);
               report(false);
-              dismiss({
-                note: String(values.get("note")).trim(),
-                lower: (values.get("lower") || null) as Feedback["lower"],
-              }, () => { wait(false); report(true); });
+              dismiss(
+                {
+                  note: String(values.get("note")).trim(),
+                  lower: (values.get("lower") || null) as Feedback["lower"],
+                },
+                (saved) => {
+                  wait(false);
+                  if (saved) {
+                    ref.current?.close?.();
+                    show(false);
+                  } else report(true);
+                },
+              );
             }}
           >
             <fieldset className="stack" disabled={saving}>
-            <h2>Dismiss {title}?</h2>
-            <label>
-              Why skip this job? (optional)
-              <textarea
-                name="note"
-                rows={3}
-                maxLength={500}
-                placeholder="Private note"
-              />
-            </label>
-            <label>
-              Future recommendations
-              <select name="lower">
-                <option value="">Leave rankings unchanged</option>
-                <option value="title">Rank this job title lower</option>
-                <option value="company">Rank this employer lower</option>
-              </select>
-            </label>
-            <small>
-              Only your selection affects ranking. An exact match loses up to 10
-              fit points on the next ranking run. Restoring the job removes this
-              preference.
-            </small>
-            <div className="end">
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => show(false)}
-              >
-                Cancel
-              </button>
-              <button>{saving ? 'Dismissing…' : 'Confirm dismissal'}</button>
-            </div>
-            {error && <p role="alert">Couldn’t save the dismissal. Try again or cancel.</p>}
+              <h2>Dismiss {title}?</h2>
+              <label>
+                Why skip this job? (optional)
+                <textarea
+                  name="note"
+                  rows={3}
+                  maxLength={500}
+                  placeholder="Private note"
+                />
+              </label>
+              <label>
+                Future recommendations
+                <select name="lower">
+                  <option value="">Leave rankings unchanged</option>
+                  <option value="title">Rank this job title lower</option>
+                  <option value="company">Rank this employer lower</option>
+                </select>
+              </label>
+              <small>
+                Only your selection affects ranking. An exact match loses up to
+                10 fit points on the next ranking run. Restoring the job removes
+                this preference.
+              </small>
+              <div className="end">
+                <button
+                  type="button"
+                  className="ghost"
+                  onClick={() => show(false)}
+                >
+                  Cancel
+                </button>
+                <button>{saving ? "Dismissing…" : "Confirm dismissal"}</button>
+              </div>
+              {error && (
+                <p role="alert">
+                  Couldn’t save the dismissal. Try again or cancel.
+                </p>
+              )}
             </fieldset>
           </form>
         </dialog>

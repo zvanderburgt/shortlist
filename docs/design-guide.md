@@ -17,7 +17,7 @@ Keep the workspace light. Use dark green for navigation and actions, not as a fi
 | Information / confirmation | `#154735` on `#e3f3e9` | `.info` for local context; `.notice` for a sticky workspace update. |
 | Attention | `#7d4215` on `#fff1d8` | `.warning` explains the issue and the next step. |
 | Destructive action | `#a32c28` on white | Use `.secondary.danger-text` with an explicit verb, not red alone. |
-| Keyboard focus | `#db892c` | Preserve the 3px `:focus-visible` outline and 4px offset. Never clip it. |
+| Keyboard focus | `#b96a12` | Preserve the 3px `:focus-visible` outline and 4px offset. Never clip it. |
 
 Pair status colour with words. Use `.status-pill` with `.status-ready`, `.status-pending` or `.status-loading` for compact states. Use `.tag` for metadata and `.score` for ranking, not as substitutes for buttons. Check new colour combinations for at least 4.5:1 contrast for normal text and 3:1 for large text and essential control boundaries.
 
@@ -61,6 +61,12 @@ Use `.workspace` (1100px maximum) rather than a second page-width wrapper. Avoid
 - **≤660px:** columns stack, cards use 18px padding and text inputs use 16px type. Keep actions reachable without horizontal scrolling. At ≤385px cards use 15px padding.
 - Test long job titles, employer names and URLs. Let content wrap before hiding information or shrinking text. Keep DOM order meaningful when columns stack.
 
+## Navigation and drafts
+
+Use workspace links with native hrefs and preserve Back/Forward. The path selects the screen (e.g. `/jobs`, `/jobs/<id>/tailor`, `/profile/experience`, `/sources/schedules`). Discovery filters and offsets use the URL fragment to avoid sending searches in app-shell requests. They are still visible in browser history. Never put draft contents, credentials or notes in URLs or persistent browser storage.
+
+Keep edited forms mounted when moving between panels. Pause background polling in hidden panels and warn before leaving the document with an unsaved draft. Keep failed submissions editable. Reserve workspace-wide blocking for session and connection changes; show progress and errors in the responsible section.
+
 ## Interaction and discoverability
 
 A control must look actionable **before** hover or focus. On a touch screen, can you tell what opens, expands or changes without tapping first? Never depend on colour, cursor or hover alone.
@@ -94,7 +100,7 @@ Use one primary action per decision. Default buttons have a 44px minimum height,
 - Use links for destinations and buttons for actions. Set `type="button"` for non-submit actions in forms. Put secondary actions before the primary in `.end`. Explain irreversible consequences before confirmation.
 - Use `lucide-react` outline icons with inherited colour and consistent meanings. Default to 16px beside labels and 20–22px in section titles. Reuse [ProviderLogo](../frontend/src/ProviderLogo.tsx) for provider marks. Don’t use emoji as controls.
 - Prefer icon plus text for unfamiliar or consequential actions. Hide decorative icons with `aria-hidden="true"`. For a familiar icon-only action, give the **button** a contextual accessible name, e.g. `aria-label="Save Product Designer at Acme"`. Use `aria-pressed` for a toggle with a stable name. Aim for a 44×44px touch target; `.icon-btn` is a compact 38px minimum, not the default for mobile.
-- Give every field a persistent label. Use `fieldset` and `legend` for related choices and `.check` for checkbox rows. Keep the shared 44px minimum height, 9px corners and 10px × 12px padding for text controls. A placeholder is an example, not a label.
+- Give every field a persistent label. Use `fieldset` and `legend` for related choices and `.check` for checkbox rows. Keep the shared `#82928a` border, `#66756d` placeholder, 44px minimum height, 9px corners and 10px × 12px padding for text controls. A placeholder is an example, not a label.
 - Keep entered values after errors. Connect help and errors with `aria-describedby`, mark invalid fields with `aria-invalid` and explain how to correct them. Don’t leave a disabled action unexplained.
 
 ## Loading, empty and error states

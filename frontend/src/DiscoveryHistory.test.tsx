@@ -67,9 +67,16 @@ it("reviews normalized imports, invalidates edited previews and removes saved en
   expect(screen.queryByText("Confirm import")).toBeNull();
   await user.click(screen.getByText("Review import"));
   await user.click(await screen.findByText("Confirm import"));
-  await user.click(
-    await screen.findByRole("button", { name: "Remove Company phrase · lake" }),
+  vi.stubGlobal(
+    "confirm",
+    vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true),
   );
+  const remove = await screen.findByRole("button", {
+    name: "Remove Company phrase · lake",
+  });
+  await user.click(remove);
+  expect(changed).toHaveBeenCalledTimes(1);
+  await user.click(remove);
   await waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
   expect(
     fetch.mock.calls.some(

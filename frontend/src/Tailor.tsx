@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useUnsaved } from "./hooks/useUnsaved";
 import { ArrowRight, Download, Printer, ShieldAlert } from "lucide-react";
 import {
   api,
@@ -64,7 +65,9 @@ export function Tailor({
   active,
   jobs,
   markBuilt,
+  retainDraft,
 }: {
+  retainDraft: (id: string, dirty: boolean) => void;
   markBuilt: (id: string) => void;
   data: Data;
   job: string;
@@ -72,11 +75,19 @@ export function Tailor({
   active: boolean;
   jobs: () => void;
 }) {
+  const [historyState, setHistoryState] = useState<
+    "loading" | "ready" | "failed"
+  >("loading");
+  const [attempt, retry] = useState(0);
+  const approvals = useRef<HTMLDivElement>(null);
   const [history, setHistory] = useState<Summary[]>([]),
     [variant, setVariant] = useState<Variant>();
   const [ids, select] = useState<string[]>([]),
     [contact, setContact] = useState(""),
     [stale, setStale] = useState(false);
+  const dirty = !!ids.length || !!contact;
+  useUnsaved(dirty);
+  useEffect(() => retainDraft(job, dirty), [retainDraft, job, dirty]);
   function open(v?: Variant) {
     setVariant(v);
     select([]);
@@ -85,24 +96,41 @@ export function Tailor({
   }
   useEffect(() => {
     if (!active || !job) return;
-    let live = true;
+    const controller = new AbortController();
+    setHistoryState("loading");
     if (job !== variant?.job_id) {
       open();
       setHistory([]);
     }
-    run("Loading variants", async () => {
-      const list = await api<Summary[]>("/jobs/" + job + "/variants");
-      if (live) setHistory(list);
-    });
-    return () => {
-      live = false;
-    };
-  }, [active, job]);
+    api<Summary[]>(
+      "/jobs/" + job + "/variants",
+      undefined,
+      "GET",
+      controller.signal,
+    )
+      .then((list) => {
+        if (!controller.signal.aborted) {
+          setHistory(list);
+          setHistoryState("ready");
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setHistoryState("failed");
+      });
+    return () => controller.abort();
+  }, [active, job, attempt]);
+  function canReplace() {
+    return (
+      (!ids.length && !contact) ||
+      window.confirm("Discard the current export selections?")
+    );
+  }
   function store(v: Variant) {
     markBuilt(v.job_id);
     open(v);
     setHistory((list) => [v, ...list]);
-    window.scrollTo(0, 0);
+    if (window.location.pathname === `/jobs/${job}/tailor`)
+      window.scrollTo(0, 0);
   }
   const verified = data.claims.filter((c) => c.verified_by_user).length;
   return (
@@ -126,8 +154,9 @@ export function Tailor({
             </p>
             <div className="spread">
               <button
-                disabled={!verified}
+                disabled={!verified || historyState === "loading"}
                 onClick={() =>
+                  canReplace() &&
                   run("Tailoring resume", async () =>
                     store(await api<Variant>("/jobs/" + job + "/tailor", {})),
                   )
@@ -138,8 +167,10 @@ export function Tailor({
               <label>
                 Variant history
                 <select
+                  disabled={historyState === "loading"}
                   value={variant?.id || ""}
                   onChange={(e) => {
+                    if (!canReplace()) return;
                     const id = e.target.value;
                     if (!id) open();
                     else
@@ -149,7 +180,13 @@ export function Tailor({
                   }}
                 >
                   <option value="">
-                    {history.length ? "Choose version" : "No versions yet"}
+                    {historyState === "loading"
+                      ? "Loading versions…"
+                      : historyState === "failed"
+                        ? "History unavailable"
+                        : history.length
+                          ? "Choose version"
+                          : "No versions yet"}
                   </option>
                   {history.map((v) => (
                     <option key={v.id} value={v.id}>
@@ -159,6 +196,17 @@ export function Tailor({
                 </select>
               </label>
             </div>
+            {historyState === "failed" && (
+              <div className="warning spread" role="status">
+                Couldn’t load version history.
+                <button
+                  className="secondary"
+                  onClick={() => retry((n) => n + 1)}
+                >
+                  Retry
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>
@@ -183,56 +231,88 @@ export function Tailor({
                   ))}
                 </div>
               )}
-              {variant.validation_report_json.bullets.map((b) => (
-                <article className="card stack" key={b.id}>
-                  <div className="spread">
-                    <h3>
-                      {b.id === "summary" ? "Summary · " : ""}
-                      {b.employer_or_context}
-                    </h3>
-                    <span className="tag">{b.id}</span>
-                  </div>
-                  <div className="columns">
-                    <div>
-                      <span className="eyebrow">Original evidence</span>
-                      {b.originals.map((c, i) => (
-                        <div key={i}>
-                          {c.claim_text}
-                          <small className="block">
-                            {c.employer_or_context} · {c.id}
-                          </small>
-                        </div>
-                      ))}
-                      {!b.originals.length && <p>No confirmed source</p>}
-                    </div>
-                    <div>
-                      <span className="eyebrow">Proposed</span>
-                      <div>{b.proposed_text}</div>
-                    </div>
-                  </div>
-                  {!b.eligible && (
-                    <div className="row warning">
-                      <ShieldAlert size={18} />
-                      Blocked · {b.issues.map(readable).join(", ")}
-                    </div>
-                  )}
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      disabled={!b.eligible || stale}
-                      checked={ids.includes(b.id)}
-                      onChange={(e) =>
-                        select(
-                          e.target.checked
-                            ? [...ids, b.id]
-                            : ids.filter((id) => id !== b.id),
+              {!stale && (
+                <div className="info spread approval-bar">
+                  <span role="status">
+                    {ids.length} approved ·{" "}
+                    {
+                      variant.validation_report_json.bullets.filter(
+                        (b) => b.eligible,
+                      ).length
+                    }{" "}
+                    eligible
+                  </span>
+                  <button
+                    className="secondary"
+                    onClick={() =>
+                      approvals.current
+                        ?.querySelector<HTMLInputElement>(
+                          "input:enabled:not(:checked)",
                         )
-                      }
-                    />
-                    Approve {b.id} for export
-                  </label>
-                </article>
-              ))}
+                        ?.focus()
+                    }
+                    disabled={
+                      !variant.validation_report_json.bullets.some(
+                        (b) => b.eligible && !ids.includes(b.id),
+                      )
+                    }
+                  >
+                    First unapproved
+                  </button>
+                </div>
+              )}
+              <div className="stack" ref={approvals}>
+                {variant.validation_report_json.bullets.map((b) => (
+                  <article className="card stack" key={b.id}>
+                    <div className="spread">
+                      <h3>
+                        {b.id === "summary" ? "Summary · " : ""}
+                        {b.employer_or_context}
+                      </h3>
+                      <span className="tag">{b.id}</span>
+                    </div>
+                    <div className="columns">
+                      <div>
+                        <span className="eyebrow">Original evidence</span>
+                        {b.originals.map((c, i) => (
+                          <div key={i}>
+                            {c.claim_text}
+                            <small className="block">
+                              {c.employer_or_context} · {c.id}
+                            </small>
+                          </div>
+                        ))}
+                        {!b.originals.length && <p>No confirmed source</p>}
+                      </div>
+                      <div>
+                        <span className="eyebrow">Proposed</span>
+                        <div>{b.proposed_text}</div>
+                      </div>
+                    </div>
+                    {!b.eligible && (
+                      <div className="row warning">
+                        <ShieldAlert size={18} />
+                        Blocked · {b.issues.map(readable).join(", ")}
+                      </div>
+                    )}
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        disabled={!b.eligible || stale}
+                        checked={ids.includes(b.id)}
+                        onChange={(e) =>
+                          select(
+                            e.target.checked
+                              ? [...ids, b.id]
+                              : ids.filter((id) => id !== b.id),
+                          )
+                        }
+                      />
+                      Approve {b.id} for export
+                    </label>
+                  </article>
+                ))}
+              </div>
               {stale ? (
                 <div className="warning">
                   Evidence has changed. Review your experience and generate a

@@ -276,7 +276,14 @@ function ExternalPackages({ changed }: { changed: () => void }) {
             <button
               className="secondary danger-text"
               aria-label={"Remove " + description(row)}
-              onClick={() => submit(row.id)}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    `Remove ${description(row)}? Matching jobs may appear in recommendations again.`,
+                  )
+                )
+                  submit(row.id);
+              }}
             >
               Remove
             </button>
