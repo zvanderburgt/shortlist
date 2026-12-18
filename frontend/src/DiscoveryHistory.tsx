@@ -252,7 +252,7 @@ function ExternalPackages({ changed }: { changed: () => void }) {
             {preview.entries.map((row, i) => (
               <p key={i}>{description(row)}</p>
             ))}
-            <div className="row">
+            <div className="end">
               <button className="ghost" onClick={() => review(undefined)}>
                 Cancel
               </button>

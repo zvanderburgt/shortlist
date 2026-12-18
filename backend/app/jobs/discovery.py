@@ -351,7 +351,13 @@ async def check_sources(ctx, run_id: str):
             report["ranking"] = {"resume": True}
         else:
             unranked_only = report.get("unranked_only", False)
-            result = await rank(factory, owner, ctx.get("settings"), unranked_only=unranked_only)
+            result = await rank(
+                factory,
+                owner,
+                ctx.get("settings"),
+                unranked_only=unranked_only,
+                progress=report.setdefault("ranking_progress", {}),
+            )
             if previous.get("resume") and result.get("mode") == "fast":
                 computed = previous.get("computed", 0)
                 result["computed"] += computed
@@ -367,6 +373,8 @@ async def check_sources(ctx, run_id: str):
     async with factory.begin() as db:
         run = await db.get(DiscoveryRun, uid, with_for_update=True)
         if run and run.status == "running" and run.attempts == attempt:
+            if not report["ranking"].get("resume"):
+                report.pop("ranking_progress", None)
             run.report = report
             run.dayforce_progress = None
             if report["ranking"].get("resume"):

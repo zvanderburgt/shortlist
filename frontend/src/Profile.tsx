@@ -693,7 +693,7 @@ function Intake({
               full resume can take several minutes.
             </p>
           )}
-          <div className="spread">
+          <div className="end">
             <button
               className="secondary"
               disabled={!draft.redacted_text.trim()}
@@ -1097,7 +1097,7 @@ function Claims({ data, patch, run, next }: Props) {
           <summary>
             {label}
             <span>
-              {claims.length} {claims.length === 1 ? "detail" : "details"} ▾
+              {claims.length} {claims.length === 1 ? "detail" : "details"}
             </span>
           </summary>
           <div className="stack">

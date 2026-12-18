@@ -40,12 +40,43 @@ Choose the container first. Let its `gap` do the work rather than adding margins
 | Supporting detail inside a section | `.inset` | 18px padding, 12px radius, no shadow |
 | Independent task or section | `.card` | 28px vertical / 32px horizontal padding, 17px radius |
 
+### Alignment and justification
+
+| Content | Alignment |
+| --- | --- |
+| Page and section titles, descriptions, form labels and inputs | Left. Keep related text on the same starting edge. |
+| Section header with actions | `.spread` with the heading first and a trailing button or `.end` group. Keep the actions right-aligned even when they wrap. |
+| Filters, search and inline tools | Left in `.row`, in reading order. |
+| Form footers and confirmations | Right in `.end`, even for one button. Secondary actions first, primary last in DOM order. |
+| Scores and numeric table columns | Right, with tabular numerals. Align the column heading to match. |
+| Status and metadata | Beside their subject or in a consistent trailing group. |
+| Standalone empty results | Centre with `.empty-state`. Keep inline help and errors left-aligned. |
+
 Use `.workspace` (1100px maximum) rather than a second page-width wrapper. Avoid cards within cards. Use `details` and a descriptive `summary` for optional diagnostics.
 
 - **≤1040px:** the sidebar narrows; let controls wrap. Nested columns collapse at 900px.
 - **≤820px:** navigation moves to the bottom. Preserve the workspace’s 115px bottom clearance. Stacks use 16px gaps and cards use 20px padding.
 - **≤660px:** columns stack, cards use 18px padding and text inputs use 16px type. Keep actions reachable without horizontal scrolling. At ≤385px cards use 15px padding.
 - Test long job titles, employer names and URLs. Let content wrap before hiding information or shrinking text. Keep DOM order meaningful when columns stack.
+
+## Interaction and discoverability
+
+A control must look actionable **before** hover or focus. On a touch screen, can you tell what opens, expands or changes without tapping first? Never depend on colour, cursor or hover alone.
+
+| Intent | Persistent cue |
+| --- | --- |
+| Destination | Underlined link, or a trailing `ArrowRight` for a navigable card. Keep the arrow on mobile. |
+| Disclosure | Native `details` and `summary` with a down chevron that rotates when open. The stylesheet supplies one if the summary has no SVG. Don't add a second marker. |
+| Additional disclosure trigger | Button with chevron, `aria-controls` and `aria-expanded` synchronised with the same content, as in Inbox. |
+| Standalone action | Outlined `.secondary` button, e.g. Clear filters. Reserve underlined `.ghost` text for low-emphasis actions in a clear control group. |
+| Selectable option | Outline or segmented control, with a distinct selected surface and an accessible selected state. |
+| Static content | Plain labels, neutral `.tag` metadata, compact `.status-pill` states and unboxed `.score` numbers. No arrows, underlines or hover effects. |
+
+### Interaction states
+
+- **Default:** show the persistent cue. **Hover:** reinforce it with a surface, border or underline. **Keyboard focus:** preserve the shared outline. **Active:** show immediate press feedback.
+- **Selected or expanded:** keep the selection or chevron visible after the pointer leaves. Match the visual state to native semantics, `aria-pressed`, `aria-current` or `aria-expanded` as appropriate.
+- **Disabled or loading:** prevent repeat actions, preserve the control's position and explain why it's unavailable. Show progress in words as described below.
 
 ## Buttons, icons and forms
 
@@ -90,6 +121,7 @@ For a custom tooltip, use a compact dark navigation-colour surface, white 13px t
 
 ## Before merging a UI change
 
+- [ ] Without hovering, distinguish controls from labels, scores and status pills. Verify wrapped action groups stay aligned and disclosure indicators match their content.
 - [ ] Compare with a neighbouring screen. Reuse existing classes, icon meanings and action hierarchy.
 - [ ] Check desktop, 820px, 660px and a narrow phone (320–385px), plus 200% zoom. Verify the last action clears bottom navigation.
 - [ ] Use only the keyboard, then touch. Check focus visibility, accessible names, Escape handling and focus return after dialogs close.

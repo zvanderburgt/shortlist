@@ -58,6 +58,9 @@ small {
 p {
   font-size: 14px;
 }
+.empty-state {
+  text-align: center;
+}
 button,
 .row,
 .end,
@@ -82,6 +85,12 @@ label span {
 .end {
   justify-content: flex-end;
 }
+.spread > :is(button, .row, .end):last-child:not(:only-child) {
+  margin-inline-start: auto;
+}
+.spread > .row:last-child:not(:only-child) {
+  justify-content: flex-end;
+}
 svg {
   flex-shrink: 0;
 }
@@ -100,6 +109,17 @@ button {
 }
 button:hover {
   background: #0a4936;
+}
+button:enabled:active {
+  filter: brightness(0.92);
+}
+a,
+.ghost {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+a {
+  color: var(--green);
 }
 button:disabled {
   opacity: 0.55;
@@ -424,6 +444,24 @@ summary {
 summary::-webkit-details-marker {
   display: none;
 }
+summary:not(:has(svg))::after {
+  content: "";
+  flex: none;
+  margin-inline: auto 4px;
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+details[open] > summary::after {
+  transform: rotate(225deg);
+}
+summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.posting-title[aria-expanded="true"] svg,
 details[open] > summary svg {
   transform: rotate(180deg);
 }
@@ -458,16 +496,18 @@ details > .columns {
   background: #fff1d8;
   color: #7d4215;
 }
-.tag,
-.score {
-  background: #e4f2e8;
-  color: #13593e;
-  border-radius: 8px;
-  padding: 6px 10px;
+.tag {
+  background: #edf1ef;
+  color: #455b52;
+  border-radius: 6px;
+  padding: 4px 8px;
   font-size: 13px;
 }
 .score {
+  color: #13593e;
   font-size: 18px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 .job {
   display: grid;
@@ -646,10 +686,11 @@ iframe {
     height: 60dvh;
   }
   .job {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: 1fr auto auto;
     gap: 8px;
+    overflow-wrap: anywhere;
   }
-  .job svg {
+  .job > svg:first-child {
     display: none;
   }
   .spread > label {
@@ -753,6 +794,7 @@ iframe {
   text-align: left;
 }
 .chips button:not(.secondary) {
+  border-color: var(--green);
   background: #dcf0e1;
   color: #194c38;
 }
@@ -1248,12 +1290,16 @@ button.posting-title:hover {
 }
 .digest-totals button {
   display: grid;
-  justify-content: start;
+  grid-template-columns: 1fr auto;
   text-align: left;
   background: #eef5f1;
   color: #244f40;
   padding: 18px;
   gap: 4px;
+}
+.digest-totals svg {
+  grid-column: 2;
+  grid-row: 1 / 3;
 }
 .digest-totals button:nth-child(2) {
   background: #deefcf;

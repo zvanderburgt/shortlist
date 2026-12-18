@@ -202,7 +202,7 @@ export function CriteriaEditor({
             </div>
           )}
           {error && (
-            <button type="button" className="ghost" onClick={reload}>
+            <button type="button" className="secondary" onClick={reload}>
               Reload presets
             </button>
           )}
@@ -430,7 +430,7 @@ export function CriteriaEditor({
                   onChange={(e) => setName(e.target.value)}
                 />
               </label>
-              <div className="row">
+              <div className="end">
                 <button
                   type="button"
                   className="secondary"

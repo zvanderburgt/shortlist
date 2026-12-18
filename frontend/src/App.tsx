@@ -298,7 +298,9 @@ export function App() {
                   autoComplete="current-password"
                 />
               </label>
-              <button>Unlock</button>
+              <div className="end">
+                <button>Unlock</button>
+              </div>
             </form>
           ) : (
             <button onClick={() => load()}>Try again</button>

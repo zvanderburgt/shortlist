@@ -80,7 +80,9 @@ export function Matching({ run }: { run: Run }) {
             Limits apply only to automatic Fast scoring. Workspace limits still
             apply. Pending jobs are retried on the next ranking run.
           </p>
-          <button>Save scoring</button>
+          <div className="end">
+            <button>Save scoring</button>
+          </div>
           {saved && (
             <p role="status">
               Saved. Choose Rank existing jobs or wait for the next discovery

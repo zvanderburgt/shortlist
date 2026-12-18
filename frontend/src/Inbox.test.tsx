@@ -125,10 +125,19 @@ it("searches unranked postings and scores only an explicitly chosen posting", as
     user = userEvent.setup();
   render(<Inbox score={score} />);
   await user.type(screen.getByRole("searchbox"), "Toronto");
-  await screen.findByText(posting.title);
+  const title = await screen.findByRole("button", {
+    name: posting.title,
+    expanded: false,
+  });
   expect(screen.getByText("watch")).toBeTruthy();
   expect(screen.getByText("thin stack signal · Stack 9 / 100")).toBeTruthy();
-  await user.click(screen.getByText("Review match and posting"));
+  const summary = screen.getByText("Review match and posting");
+  await user.click(title);
+  expect(summary.closest("details")?.open).toBe(true);
+  expect(title.getAttribute("aria-expanded")).toBe("true");
+  await user.click(summary);
+  await screen.findByRole("button", { name: posting.title, expanded: false });
+  await user.click(title);
   expect(screen.getByText("Core skills · C#")).toBeTruthy();
   expect(screen.getByText("Adjacent skills · Docker")).toBeTruthy();
   expect(screen.getByText("Gaps at assessment · AWS")).toBeTruthy();

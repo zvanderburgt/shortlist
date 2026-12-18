@@ -27,7 +27,7 @@ from app.jobs.decisions import evaluate, fingerprint, known_skills
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.jobs.scoring import LEVELS, baseline, geography, hard_rules
 from app.llm.connection import resolve
-from app.llm.errors import BudgetExceededError
+from app.llm.errors import BudgetExceededError, LLMRequestError
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.openai_compat import OpenAICompatClient
 from app.resume.pii import scrub_resume_pii
@@ -350,12 +350,14 @@ def discovery_client(factory, cfg):
 FAST_BATCH = 8
 
 
-async def score_pending(factory, owner, candidates, ctx, cfg, report, started, today):
+async def score_pending(factory, owner, candidates, ctx, cfg, report, started, today, progress):
     client = discovery_client(factory, cfg)
+    skipped = set(progress.get("timeouts", []))
+    attempts = 0
     for candidate in candidates:
-        if report["computed"] >= FAST_BATCH or (
-            report["computed"] and time.monotonic() - started >= 25
-        ):
+        if str(candidate.uid) in skipped:
+            continue
+        if attempts >= FAST_BATCH or (attempts and time.monotonic() - started >= 25):
             report["resume"] = True
             return
         async with factory() as db:
@@ -372,6 +374,7 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
             facts = ExtractedJob.model_validate(existing.facts)
             report["cached"] += 1
         else:
+            attempts += 1
             try:
                 async with asyncio.timeout(40):
                     facts = await extraction.extract(
@@ -380,9 +383,19 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
             except BudgetExceededError:
                 report["fallback"] = "budget"
                 return
-            except Exception:
-                report["fallback"] = "fast_unavailable"
+            except Exception as exc:
+                if isinstance(exc, TimeoutError) or (
+                    isinstance(exc, LLMRequestError) and exc.error_code == "timeout"
+                ):
+                    progress.setdefault("timeouts", []).append(str(candidate.uid))
+                    progress["streak"] = progress.get("streak", 0) + 1
+                    if progress["streak"] < 3:
+                        continue
+                    report["fallback"] = "repeated_timeouts"
+                else:
+                    report["fallback"] = "fast_unavailable"
                 return
+            progress["streak"] = 0
             report["computed"] += 1
             async with factory.begin() as db:
                 await db.merge(
@@ -403,7 +416,7 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
         report["pending"] -= 1
 
 
-async def rank(factory, owner, settings=None, *, unranked_only=False):
+async def rank(factory, owner, settings=None, *, unranked_only=False, progress=None):
     started = time.monotonic()
     settings = settings or get_settings()
     async with factory() as db:
@@ -515,6 +528,10 @@ async def rank(factory, owner, settings=None, *, unranked_only=False):
         if problem:
             report["fallback"] = "fast_unavailable"
         else:
-            await score_pending(factory, owner, pending, ctx, cfg, report, started, today)
+            if progress is None:
+                progress = {}
+            await score_pending(factory, owner, pending, ctx, cfg, report, started, today, progress)
+            if progress.get("timeouts") and not report.get("resume") and report["pending"]:
+                report.setdefault("fallback", "timed_out_jobs")
     report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return report

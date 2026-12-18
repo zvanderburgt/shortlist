@@ -62,6 +62,10 @@ type Activity = {
 const fallback: Record<string, string> = {
   budget:
     "Discovery or workspace limit reached. Unscored jobs stay pending until the next run.",
+  timed_out_jobs:
+    "Fast skipped jobs that timed out. Choose Rank unranked jobs to retry them.",
+  repeated_timeouts:
+    "Fast timed out three times in a row. Check the connection in Ops, then choose Rank unranked jobs to continue.",
   fast_unavailable:
     "Fast could not finish scoring. Check the connection in Ops, then choose Rank unranked jobs to continue.",
   profile_changed:

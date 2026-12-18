@@ -103,6 +103,7 @@ export function Inbox({
   const [pending, wait] = useState(false);
   const [error, report] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [clears, setClears] = useState(0);
   const [cleared, setCleared] = useState(false);
   async function clearAll() {
@@ -268,7 +269,7 @@ export function Inbox({
             Future searches can find these jobs again and may use Fast credits
             to rescore them.
           </p>
-          <div className="row">
+          <div className="end">
             <button
               className="ghost"
               disabled={pending}
@@ -421,7 +422,7 @@ export function Inbox({
             data.total + " " + (data.total === 1 ? "job" : "jobs")}
         </small>
         {filtered && (
-          <button className="ghost" onClick={() => filter(defaults)}>
+          <button className="secondary" onClick={() => filter(defaults)}>
             Clear filters
           </button>
         )}
@@ -464,7 +465,7 @@ export function Inbox({
       ) : loading ? (
         <p role="status">{data ? "Updating postings…" : "Loading postings…"}</p>
       ) : !data?.items.length ? (
-        <p>
+        <p className="empty-state">
           {filtered
             ? "No jobs match these filters."
             : view === "saved"
@@ -523,14 +524,13 @@ export function Inbox({
                     <button
                       className="posting-title"
                       aria-controls={"posting-" + id}
-                      onClick={() => {
-                        const details = document.getElementById(
-                          "posting-" + id,
-                        ) as HTMLDetailsElement;
-                        details.open = !details.open;
-                      }}
+                      aria-expanded={!!expanded[id]}
+                      onClick={() =>
+                        setExpanded((prev) => ({ ...prev, [id]: !prev[id] }))
+                      }
                     >
                       {p.title}
+                      <ChevronDown size={18} aria-hidden="true" />
                     </button>
                   </h3>
                   <FeedbackNote feedback={dismissal} />
@@ -630,7 +630,16 @@ export function Inbox({
                   )}
                 </div>
               )}
-              <details id={"posting-" + id}>
+              <details
+                id={"posting-" + id}
+                open={!!expanded[id]}
+                onToggle={(event) => {
+                  const open = event.currentTarget.open;
+                  setExpanded((prev) =>
+                    !!prev[id] === open ? prev : { ...prev, [id]: open },
+                  );
+                }}
+              >
                 <summary>
                   Review match and posting <ChevronDown size={18} />
                 </summary>

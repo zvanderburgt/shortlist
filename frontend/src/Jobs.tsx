@@ -461,7 +461,7 @@ export function Jobs({
           </div>
         </form>
         {!adding && !visible.length && (
-          <div className="card">
+          <div className="card empty-state">
             {section === "archive"
               ? "Completed and dismissed applications will appear here."
               : "Choose a discovered job or add a posting to start an application."}
@@ -498,7 +498,7 @@ export function Jobs({
               <span className="score">
                 {item.score.final_score ?? "Filtered"}
               </span>
-              <ArrowRight size={17} />
+              <ArrowRight size={17} aria-hidden="true" />
             </button>
           ))}
       </div>

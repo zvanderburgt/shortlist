@@ -133,7 +133,9 @@ export function Adzuna({ score }: { score: (job: Posting) => void }) {
                   Only the text you paste, company and title are sent to Fast
                   for extraction.
                 </p>
-                <button>Score with Fast</button>
+                <div className="end">
+                  <button>Score with Fast</button>
+                </div>
               </form>
             </details>
           </div>

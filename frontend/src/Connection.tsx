@@ -1166,7 +1166,7 @@ export function Connection({
                 open={advanced}
                 onToggle={(e) => expand(e.currentTarget.open)}
               >
-                <summary>Token and USD limits {advanced ? "−" : "+"}</summary>
+                <summary>Token and USD limits</summary>
                 <div className="columns">
                   {(
                     [

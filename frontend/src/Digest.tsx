@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import { api, cost, date, readable, Run } from "./api";
 
 type Recommendation = {
@@ -100,7 +100,7 @@ function useDigest<T>(path: string) {
         )}
         <button
           type="button"
-          className="ghost"
+          className="secondary"
           onClick={() => refresh((x) => x + 1)}
         >
           {state === "failed" ? "Retry" : "Refresh digest"}
@@ -149,7 +149,7 @@ export function MorningDigest({
     next_at: string;
   }>("");
   const [live, preview] = useState(false);
-  if (!data) return <div className="spread">{reload}</div>;
+  if (!data) return <div className="end">{reload}</div>;
   const report = live || !data.latest ? data.preview : data.latest;
   return (
     <section className="card stack">
@@ -171,14 +171,17 @@ export function MorningDigest({
       <div className="digest-totals">
         <button onClick={() => browse()}>
           <strong>{report.new}</strong>New jobs
+          <ArrowRight size={18} aria-hidden="true" />
         </button>
         <button onClick={() => browse(undefined, report.min_fit)}>
           <strong>{report.matches}</strong>Matches scoring {report.min_fit}+
+          <ArrowRight size={18} aria-hidden="true" />
         </button>
         {report.watch_count !== undefined && (
           <button onClick={() => browse("watch")}>
             <strong>{report.watch_count}</strong>
             <span>Watch for review</span>
+            <ArrowRight size={18} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -546,8 +549,7 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
           </small>
         </>
       )}
-      <div className="row">
-        <button disabled={!dirty || p.unreadable}>Save digest</button>
+      <div className="end">
         {m && (
           <button
             type="button"
@@ -563,6 +565,7 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
             Send test email
           </button>
         )}
+        <button disabled={!dirty || p.unreadable}>Save digest</button>
       </div>
       {notice && <p role="status">{notice}</p>}
     </form>

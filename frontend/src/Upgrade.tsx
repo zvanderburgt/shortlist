@@ -128,7 +128,7 @@ export function Upgrade() {
                 settings, install the latest main branch and restart services.
                 You may need to sign in again.
               </p>
-              <div className="row">
+              <div className="end">
                 <button className="ghost" onClick={() => setConfirm(false)}>
                   Cancel
                 </button>

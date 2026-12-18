@@ -285,6 +285,39 @@ async def test_fast_cache_matches_manual_and_stays_out_of_applications(test_env)
             assert len(route.calls) == 4
 
 
+async def test_timeout_skips_job_across_worker_slices(test_env, monkeypatch):
+    from uuid import UUID
+
+    from app.llm.errors import LLMRequestError
+
+    factory, owner, _, settings = test_env
+    await seed(factory, owner)
+    calls = []
+
+    async def extract(job, *args, **kwargs):
+        calls.append(job.title)
+        if len(calls) == 1:
+            raise LLMRequestError("Timed out", error_code="timeout")
+        return ExtractedJob(required_skills=[], preferred_skills=[], role_family=None)
+
+    monkeypatch.setattr(ranking.extraction, "extract", extract)
+    monkeypatch.setattr(ranking, "FAST_BATCH", 1)
+    async with _make_client_for_user(factory, owner, settings) as client:
+        await profile(client)
+        assert (await client.put(URL, json={"mode": "fast"})).is_success
+        uid = (await client.post("/api/sources/rank?unranked_only=true")).json()["id"]
+        for _ in range(3):
+            await check_sources({"factory": factory, "settings": settings}, uid)
+        async with factory() as db:
+            run = await db.get(DiscoveryRun, UUID(uid))
+            assert run.status == "partial", run.report
+            result = run.report["ranking"]
+            assert result["fallback"] == "timed_out_jobs"
+            assert result["computed"] == 2
+            assert result["pending"] == 1
+        assert len(set(calls)) == 3
+
+
 async def test_daily_discovery_limit_and_resumption(test_env, monkeypatch):
     from uuid import UUID
 

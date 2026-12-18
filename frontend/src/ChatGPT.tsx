@@ -234,16 +234,7 @@ export function ChatGPT({
           <code>ssh -N -L 127.0.0.1:1455:127.0.0.1:1455 user@server</code>
         </details>
       )}
-      <div className="spread">
-        {(!session.connected || session.pending) && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void action(true)}
-          >
-            Continue with ChatGPT
-          </button>
-        )}
+      <div className="end">
         {session.account && (
           <button
             type="button"
@@ -252,6 +243,15 @@ export function ChatGPT({
             onClick={() => void action(false)}
           >
             Disconnect ChatGPT
+          </button>
+        )}
+        {(!session.connected || session.pending) && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void action(true)}
+          >
+            Continue with ChatGPT
           </button>
         )}
       </div>
@@ -295,7 +295,12 @@ export function ChatGPT({
               here to start again.
             </p>
           ) : null}
-          <div className="spread">
+          <div className="end">
+            {link && (
+              <a href={link} target="_blank" rel="noreferrer">
+                Open sign-in
+              </a>
+            )}
             <button
               type="button"
               disabled={busy || !proof}
@@ -303,11 +308,6 @@ export function ChatGPT({
             >
               Finish sign-in
             </button>
-            {link && (
-              <a href={link} target="_blank" rel="noreferrer">
-                Open sign-in
-              </a>
-            )}
           </div>
         </div>
       )}
@@ -320,9 +320,11 @@ export function ChatGPT({
           Eligible requests for the models you connect will use your plan or
           credits. Manage usage in ChatGPT settings.
         </p>
-        <button type="button" onClick={() => dialog.current?.close()}>
-          Got it
-        </button>
+        <div className="end">
+          <button type="button" onClick={() => dialog.current?.close()}>
+            Got it
+          </button>
+        </div>
       </dialog>
     </div>
   );
