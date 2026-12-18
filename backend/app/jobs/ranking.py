@@ -403,7 +403,7 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
         report["pending"] -= 1
 
 
-async def rank(factory, owner, settings=None):
+async def rank(factory, owner, settings=None, *, unranked_only=False):
     started = time.monotonic()
     settings = settings or get_settings()
     async with factory() as db:
@@ -436,6 +436,8 @@ async def rank(factory, owner, settings=None):
             )
             .order_by(Listing.misses, Listing.first_seen_at, Listing.id)
         )
+        if unranked_only:
+            stmt = stmt.where(Listing.fit.is_(None))
         rows = await db.stream(stmt.execution_options(yield_per=64))
         groups = {}
         copies = {}

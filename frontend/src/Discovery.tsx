@@ -63,7 +63,7 @@ const fallback: Record<string, string> = {
   budget:
     "Discovery or workspace limit reached. Unscored jobs stay pending until the next run.",
   fast_unavailable:
-    "Fast could not finish scoring. Check the connection in Ops and retry Rank existing jobs.",
+    "Fast could not finish scoring. Check the connection in Ops, then choose Rank unranked jobs to continue.",
   profile_changed:
     "Your profile changed during ranking. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
@@ -333,18 +333,22 @@ export function Discovery({
       </p>
       <Matching run={run} />
       <div className="end">
-        <button
-          className="secondary"
-          disabled={active && !failed}
-          onClick={() =>
-            run("Queueing ranking", async () => {
-              await api("/sources/rank", undefined, "POST");
-              refresh((v) => v + 1);
-            })
-          }
-        >
-          Rank existing jobs
-        </button>
+        {[false, true].map((unrankedOnly) => (
+          <button
+            key={String(unrankedOnly)}
+            className="secondary"
+            disabled={active && !failed}
+            onClick={() =>
+              run("Queueing ranking", async () => {
+                const query = unrankedOnly ? "?unranked_only=true" : "";
+                await api(`/sources/rank${query}`, undefined, "POST");
+                refresh((v) => v + 1);
+              })
+            }
+          >
+            {unrankedOnly ? "Rank unranked jobs" : "Rank existing jobs"}
+          </button>
+        ))}
       </div>
       {failed ? (
         <div role="alert" className="warning">

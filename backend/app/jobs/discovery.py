@@ -60,7 +60,7 @@ def manifest(prefs, boards):
 
 
 async def queue_run(
-    db: AsyncSession, owner: User, trigger: str, now: datetime, *, due=None
+    db: AsyncSession, owner: User, trigger: str, now: datetime, *, due=None, unranked_only=False
 ) -> DiscoveryRun:
     """Caller holds the owner lock. Freeze requests before handing an ID to Redis."""
     current = await db.scalar(
@@ -102,6 +102,8 @@ async def queue_run(
     if due is not None:
         boards = [b for b in boards if b.url in due or b.url in waiting]
     report = manifest(prefs, boards)
+    if unranked_only:
+        report["unranked_only"] = True
     if trigger == "scheduled":
         report["manual_targets"] = [url for url, row in waiting.items() if row.manual]
         if report["targets"] and set(report["targets"]) <= set(report["manual_targets"]):
@@ -348,11 +350,16 @@ async def check_sources(ctx, run_id: str):
         if time.monotonic() > deadline - 30 and await fast_enabled(factory, owner):
             report["ranking"] = {"resume": True}
         else:
-            result = await rank(factory, owner, ctx.get("settings"))
+            unranked_only = report.get("unranked_only", False)
+            result = await rank(factory, owner, ctx.get("settings"), unranked_only=unranked_only)
             if previous.get("resume") and result.get("mode") == "fast":
                 computed = previous.get("computed", 0)
                 result["computed"] += computed
-                result["cached"] = max(0, result["cached"] - computed)
+                if unranked_only:
+                    result["count"] += previous.get("count", 0) - previous.get("pending", 0)
+                    result["cached"] += previous.get("cached", 0)
+                else:
+                    result["cached"] = max(0, result["cached"] - computed)
                 result["elapsed_ms"] += previous.get("elapsed_ms", 0)
             report["ranking"] = result
     except Exception:

@@ -261,9 +261,13 @@ async def save_matching(
 
 
 @router.post("/rank", status_code=202)
-async def rank_existing(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+async def rank_existing(
+    unranked_only: bool = False,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
     owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
-    run = await queue_run(db, owner, "ranking", datetime.now(UTC))
+    run = await queue_run(db, owner, "ranking", datetime.now(UTC), unranked_only=unranked_only)
     await db.commit()
     return {"id": run.id}
 

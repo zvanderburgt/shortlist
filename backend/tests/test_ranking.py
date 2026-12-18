@@ -309,6 +309,15 @@ async def test_daily_discovery_limit_and_resumption(test_env, monkeypatch):
         pending = (await client.get("/api/sources/listings?fit=pending")).json()
         assert pending["total"] == 1
         assert pending["items"][0]["fit_detail"]["mode"] == "pending"
+        assert (await client.put(URL, json={"mode": "fast", "daily_requests": 3})).is_success
+        retry = (await client.post("/api/sources/rank?unranked_only=true")).json()["id"]
+        await check_sources({"factory": factory, "settings": settings}, retry)
+        async with factory() as db:
+            run = await db.get(DiscoveryRun, UUID(retry))
+            assert run.status == "completed", run.report
+            assert run.report["ranking"]["count"] == 1
+            assert run.report["ranking"]["computed"] == 1
+        assert (await client.get("/api/sources/listings?fit=pending")).json()["total"] == 0
         assert (
             await client.post("/api/jobs/manual", json=pending["items"][0]["posting"])
         ).is_success
