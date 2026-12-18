@@ -1,7 +1,7 @@
 import { afterEach, it, expect, vi } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Sources } from "./Sources";
+import { Sources, sourceOf } from "./Sources";
 
 afterEach(() => {
   cleanup();
@@ -340,4 +340,109 @@ it("shows the inherited next run and saves, pauses and removes a weekday board o
   await save();
   await screen.findByText(/From Lever · Daily/);
   expect(preferences.overrides).toEqual({ Lever: schedule });
+});
+
+it("resolves dynamic tenant hosts, finds boards with Workday scoping and manages Google Jobs", async () => {
+  const user = userEvent.setup();
+  const hosts = {
+    "jobs.lever.co": "Lever",
+    ".myworkdayjobs.com": "Workday",
+    ".recruitee.com": "Recruitee",
+    ".pinpointhq.com": "Pinpoint",
+  };
+  expect(sourceOf("https://acme.wd5.myworkdayjobs.com/External", hosts)).toBe(
+    "Workday",
+  );
+  expect(sourceOf("https://acme.recruitee.com", hosts)).toBe("Recruitee");
+  expect(sourceOf("https://acme.pinpointhq.com", hosts)).toBe("Pinpoint");
+  expect(
+    sourceOf("https://jsearch.p.rapidapi.com/search?query=python", hosts),
+  ).toBe("Google Jobs");
+
+  let searchKey = false;
+  let preferences = {
+    version: 0,
+    disabled: [] as string[],
+    followed: [] as { name: string; url: string }[],
+    searches: [] as { query: string; country: string }[],
+    followed_only: false,
+    schedule: { enabled: false, at: "02:30", timezone: "UTC" },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url, init) => {
+      if (url === "/api/sources/find") {
+        return Response.json({
+          candidates: [
+            {
+              name: "BigCo",
+              url: "https://bigco.wd5.myworkdayjobs.com/Careers",
+              provider: "Workday",
+              evidence: "website",
+              count: 250,
+              sample_titles: ["Backend Engineer · Toronto"],
+              already_followed: false,
+              source_disabled: false,
+              note: "Large Workday board (250 jobs).",
+            },
+          ],
+          reason: "",
+        });
+      }
+      if (url === "/api/sources/search-key") {
+        searchKey = init.method === "PUT";
+        return Response.json({ search_key: searchKey });
+      }
+      if (url === "/api/sources") {
+        if (init?.method === "PUT") {
+          preferences = {
+            ...JSON.parse(init.body),
+            version: preferences.version + 1,
+          };
+        }
+        return Response.json({
+          preferences,
+          catalog: [],
+          hosts,
+          search_key: searchKey,
+        });
+      }
+      return Response.json({ worker: "online", runs: [] });
+    }),
+  );
+
+  render(<Sources run={(_, fn) => void fn()} />);
+  await user.type(await screen.findByLabelText("Company to find"), "BigCo");
+  await user.click(screen.getByRole("button", { name: "Find board" }));
+  await screen.findByText(/Backend Engineer · Toronto/);
+  await user.type(
+    screen.getByLabelText("Workday keyword filter (?q=...)"),
+    "software Toronto",
+  );
+  await user.click(screen.getByRole("button", { name: "Follow" }));
+  await waitFor(() =>
+    expect(preferences.followed).toEqual([
+      {
+        name: "BigCo",
+        url: "https://bigco.wd5.myworkdayjobs.com/Careers?q=software+Toronto",
+      },
+    ]),
+  );
+
+  const keyInput = screen.getByLabelText(
+    "RapidAPI JSearch key",
+  ) as HTMLInputElement;
+  await user.type(keyInput, "secret-key-99");
+  await user.click(screen.getByRole("button", { name: "Save key" }));
+  await screen.findByText("JSearch key saved");
+  expect(keyInput.value).toBe("");
+
+  await user.type(screen.getByLabelText("Search query"), "full stack Ontario");
+  await user.click(
+    screen.getByRole("button", { name: "Add Google Jobs search" }),
+  );
+  await screen.findByText(/≈ 30 requests\/month/);
+  expect(preferences.searches).toEqual([
+    { query: "full stack Ontario", country: "ca" },
+  ]);
 });

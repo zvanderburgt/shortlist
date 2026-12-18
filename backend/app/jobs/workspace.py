@@ -3,7 +3,6 @@
 import uuid
 from datetime import UTC, datetime
 from typing import Literal
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel
@@ -11,13 +10,31 @@ from sqlalchemy import and_, false, func, or_, select
 
 from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
 from app.jobs import handled
-from app.jobs.feeds import FEEDS
 from app.jobs.ranking import clean, expand_terms, terms
 from app.jobs.schemas import Dismissal
-from app.jobs.sources import HOSTS
+from app.jobs.sources import FEED_HOSTS, HOSTS, SEARCH_HOST, source_for_url
 
 View = Literal["inbox", "saved", "dismissed"]
-PROVIDERS = {**HOSTS, **{urlsplit(f.url).hostname: f.name for f in FEEDS}}
+PROVIDERS = {
+    **{h: name for h, name in HOSTS.items() if not h.startswith(".")},
+    **FEED_HOSTS,
+    SEARCH_HOST: "Google Jobs",
+}
+
+
+def source_clause(source: str):
+    clauses = [
+        Listing.board_url.startswith(f"https://{host}/")
+        for host, name in PROVIDERS.items()
+        if name == source
+    ]
+    if source == "Workday":
+        clauses.append(Listing.board_url.like("https://%.myworkdayjobs.com/%"))
+    elif source == "Recruitee":
+        clauses.append(Listing.board_url.like("https://%.recruitee.com"))
+    elif source == "Pinpoint":
+        clauses.append(Listing.board_url.like("https://%.pinpointhq.com"))
+    return or_(*clauses) if clauses else false()
 
 
 def fit_order():
@@ -139,15 +156,7 @@ async def page(
     if decision:
         query = query.where(Listing.decision == decision)
     if source:
-        query = query.where(
-            or_(
-                *(
-                    Listing.board_url.startswith(f"https://{host}/")
-                    for host, name in PROVIDERS.items()
-                    if name == source
-                )
-            )
-        )
+        query = query.where(source_clause(source))
     if work_mode:
         query = query.where(Listing.posting["work_mode"].as_string() == work_mode)
     if fit == "location":
@@ -233,7 +242,7 @@ async def page(
                 packages.add(group)
             if is_available:
                 links.setdefault(group, []).append(
-                    dict(source=PROVIDERS[urlsplit(board).hostname], url=url)
+                    dict(source=source_for_url(board) or "Unknown", url=url)
                 )
     return dict(
         total=total,
@@ -252,7 +261,7 @@ async def page(
                 decision=r.decision,
                 decision_detail=r.decision_detail,
                 last_seen=r.last_seen_at,
-                source=PROVIDERS[urlsplit(r.board_url).hostname],
+                source=source_for_url(r.board_url) or "Unknown",
                 links=links.get(r.group_id, []),
                 expired=r.group_id not in links,
                 job_id=scores.get(r.group_id),

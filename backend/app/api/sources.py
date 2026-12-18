@@ -25,7 +25,8 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
-from app.jobs import adzuna, gaps, handled, workspace
+from app.jobs import adzuna, finder, gaps, handled, workspace
+from app.jobs import search as search_api
 from app.jobs.discovery import (
     ACTIVE,
     HEALTH_KEY,
@@ -49,6 +50,7 @@ def view(user: User, overrides) -> Sources:
         preferences=SourceSettings(**(user.discovery_preferences or {}), overrides=overrides),
         catalog=CATALOG,
         hosts=HOSTS,
+        search_key=bool(user.search_secret),
     )
 
 
@@ -88,7 +90,11 @@ async def save_sources(
         if "overrides" in body.model_fields_set
         else {key: Schedule.model_validate(row) for key, row in rows.items()}
     )
-    valid = set(get_args(Source)) | {board.url for board in [*CATALOG, *body.followed]}
+    valid = (
+        set(get_args(Source))
+        | {board.url for board in [*CATALOG, *body.followed]}
+        | {item.url for item in body.searches}
+    )
     if requested.keys() - valid - rows.keys():
         raise HTTPException(422, "Choose a provider, feed or saved board URL.")
     for target, row in rows.items():
@@ -261,6 +267,57 @@ async def review_listing(
     db: AsyncSession = Depends(get_db),
 ):
     return await workspace.decide(db, user.id, listing_id, body.state, body.dismissal)
+
+
+@router.put("/search-key")
+async def save_search_key(
+    body: search_api.SearchKeyUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+):
+    try:
+        key = search_api.validate_key(body.api_key)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
+    owner.search_secret = search_api.seal(settings, owner.id, key)
+    await db.commit()
+    return {"search_key": True}
+
+
+@router.delete("/search-key")
+async def clear_search_key(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
+    owner.search_secret = None
+    await db.commit()
+    return {"search_key": False}
+
+
+@router.post("/find")
+async def find_company_board(
+    body: finder.FindRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> finder.FindResponse:
+    owner = await db.get(User, user.id, populate_existing=True)
+    prefs = Preferences.model_validate(owner.discovery_preferences or {})
+    key = None
+    if body.use_search and owner.search_secret:
+        try:
+            key = search_api.unseal(settings, owner)
+        except Exception:
+            key = None
+    # Finish DB reads before starting bounded outbound probes.
+    await db.rollback()
+    try:
+        async with asyncio.timeout(finder.TOTAL_TIMEOUT), finder.FIND_LOCK:
+            return await finder.find_boards(body, prefs, search_key=key)
+    except TimeoutError:
+        raise HTTPException(504, "Board search timed out. Try again shortly.") from None
 
 
 @router.post("/adzuna")

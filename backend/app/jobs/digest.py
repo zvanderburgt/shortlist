@@ -3,7 +3,6 @@
 import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
-from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import case, func, select, update
@@ -19,7 +18,8 @@ from app.db.models import (
     User,
 )
 from app.jobs import gaps, handled, mail
-from app.jobs.workspace import PROVIDERS, current_evidence, fit_order
+from app.jobs.sources import source_for_url
+from app.jobs.workspace import current_evidence, fit_order
 
 
 def utc(value):
@@ -101,7 +101,7 @@ async def summary(db, owner, prefs, start, end):
     watch = []
     for row in rows:
         item = {k: row.posting[k] for k in ("title", "company", "url")}
-        item.update(source=PROVIDERS[urlsplit(row.board_url).hostname], fit=row.fit)
+        item.update(source=source_for_url(row.board_url) or "Unknown", fit=row.fit)
         detail = row.fit_detail or {}
         if detail.get("clarification"):
             item["held"] = True

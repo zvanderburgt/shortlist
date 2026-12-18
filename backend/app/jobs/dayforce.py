@@ -8,19 +8,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from urllib.parse import urlsplit
 
-from pydantic import Field, HttpUrl
+from pydantic import HttpUrl
 
-from app.jobs.schemas import ManualJob, plain
+from app.jobs.schemas import SourcePosting, plain
 from app.jobs.sources import BoardError, salary_fields
 
 MAX_PAGES = 100
 MAX_BOARD_BYTES = 24 * 1024 * 1024
-
-
-class DayforcePosting(ManualJob):
-    # Keep provider-only fields out of the manual scoring request.
-    expires_at: datetime | None = Field(exclude=True)
-    source_metadata: dict = Field(exclude=True)
+DayforcePosting = SourcePosting
 
 
 def locations(raw):
@@ -145,6 +140,46 @@ class Progress:
             jobs=jobs,
             **{k: saved[k] for k in ("offset", "total", "skipped", "size", "pages", "renewed")},
         )
+
+
+async def preview_board(reader, client, board) -> tuple[int, list[str]]:
+    """Fetch page 1 only for interactive board preview."""
+    culture, namespace, code = urlsplit(board.url).path.strip("/").split("/")
+    base = "https://jobs.dayforcehcm.com"
+    await reader.request(client, board.url)
+    body, _ = await reader.request(client, base + "/api/auth/csrf")
+    auth = json.loads(body)
+    token = auth.get("csrfToken") if isinstance(auth, dict) else None
+    if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,4096}", token):
+        raise BoardError("invalid_csrf")
+    body, _ = await reader.request(
+        client,
+        f"{base}/api/geo/{namespace}/jobposting/search",
+        headers={"X-CSRF-TOKEN": token},
+        payload={
+            "clientNamespace": namespace,
+            "jobBoardCode": code,
+            "cultureCode": culture,
+            "distanceUnit": 0,
+            "exactLocationOnly": False,
+            "paginationStart": 0,
+        },
+    )
+    data = json.loads(body)
+    if not isinstance(data, dict) or not isinstance(data.get("jobPostings"), list):
+        raise BoardError("invalid_response")
+    count = data.get("maxCount")
+    if isinstance(count, str) and re.fullmatch("[0-9]{1,9}", count):
+        count = int(count)
+    if type(count) is not int or count < 0:
+        raise BoardError("invalid_response")
+    titles = []
+    for row in data["jobPostings"][:3]:
+        if isinstance(row, dict) and isinstance(row.get("jobTitle"), str):
+            title = plain(row["jobTitle"])[:140]
+            if title:
+                titles.append(title)
+    return count, titles
 
 
 async def fetch_board(reader, client, board, progress=None):

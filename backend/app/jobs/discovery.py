@@ -9,6 +9,7 @@ import httpx
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.db.models import (
     CandidateProfile,
     DiscoveryRun,
@@ -18,12 +19,14 @@ from app.db.models import (
     SourceSchedule,
     User,
 )
+from app.jobs import search as search_api
 from app.jobs.boards import BoardError, Boards, provider, public_client
 from app.jobs.dayforce import Progress, YieldBoard
 from app.jobs.feeds import FEEDS
 from app.jobs.matching import bucket, similar
 from app.jobs.ranking import rank
-from app.jobs.sources import CATALOG, Preferences, Schedule
+from app.jobs.sources import CATALOG, Preferences, SavedSearch, Schedule
+from app.jobs.workday import WorkdayState
 
 HEALTH_KEY = "shortlist:worker:health"
 ACTIVE = ("queued", "running")
@@ -50,6 +53,7 @@ def selected(prefs: Preferences, profile=None):
     remote = profile.get("canada_remote_ok") is not False and (not modes or "remote" in modes)
     if not prefs.followed_only and remote:
         choices.extend(FEEDS)
+    choices.extend(prefs.searches)
     return [board for board in choices if provider(board) not in prefs.disabled]
 
 
@@ -320,6 +324,9 @@ async def check_sources(ctx, run_id: str):
     finished = {item["target"] for item in report["results"]}
     reader = ctx.setdefault("boards", Boards())
     deadline = time.monotonic() + 40
+    search_key = None
+    search_key_loaded = False
+    search_key_error = None
     async with public_client() as client:
         for target in report["targets"]:
             if target in finished:
@@ -341,6 +348,9 @@ async def check_sources(ctx, run_id: str):
                 continue
             result = {"company": board.name, "source": provider(board), "target": target}
             progress = None
+            known = None
+            workday_state = None
+            is_search = isinstance(board, SavedSearch)
             if result["source"] == "Dayforce":
                 async with factory() as db:
                     saved = await db.scalar(
@@ -351,23 +361,65 @@ async def check_sources(ctx, run_id: str):
                 progress = Progress.restore(board, saved)
                 del saved
                 start_offset = progress.offset
-            checkpoint = False
-            try:
-                async with asyncio.timeout(18):
-                    options = {"progress": progress} if progress is not None else {}
-                    jobs, skipped, tags = await reader.fetch(client, owner, board, **options)
-            except (YieldBoard, TimeoutError):
-                # A slow or unresponsive source must not be requeued forever.
-                if progress is not None and progress.offset > start_offset:
-                    checkpoint = True
+            elif result["source"] == "Workday":
+                async with factory() as db:
+                    known = set(
+                        await db.scalars(
+                            select(Listing.external_id).where(
+                                Listing.user_id == owner, Listing.board_url == board.url
+                            )
+                        )
+                    )
+                workday_state = WorkdayState()
+            elif is_search and not search_key_loaded:
+                search_key_loaded = True
+                async with factory() as db:
+                    user_row = await db.get(User, owner)
+                if user_row and user_row.search_secret:
+                    try:
+                        search_key = search_api.unseal(
+                            ctx.get("settings") or get_settings(), user_row
+                        )
+                    except Exception:
+                        search_key_error = "invalid_search_key"
                 else:
+                    search_key_error = "missing_search_key"
+            checkpoint = False
+            jobs = None
+            skipped = 0
+            tags = {}
+            if is_search and search_key_error:
+                result["error"] = search_key_error
+            else:
+                try:
+                    async with asyncio.timeout(18):
+                        options = {}
+                        if progress is not None:
+                            options["progress"] = progress
+                        if workday_state is not None:
+                            options["known"] = known
+                            options["workday_state"] = workday_state
+                        if is_search:
+                            options["search_key"] = search_key
+                        jobs, skipped, tags = await reader.fetch(client, owner, board, **options)
+                except (YieldBoard, TimeoutError):
+                    # A slow or unresponsive source must not be requeued forever.
+                    if progress is not None and progress.offset > start_offset:
+                        checkpoint = True
+                    else:
+                        result["error"] = "connection_failed"
+                except BoardError as exc:
+                    result["error"] = str(exc)
+                except (httpx.HTTPError, OSError):
                     result["error"] = "connection_failed"
-            except BoardError as exc:
-                result["error"] = str(exc)
-            except (httpx.HTTPError, OSError):
+                except (ValueError, RecursionError):
+                    result["error"] = "invalid_response"
+            workday_continue = (
+                "error" not in result and workday_state is not None and workday_state.pending > 0
+            )
+            if workday_continue and workday_state.fetched == 0:
+                workday_continue = False
                 result["error"] = "connection_failed"
-            except (ValueError, RecursionError):
-                result["error"] = "invalid_response"
             async with factory.begin() as db:
                 run = await db.get(DiscoveryRun, uid, with_for_update=True)
                 if run.status != "running" or run.attempts != attempt:
@@ -379,9 +431,18 @@ async def check_sources(ctx, run_id: str):
                     return
                 if progress is not None:
                     run.dayforce_progress = None
+                if workday_continue:
+                    # Persisted rows act as the checkpoint for the next slice.
+                    added, _, _ = await store_board(db, owner, board, jobs, complete=False)
+                    report["new"] += added
+                    run.report = report
+                    run.status = "queued"
+                    run.attempts -= 1
+                    return
                 if "error" not in result:
+                    complete = not skipped and not is_search
                     added, count, expired = await store_board(
-                        db, owner, board, jobs, complete=not skipped
+                        db, owner, board, jobs, complete=complete
                     )
                     result.update(new=added, seen=count, skipped=skipped, expired=expired)
                     report["new"] += added
@@ -393,7 +454,7 @@ async def check_sources(ctx, run_id: str):
                 if resume:
                     run.status = "queued"
                     run.attempts -= 1
-            if "error" not in result:
+            if "error" not in result and not is_search and workday_state is None:
                 reader.validators[owner, board.url, board.name] = (
                     tags if not skipped and jobs != {} else {}
                 )
@@ -486,6 +547,15 @@ async def store_board(db, owner, board, jobs, *, complete=True):
         expired = await age(db, (*scope, Listing.misses > 0))
         return 0, seen.rowcount, expired
 
+    seen_only = [key for key, job in jobs.items() if job is None]
+    fetched = {key: job for key, job in jobs.items() if job is not None}
+    if seen_only:
+        await db.execute(
+            update(Listing)
+            .where(*scope, Listing.external_id.in_(seen_only))
+            .values(last_seen_at=now, misses=0)
+        )
+
     known = (
         await db.execute(
             select(Listing.external_id, Listing.id, Listing.group_id, Listing.match_key).where(
@@ -495,7 +565,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
     ).all()
     existing = {row.external_id: row.id for row in known}
     occupied = {row.group_id for row in known}
-    keys = {key: bucket(job) for key, job in jobs.items()}
+    keys = {key: bucket(job) for key, job in fetched.items()}
     # Session 3 rows receive their first comparison on their next successful sighting.
     # Keep any decisions made on pre-migration groups before the first refresh.
     ungrouped = {row.external_id for row in known if row.match_key is None}
@@ -504,7 +574,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             await db.scalars(select(ListingReview.group_id).where(ListingReview.user_id == owner))
         )
         ungrouped.difference_update(row.external_id for row in known if row.group_id in reviewed)
-    fresh = [key for key in jobs if key not in existing or key in ungrouped]
+    fresh = [key for key in fetched if key not in existing or key in ungrouped]
     exact = {}
     candidates = {}
     if fresh:
@@ -512,7 +582,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             Listing.user_id == owner,
             Listing.board_url != board.url,
             or_(
-                Listing.canonical_url_hash.in_([jobs[k].identity() for k in fresh]),
+                Listing.canonical_url_hash.in_([fetched[k].identity() for k in fresh]),
                 (
                     Listing.match_key.in_([keys[k] for k in fresh])
                     & (Listing.last_seen_at >= now - timedelta(days=30))
@@ -525,7 +595,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
 
     added = 0
     changes = []
-    for key, job in jobs.items():
+    for key, job in fetched.items():
         identity = job.identity()
         values = dict(
             posting=job.model_dump(mode="json", exclude_none=True),

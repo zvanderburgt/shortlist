@@ -61,6 +61,7 @@ class User(Base):
     discovery_preferences: Mapped[dict[str, Any] | None] = mapped_column(JSONBType, nullable=True)
     digest_preferences: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     smtp_secret: Mapped[str | None] = mapped_column(Text)
+    search_secret: Mapped[str | None] = mapped_column(Text)
     next_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     matching: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     embedding_secret: Mapped[str | None] = mapped_column(Text)

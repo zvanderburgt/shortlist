@@ -1,6 +1,7 @@
+import pytest
 import respx
 
-from app.jobs.sources import CATALOG
+from app.jobs.sources import CATALOG, Board, Preferences, SavedSearch, source_of
 from tests.conftest import _make_client_for_user
 
 
@@ -69,3 +70,85 @@ async def test_private_source_preferences_and_safe_board_links(test_env):
         assert (await client.get(url)).json()["preferences"] == result
         assert (await second.get(url)).json() == initial
         assert not requests.calls
+
+
+def test_tenant_boards_and_saved_search_validation():
+    assert source_of("acme.wd5.myworkdayjobs.com") == "Workday"
+    assert source_of("acme.recruitee.com") == "Recruitee"
+    assert source_of("acme.pinpointhq.com") == "Pinpoint"
+    assert source_of("jsearch.p.rapidapi.com") == "Google Jobs"
+    for bad_host in [
+        "wd5.myworkdayjobs.com",
+        "acme.wd5.myworkdayjobs.com.evil.com",
+        "a.b.recruitee.com",
+        "www.recruitee.com",
+        "api.pinpointhq.com",
+        "pinpointhq.com",
+    ]:
+        assert source_of(bad_host) is None
+
+    assert (
+        Board(
+            name="Nvidia",
+            url="https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/Toronto/Dev_JR1?q=software+Toronto&utm_source=x",
+        ).url
+        == "https://nvidia.wd5.myworkdayjobs.com/NVIDIAExternalCareerSite?q=software+Toronto"
+    )
+    assert (
+        Board(name="Acme", url="https://acme.recruitee.com/o/senior-dev").url
+        == "https://acme.recruitee.com"
+    )
+    assert (
+        Board(name="Pin", url="https://pin.pinpointhq.com/en/postings/123").url
+        == "https://pin.pinpointhq.com"
+    )
+    for bad_url in [
+        "https://nvidia.wd5.myworkdayjobs.com/",
+        "https://nvidia.wd5.myworkdayjobs.com/External/admin/secret",
+        "https://nvidia.wd5.myworkdayjobs.com/en-US/../External",
+        "https://nvidia.wd5.myworkdayjobs.com:8443/External",
+        "https://user:pass@nvidia.wd5.myworkdayjobs.com/External",
+        "https://wd5.myworkdayjobs.com/External",
+        "https://acme.myworkdayjobs.com.evil.com/External",
+        "https://nvidia.wd5.myworkdayjobs.com/" + "a" * 200,
+        "https://www.recruitee.com/o/test",
+        "https://acme.recruitee.com/admin",
+        "https://api.pinpointhq.com/postings",
+        "https://pin.pinpointhq.com/other/path",
+    ]:
+        with pytest.raises(ValueError):
+            Board(name="Bad", url=bad_url)
+
+    # All 12 sources can be disabled without hitting the old max_length=10 cap.
+    all_sources = [
+        "Greenhouse",
+        "Lever",
+        "Ashby",
+        "Workable",
+        "Dayforce",
+        "Workday",
+        "Recruitee",
+        "Pinpoint",
+        "Google Jobs",
+        "We Work Remotely",
+        "Remotive",
+        "Himalayas",
+    ]
+    prefs = Preferences(
+        disabled=all_sources,
+        searches=[SavedSearch(query="  full stack   Toronto ", country="CA")],
+    )
+    assert len(prefs.disabled) == 12
+    assert prefs.searches[0].query == "full stack Toronto"
+    assert prefs.searches[0].country == "ca"
+    assert len(prefs.searches[0].url) <= 220
+
+    with pytest.raises(ValueError):
+        SavedSearch(query="C# / .NET + " * 8, country="ca")
+    with pytest.raises(ValueError):
+        Preferences(
+            searches=[
+                SavedSearch(query="python", country="ca"),
+                SavedSearch(query="python", country="ca"),
+            ]
+        )

@@ -65,7 +65,7 @@ Ruthlessly stripped to the smallest vertical slice that lets you tailor a real O
 
 ### Explicit Out-of-Scope for v1
 - **Auto-submitting applications or browser autofill extensions.**
-- **Logged-in scraping of LinkedIn, Indeed, Glassdoor, or Workday portals** (and no arbitrary HTML/SPA CSS-selector scraping—JS-rendered sites fail static `httpx` fetches).
+- **Logged-in scraping of LinkedIn, Indeed, Glassdoor, or Workday portals** (and no arbitrary HTML/SPA CSS-selector scraping—JS-rendered sites fail static `httpx` fetches). Public unauthenticated Workday CXS boards (`*.wd{N}.myworkdayjobs.com`, opt-in and capped) and BYOK keyed aggregator APIs (e.g. user-supplied RapidAPI JSearch key for Google Jobs, where the user accepts the provider's terms) remain supported within Shortlist's SSRF and budget bounds.
 - **Bundling Ollama or running local LLMs on the i5-4690K** (external Ollama URLs remain supported).
 - **In-place `.docx` / `.pdf` visual template editing.**
 - **Unofficial ChatGPT web cookie/session scraping** (replaced by OpenAI's official **Sign in with ChatGPT** OSS/self-hosted OAuth flow; commercial/multi-tenant hosted SIWC requires OpenAI's partner program and is explicitly out of scope).

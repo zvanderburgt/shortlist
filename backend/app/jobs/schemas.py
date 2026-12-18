@@ -128,6 +128,12 @@ class ManualJob(Facts):
         return hashlib.sha256(key.encode()).hexdigest()
 
 
+class SourcePosting(ManualJob):
+    # Keep provider-only fields out of the manual scoring request.
+    expires_at: datetime | None = Field(default=None, exclude=True)
+    source_metadata: dict = Field(default_factory=dict, exclude=True)
+
+
 Skill = Annotated[str, Field(min_length=1, max_length=100)]
 
 
