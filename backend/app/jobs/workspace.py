@@ -128,8 +128,15 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
         query = query.where(Listing.posting["work_mode"].as_string() == work_mode)
     if fit == "filtered":
         query = query.where(Listing.fit < 0)
-    elif fit == "pending":
+    elif fit in ("pending", "deferred", "retry"):
         query = query.where(Listing.fit.is_(None))
+        deferred = Listing.fit_detail["deferred"].as_boolean()
+        if fit == "deferred":
+            query = query.where(deferred.is_(True))
+        elif fit == "retry":
+            query = query.where(
+                deferred.is_not(True), Listing.fit_detail["retry"].as_boolean().is_(True)
+            )
     elif min_fit is not None or fit == "eligible":
         query = query.where(Listing.fit >= (min_fit or 0))
     grouped = query.subquery()

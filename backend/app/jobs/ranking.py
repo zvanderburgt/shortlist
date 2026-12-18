@@ -381,14 +381,19 @@ async def screen(pending, ctx, config, report):
         report["screening_error"] = "no_roles"
     else:
         try:
-            _, _, scores, excerpts = await asyncio.to_thread(
+            best, title_scores, scores, excerpts = await asyncio.to_thread(
                 local_model.similarities, roles, pending, rescue=config.rescue, download=True
             )
         except Exception:
             report["screening_error"] = "model_unavailable"
         else:
+            role_names = list(roles)
             for item, score in zip(pending, scores, strict=True):
-                item.values["fit_detail"]["similarity"] = round(float(score), 4)
+                item.values["fit_detail"].update(
+                    similarity=round(float(score), 4),
+                    closest_title_role=role_names[best[item.title]],
+                    description_boost=bool(score > title_scores[item.title]),
+                )
 
     def priority(item):
         detail = item.values["fit_detail"]
@@ -406,17 +411,18 @@ async def screen(pending, ctx, config, report):
     ordered = pending if report.get("screening_error") else sorted(pending, key=priority)
     for item in ordered:
         detail = item.values["fit_detail"]
-        if detail.get("similarity", minimum) < minimum or (
-            not config.include_watch and item.values["decision"] == "watch"
-        ):
-            detail["deferred"] = True
-            continue
-        if item.key not in keys and len(keys) >= config.daily_requests:
+        if not config.include_watch and item.values["decision"] == "watch":
+            detail["deferred_reason"] = "watch"
+        elif detail.get("similarity", minimum) < minimum:
+            detail["deferred_reason"] = "similarity"
+        elif item.key not in keys and len(keys) >= config.daily_requests:
             report["overflow"] = True
-            detail["deferred"] = True
+            detail["deferred_reason"] = "budget"
+        else:
+            keys.add(item.key)
+            selected.append(item)
             continue
-        keys.add(item.key)
-        selected.append(item)
+        detail["deferred"] = True
     report.update(
         selected=len(selected),
         deferred=len(pending) - len(selected),

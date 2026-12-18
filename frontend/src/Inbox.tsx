@@ -69,6 +69,9 @@ type Page = {
       role: string;
       mode?: string;
       deferred?: boolean;
+      deferred_reason?: string;
+      closest_title_role?: string;
+      description_boost?: boolean;
       retry?: boolean;
       similarity?: number;
       assessment?: {
@@ -83,6 +86,12 @@ type Page = {
     } | null;
     posting: Posting;
   }[];
+};
+
+const deferredReasons: Record<string, string> = {
+  watch: "Watch jobs were excluded from automatic scoring.",
+  similarity: "Below the semantic similarity cutoff for this run.",
+  budget: "Higher-priority jobs filled this run’s request slots.",
 };
 
 function pendingLabel(detail: { deferred?: boolean; retry?: boolean }) {
@@ -396,7 +405,9 @@ export function Inbox({
               <option value="all">All results</option>
               <option value="eligible">Passed filters</option>
               <option value="filtered">Filtered out</option>
-              <option value="pending">Pending score</option>
+              <option value="pending">Pending score (all)</option>
+              <option value="deferred">Deferred</option>
+              <option value="retry">Retry Fast</option>
             </select>
           </label>
           <label>
@@ -406,7 +417,9 @@ export function Inbox({
               min="0"
               max="100"
               placeholder="Any"
-              disabled={["pending", "filtered"].includes(filters.fit)}
+              disabled={["pending", "deferred", "retry", "filtered"].includes(
+                filters.fit,
+              )}
               value={filters.min_fit}
               onChange={(e) => {
                 if (e.target.validity.valid)
@@ -729,14 +742,21 @@ export function Inbox({
                       {detail.similarity !== undefined && (
                         <p>
                           Semantic similarity · {detail.similarity.toFixed(3)}{" "}
-                          (not a fit score)
+                          (not a fit score).
+                          {detail.closest_title_role &&
+                            ` Closest title match: ${detail.closest_title_role}.`}
+                          {detail.description_boost &&
+                            " The description increased this job’s similarity."}
                         </p>
                       )}
                       {detail.mode === "pending" && (
                         <p>
                           {detail.deferred
-                            ? "Outside the current automatic screening selection."
-                            : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
+                            ? (deferredReasons[detail.deferred_reason ?? ""] ??
+                              "Outside the current automatic screening selection.")
+                            : detail.retry
+                              ? "Fast could not score this job. Untried jobs take priority on the next run."
+                              : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
                           You can also score this job manually.
                         </p>
                       )}

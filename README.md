@@ -713,9 +713,11 @@ PostgreSQL caches facts per account, exact extraction input, prompt and model ID
 Profile edits only need a rerank. **Save assessment** reuses matching facts when
 you start an application. Changed descriptions or models can require new calls.
 
-Discovery defaults to 50 requests and $0.50 estimated spend per day. Configure
-model pricing for accurate estimates. Automatic calls also stop at 80% of shared
-request, token and spending limits, leaving capacity for interactive work.
+Discovery defaults to 50 requests and $0.50 estimated spend per day. You can set
+**Daily Fast discovery requests** above 1,000. Configure model pricing for accurate
+estimates. Automatic calls still stop at 80% of shared request, token and spending
+limits. For example, a workspace limit of 300 requests allows at most 240 discovery
+requests per day, even if you set discovery to 2,500.
 If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
 until a later ranking run. Check **Recent runs** for progress, limits and fallback
 reasons. **Stop ranking** lets an in-flight request finish. **Rank unranked jobs**
@@ -741,8 +743,11 @@ roles and adjacent roles (weight 0.8). Optional description rescue checks the fi
 without a cutoff; Balanced defers negative similarities; Strict requires 0.35.
 These are experimental cutoffs, not fit probabilities. If screening is unavailable,
 Shortlist uses rules order instead. Daily request slots cap distinct inputs per pass;
-actual remaining limits can stop scoring earlier. Deferred jobs are still visible
-and can be scored manually. Screening never changes the application score.
+actual remaining limits can stop scoring earlier. Filter the inbox by **Deferred**
+to see jobs held back by similarity, Watch preferences or request slots. **Retry Fast**
+shows failed jobs that aren't deferred. Expand a posting to see the closest title
+match and whether the description improved similarity. You can still score any of
+these jobs manually. Screening never changes the application score.
 See [the offline benchmark](docs/discovery-resources.md) for comparison with rules.
 
 ### Private deployment and live checks

@@ -73,7 +73,9 @@ async def test_worker_preview_and_capped_screening_across_slices(test_env, monke
 
     def similarities(roles, jobs, **kwargs):
         screenings.append(len(jobs))
-        return {}, {}, [1 if c.title == "Logistics Coordinator" else 0 for c in jobs], 0
+        best = {c.title: 0 for c in jobs}
+        titles = {c.title: 0 for c in jobs}
+        return best, titles, [1 if c.title == "Logistics Coordinator" else 0 for c in jobs], 1
 
     async def score(job, *args, **kwargs):
         calls.append(job.title)
@@ -105,6 +107,17 @@ async def test_worker_preview_and_capped_screening_across_slices(test_env, monke
         await discovery.check_sources(worker, uid)
         assert screenings == [3, 3]
         assert calls == ["Logistics Coordinator", "Warehouse Supervisor"]
+        deferred = (await client.get("/api/sources/listings?fit=deferred")).json()
+        assert deferred["total"] == 1
+        assert deferred["items"][0]["fit_detail"]["deferred_reason"] == "budget"
+        retry = (await client.get("/api/sources/listings?fit=retry")).json()
+        assert retry["total"] == int(skip_first)
+        if skip_first:
+            detail = retry["items"][0]["fit_detail"]
+            assert (
+                detail["description_boost"]
+                and detail["closest_title_role"] == "Logistics Coordinator"
+            )
         async with factory.begin() as db:
             run = await db.get(DiscoveryRun, UUID(uid))
             assert run.status == ("partial" if skip_first else "completed"), run.report
@@ -126,6 +139,17 @@ async def test_worker_preview_and_capped_screening_across_slices(test_env, monke
         async with factory() as db:
             run = await db.get(DiscoveryRun, queued[0][0])
             assert run.report["ranking"]["fallback"] == "stopped"
+
+
+async def test_large_request_allowance_keeps_other_limits(test_env):
+    factory, owner, _, settings = test_env
+    async with _make_client_for_user(factory, owner, settings) as client:
+        path = "/api/sources/matching"
+        config = dict(mode="fast", daily_requests="2500")
+        assert (await client.put(path, json=config)).is_success
+        assert (await client.get(path)).json()["config"]["daily_requests"] == 2500
+        for invalid in (dict(daily_requests=0), dict(daily_usd=1001)):
+            assert (await client.put(path, json=config | invalid)).status_code == 422
 
 
 async def test_stop_during_invalid_response_blocks_paid_repair(test_env):

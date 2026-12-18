@@ -194,7 +194,7 @@ async def listings(
     decision: Literal["match", "watch", "reject"] | None = None,
     source: Source | None = None,
     work_mode: Literal["remote", "hybrid", "onsite"] | None = None,
-    fit: Literal["all", "eligible", "filtered", "pending"] = "all",
+    fit: Literal["all", "eligible", "filtered", "pending", "deferred", "retry"] = "all",
     min_fit: int | None = Query(None, ge=0, le=100),
     sort: Literal["fit", "newest", "company"] = "fit",
     user: User = Depends(get_current_user),
