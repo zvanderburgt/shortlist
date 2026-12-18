@@ -150,7 +150,7 @@ export function Tailor({
             <p>
               {verified
                 ? "Send the posting and confirmed profile details without contact information to the deep model for a new draft. Review each change before exporting."
-                : "Confirm a detail in My Profile before generating a draft."}
+                : "Confirm a detail in Experience before generating a draft."}
             </p>
             <div className="spread">
               <button

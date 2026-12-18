@@ -41,6 +41,16 @@ type Activity = {
           resume_daily?: boolean;
           ranking?: {
             top_titles?: string[];
+            clarification?: number;
+            sources?: Record<
+              string,
+              { checked: number; filtered: number; held: number }
+            >;
+            comparison?: {
+              newly_filtered: number;
+              newly_eligible: number;
+              examples: { title: string; reason: string }[];
+            };
             filtered?: number;
             today_slots?: number;
             deferred_reasons?: {
@@ -103,7 +113,7 @@ const fallback: Record<string, string> = {
   fast_unavailable:
     "Fast could not finish scoring. Check the connection in Ops, then choose Rank unranked jobs to continue.",
   profile_changed:
-    "Your profile or scoring settings changed. Choose Rank existing jobs to apply the latest changes.",
+    "Your experience, preferences or scoring settings changed. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
 };
 const capNames: Record<string, string> = {
@@ -396,8 +406,8 @@ export function Discovery({
       </div>
       <p>
         Discovery checks eligibility and groups duplicate postings before
-        scoring. Review results in Jobs → Discovery. Starting an application is
-        always your choice.
+        scoring. Review results in Shortlist. Qualification compares the job’s
+        requirements with confirmed experience. Preference fit is separate.
       </p>
       <Matching run={run} onSaved={() => refresh((v) => v + 1)} />
       {!failed &&
@@ -662,6 +672,38 @@ export function Discovery({
                   {r.report.ranking.cached} cached · {r.report.ranking.pending}{" "}
                   eligible and uncached. No Fast requests made.
                 </p>
+              )}
+              {r.report.ranking.comparison && (
+                <p>
+                  Compared with the last ranking, initial screening would
+                  exclude {r.report.ranking.comparison.newly_filtered} more and
+                  admit {r.report.ranking.comparison.newly_eligible} previously
+                  excluded jobs.
+                  {r.report.ranking.comparison.examples.map(
+                    ({ title, reason }, i) => (
+                      <span key={i}>
+                        <br />
+                        {title} · {reason.replaceAll("_", " ")}
+                      </span>
+                    ),
+                  )}
+                </p>
+              )}
+              {r.report.ranking.sources && (
+                <details>
+                  <summary>
+                    Initial screening by source ·{" "}
+                    {r.report.ranking.clarification} need clarification
+                  </summary>
+                  {Object.entries(r.report.ranking.sources).map(
+                    ([source, counts]) => (
+                      <p key={source}>
+                        {source}: {counts.checked} unique jobs ·{" "}
+                        {counts.filtered} excluded · {counts.held} held
+                      </p>
+                    ),
+                  )}
+                </details>
               )}
               {r.report.ranking.selected !== undefined && (
                 <p>

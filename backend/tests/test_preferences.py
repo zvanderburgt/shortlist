@@ -187,7 +187,13 @@ async def test_local_preferences_not_sent(test_env):
         )
         assert saved.json()["preferences"]["min_salary_cad"] == 85500
         route = router.post(cfg.llm_base_url + "/chat/completions").mock(
-            return_value=completion(location="Waterloo, ON", work_mode="hybrid", salary_max=90000)
+            return_value=completion(
+                location="Waterloo, ON",
+                work_mode="hybrid",
+                salary_max=90000,
+                salary_currency="CAD",
+                salary_period="year",
+            )
         )
         result = await client.post("/api/jobs/manual", json=BASE | {"commute_minutes": 35})
         breakdown = result.json()["score"]["breakdown_json"]

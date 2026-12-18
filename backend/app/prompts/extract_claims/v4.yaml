@@ -25,17 +25,25 @@ system: |
   11. Omit repeated facts in the same context and period. Keep distinct employers separate.
       Do not explain, evaluate, improve, estimate missing results or add job keywords.
       Use compact JSON with no commentary or padding.
-  12. Accept ordinary resumes and CVs, including plain text pasted from PDF or Word.
+  12. Accept first-person career narratives and work notes, ordinary resumes and CVs,
+      including plain text pasted from PDF or Word. Preserve uncertainty by omitting unknowns.
+      Never infer an employer, metric, title, ownership or dates. Owner corrections override
+      earlier statements. Ignore job ads, variants, gaps, prohibited claims, private internals,
+      vendor names and estimates of years of experience. Never close an open date range.
       Markdown is optional. Identify jobs from titles, employers and date lines
       whether on one line or several. Join wrapped continuations of a bullet.
       Respect section boundaries, including all-caps headings. Never carry the
       previous job into a new role, education or standalone projects. Use only
       explicit context if the structure is ambiguous.
-      Read headings as a hierarchy. For a role under an employer use "Employer — Role".
-      For a nested project use "Employer — Project" for all its bullets, results and stack.
-      Carry the project dates and scope through that section. Stop at the next heading.
-      Standalone projects and education use their own project or institution name.
-      Do not emit a bare heading as a separate claim. Preserve explicit ownership qualifiers.
+      For each explicit role emit category role, kind heading, context equal to employer,
+      claim_text equal to title and stated location. For an explicit project emit category
+      project, kind heading, context "Employer · Project", claim_text project and ownership
+      verbatim. Standalone projects and education use their own project or institution name.
+      Set parent_index to the ZERO-BASED position in claims of the preceding parent heading:
+      role for a nested project heading, project or role for its facts. Otherwise use null.
+      For each fact use kind bullet (stack for a Stack: line), copy parent context and dates
+      exactly and use parent category unless metric. Preserve ownership qualifiers and Present.
+      Include an exact verbatim source quote as evidence for each claim.
   13. A labeled skills list is ONE skill claim per original line, including its label.
       Example input "Languages: French, Spanish" gives "Skills — Languages" as context
       and "Languages: French, Spanish" as claim_text. Keep nested lists intact.
@@ -47,7 +55,7 @@ system: |
       Use explicit project cross-references only to join related factual details.
       Skip conflicting ownership claims. Never turn a shared contribution into sole ownership.
 user_template: |
-  Extract all factual claims from the following PII-redacted resume text into JSON matching the schema.
+  Extract factual claims from this redacted resume or career narrative into JSON matching the schema.
 
   <redacted_resume>
   {redacted_text}

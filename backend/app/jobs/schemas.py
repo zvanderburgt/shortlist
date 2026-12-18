@@ -36,13 +36,35 @@ def plain(value: str) -> str:
     )
 
 
+Salary = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
+
+
 class Facts(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     location: str | None = Field(None, min_length=1, max_length=255)
+    locations: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(
+        default_factory=list, max_length=100
+    )
+    salary_min: Salary | None = None
+    salary_max: Salary | None = None
+    salary_currency: str | None = Field(None, min_length=1, max_length=16)
+    salary_period: str | None = Field(None, min_length=1, max_length=32)
     seniority: Seniority | None = None
     work_mode: Literal["remote", "onsite", "hybrid"] | None = None
     canada_eligible: bool | None = Field(None, strict=True)
     posted_at: date | None = None
+
+    @model_validator(mode="after")
+    def salary_range(self):
+        if self.salary_min is not None and self.salary_max is not None:
+            if self.salary_min > self.salary_max:
+                raise ValueError("Invalid salary range")
+        return self
+
+    @field_validator("locations")
+    @classmethod
+    def clean_locations(cls, values):
+        return [place for value in values if (place := cls.clean_location(value))]
 
     @field_validator("location")
     @classmethod
@@ -107,21 +129,15 @@ class ManualJob(Facts):
 
 
 Skill = Annotated[str, Field(min_length=1, max_length=100)]
-Salary = Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)]
 
 
 class ExtractedJob(Facts):
     required_skills: list[Skill] = Field(max_length=100)
     preferred_skills: list[Skill] = Field(max_length=100)
     role_family: str | None = Field(max_length=150)
-    salary_min: Salary | None = None
-    salary_max: Salary | None = None
 
     @model_validator(mode="after")
     def validate_facts(self):
-        if self.salary_min is not None and self.salary_max is not None:
-            if self.salary_min > self.salary_max:
-                raise ValueError("Invalid salary range")
         for term in [*self.required_skills, *self.preferred_skills, self.role_family or "unknown"]:
             if plain(term) != term:
                 raise ValueError("Expected plain text")

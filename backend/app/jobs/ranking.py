@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import NamedTuple
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import select, update
@@ -22,10 +23,11 @@ from app.db.models import (
     User,
 )
 from app.jobs import extraction, gaps, handled, local_model
-from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize, office_mode, office_place
+from app.jobs.commute import commute_fit, office_mode, office_place
 from app.jobs.decisions import evaluate, fingerprint, known_skills
+from app.jobs.eligibility import clarification_reasons, context_overlap
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
-from app.jobs.scoring import LEVELS, baseline, geography, hard_rules
+from app.jobs.scoring import baseline, geography, hard_rules
 from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError, LLMRequestError
 from app.llm.ledger import LlmBudgetLedger, discovery_settings, request_limit
@@ -102,7 +104,20 @@ async def profile_inputs(db, owner, *, lock=False):
     )
     confirmed = list(await db.scalars(claims.with_for_update(read=True) if lock else claims))
     signature = fingerprint(
-        profile.model_dump(mode="json"), [(c.id, c.claim_text) for c in confirmed]
+        "qualification-v1",
+        profile.model_dump(mode="json"),
+        [
+            (
+                c.id,
+                c.claim_text,
+                c.category,
+                c.employer_or_context,
+                c.date_range,
+                c.parent_id,
+                c.kind,
+            )
+            for c in confirmed
+        ],
     )
     return profile, confirmed, p.version if p else 0, signature
 
@@ -133,44 +148,6 @@ async def context(db, owner):
     )
 
 
-def legacy_filters(job, prefs, title, today, metadata):
-    job.work_mode = office_mode(job) or job.work_mode
-    level = next((s for s in LEVELS if s in title), None)
-    # Staff engineering titles exceed an intermediate ceiling. Avoid assigning
-    # a precise level to Staff, which varies across employers and professions.
-    staff_above_limit = (
-        not level
-        and prefs.max_seniority in {"intern", "junior", "intermediate"}
-        and re.search(
-            r"\bstaff (?:[\w-]+,? ){0,3}(?:engineer(?:ing)?|developer)\b", job.title, re.I
-        )
-    )
-    # A feed may advertise a role as remote while restricting its country.
-    places = prefs.target_locations or ([prefs.hometown] if prefs.hometown else [])
-    if (
-        job.work_mode == "remote"
-        and job.location
-        and places
-        and all(
-            normalize(p) in INDEX
-            or normalize(p) in PROVINCES
-            or normalize(p) == "canada"
-            or normalize(p).endswith(" canada")
-            for p in places
-        )
-        and re.fullmatch(
-            r"(?:us|usa|united states|uk|united kingdom|europe|latin america|australia) only",
-            normalize(job.location),
-        )
-    ):
-        job.canada_eligible = False
-    job.seniority = level
-    reasons = hard_rules(job, job, prefs, today, discovery=True, metadata=metadata)
-    if staff_above_limit:
-        reasons.append("above_max_seniority")
-    return reasons
-
-
 def restore_posting(posting):
     # Already sanitized at ingestion. Restore the date without parsing HTML twice.
     job = ManualJob.model_construct(**posting)
@@ -192,7 +169,7 @@ def estimate(posting, ctx, today, decision=None, metadata=None):
         if decision["decision"] == "reject":
             reasons = decision["reasons"] or [decision["reason"]]
     else:
-        reasons = legacy_filters(job, prefs, title, today, metadata)
+        reasons = hard_rules(job, job, prefs, today, discovery=True, metadata=metadata)
     role, role_fit = "", 0.0
     for roles, weight in [(prefs.target_roles, 1), (adjacent, 0.8)]:
         for role_name in roles:
@@ -210,13 +187,18 @@ def estimate(posting, ctx, today, decision=None, metadata=None):
     practical = 1 if location else 0.5
     if commute and commute["credit"] is not None:
         practical = commute["credit"]
+    context_fit = context_overlap(job, prefs)
     points = {
-        "role": round(45 * role_fit),
+        "role": round(45 * role_fit)
+        if context_fit is None
+        else round(25 * role_fit + 20 * context_fit),
         "evidence": round(35 * evidence),
         "location": round(12 * practical),
         "mode": 8 if job.work_mode and prefs.work_modes else 4,
     }
     return {
+        "mode": "provisional",
+        "clarification": [] if reasons else clarification_reasons(job, job, prefs, metadata),
         "rules": sum(points.values()),
         "points": points,
         "role": role,
@@ -267,6 +249,21 @@ class Candidate:
     first_seen: float = 0
 
 
+def hold_for_review(values, reasons):
+    values["fit_detail"]["clarification"] = reasons
+    values.update(
+        fit=None,
+        decision="watch",
+        decision_hash=None,
+        decision_detail={
+            **(values.get("decision_detail") or {}),
+            "decision": "watch",
+            "reason": reasons[0],
+            "reasons": reasons,
+        },
+    )
+
+
 def apply_fast(candidate, posting, metadata, extracted, ctx, today):
     job = restore_posting(posting)
     facts = extraction.merge(extracted, job)
@@ -300,19 +297,16 @@ def apply_fast(candidate, posting, metadata, extracted, ctx, today):
     if reasons:
         values["fit"] = -1
         return
+    if unclear := clarification_reasons(job, facts, prefs, metadata):
+        hold_for_review(values, unclear)
+        return
     result = baseline(facts, ctx.profile, ctx.claims, posting=job)
-    score = round(sum(result["points"].values()), 2)
-    detail["assessment"] = {
-        "score": score,
-        "points": result["points"],
-        "weights": result["weights"],
-        "role": result["role"],
-        **{
-            k: {"matches": list(result[k]["matches"]), "gaps": result[k]["gaps"]}
-            for k in ("required", "preferred")
-        },
-    }
-    values["fit"] = max(0, round(score) - (10 if detail.get("lowered_for") else 0))
+    score = result["qualification"]
+    detail["assessment"] = {**result, "score": score}
+    if score is None:
+        hold_for_review(values, ["insufficient_requirements"])
+    else:
+        values["fit"] = round(score)
 
 
 async def hydrate(db, owner, candidates, ctx, today):
@@ -663,7 +657,11 @@ async def rank(
             )
         candidates = []
         lower = await dismissal_preferences(db, owner)
-        stmt = ranking_rows(owner).add_columns(Listing.fit_detail, Listing.first_seen_at)
+        stmt = ranking_rows(owner).add_columns(
+            Listing.fit_detail, Listing.first_seen_at, Listing.fit, Listing.board_url
+        )
+        sources = {}
+        changes_preview = {"newly_filtered": 0, "newly_eligible": 0, "examples": []}
         if unranked_only:
             stmt = stmt.where(Listing.fit.is_(None))
         rows = await db.stream(stmt.execution_options(yield_per=64))
@@ -683,6 +681,8 @@ async def rank(
             evaluated_at,
             old_detail,
             first_seen,
+            old_fit,
+            board_url,
         ) in rows:
             if group not in groups:
                 result = signature = stamp = None
@@ -699,6 +699,20 @@ async def rank(
                         example = {k: posting.get(k) for k in ("title", "company", "url")}
                         observations.append((group, result["gaps"], example))
                 detail = estimate(posting, ctx, today, result, metadata)
+                source = urlsplit(board_url).hostname or "other"
+                counts = sources.setdefault(source, {"checked": 0, "filtered": 0, "held": 0})
+                counts["checked"] += 1
+                counts["filtered"] += bool(detail["filters"])
+                counts["held"] += bool(detail["clarification"])
+                if preview and old_fit is not None:
+                    if old_fit >= 0 and detail["filters"]:
+                        changes_preview["newly_filtered"] += 1
+                        if len(changes_preview["examples"]) < 5:
+                            changes_preview["examples"].append(
+                                {"title": posting["title"], "reason": detail["filters"][0]}
+                            )
+                    elif old_fit < 0 and not detail["filters"] and not detail["clarification"]:
+                        changes_preview["newly_eligible"] += 1
                 penalty = 0
                 for field, values in lower.items():
                     if values and feedback_key(posting[field]) in values:
@@ -715,7 +729,9 @@ async def rank(
                 )
                 groups[group] = local
                 copies[group] = []
-                if fast and local["fit"] >= 0:
+                if detail["clarification"]:
+                    hold_for_review(local, detail["clarification"])
+                elif fast and local["fit"] >= 0:
                     detail["mode"] = "pending"
                     if (old_detail or {}).get("retry"):
                         detail["retry"] = True
@@ -742,10 +758,12 @@ async def rank(
         pending = await hydrate(db, owner, candidates, ctx, today)
         report = dict(
             count=len(groups),
+            sources=sources,
             mode="preview" if preview else config.mode,
-            filtered=len(groups) - len(candidates)
-            if fast
-            else sum(group["fit"] == -1 for group in groups.values()),
+            filtered=sum(group["fit"] == -1 for group in groups.values()),
+            clarification=sum(
+                bool(group["fit_detail"]["clarification"]) for group in groups.values()
+            ),
             computed=0,
             cached=len(candidates) - len(pending),
             pending=len(pending),
@@ -769,6 +787,7 @@ async def rank(
                 )
         if preview:
             report.pop("overflow", None)
+            report["comparison"] = changes_preview
             return report
         report.pop("top_titles", None)
         if run_id and pending and not problem:

@@ -5,7 +5,7 @@ import unicodedata
 from collections import Counter
 from decimal import Decimal
 
-from app.resume.tailoring import Suggestion, TailoringPlan
+from app.resume.tailoring import Suggestion, TailoringPlan, lineage
 
 NUMBER = re.compile(
     r"(?<!\w)(?P<currency>[+−-]?[$€£]?)(?P<value>\d+(?:,\d{3})*(?:\.\d+)?)"
@@ -47,15 +47,51 @@ def terms(text: str) -> set[str]:
     return set(WORD.findall(NUMBER.sub(" ", text))) - CONNECTORS
 
 
-def check(item: Suggestion, evidence: dict, aliases: dict) -> list[str]:
+def prohibited(text: str, banned: list[str]) -> bool:
+    words = " " + " ".join(WORD.findall(normalize(text))) + " "
+    return any(
+        f" {phrase} " in words
+        for fact in banned
+        if (phrase := " ".join(WORD.findall(normalize(fact))))
+    )
+
+
+def check(item: Suggestion, evidence: dict, aliases: dict, banned=()) -> list[str]:
     if any(cid not in evidence for cid in item.source_claim_ids):
         return ["unavailable_claim"]
     originals = [evidence[cid] for cid in dict.fromkeys(item.source_claim_ids)]
     if any(c["employer_or_context"] != item.employer_or_context for c in originals):
         return ["context_mismatch"]
+    try:
+        parents = [p for c in originals for p in lineage(c, evidence)]
+    except ValueError:
+        return ["unavailable_parent"]
+    if any(c.get("kind") or c.get("parent_id") for c in originals):
+        if len(item.source_claim_ids) != 1 or originals[0].get("kind") == "heading":
+            return ["invalid_citation"]
+        if item.proposed_text != originals[0]["claim_text"]:
+            return ["changed_evidence"]
+    if banned and any(
+        prohibited(value, banned)
+        for value in [
+            item.proposed_text,
+            *(
+                v
+                for c in originals + parents
+                for v in (c["claim_text"], c["employer_or_context"], c.get("date_range") or "")
+            ),
+        ]
+    ):
+        return ["prohibited_fact"]
     text = normalize(item.proposed_text)
     sources = [normalize(c["claim_text"]) for c in originals]
     issues = []
+    # Skill aliases must not turn collaboration into individual ownership.
+    ownership = (
+        r"(?<!co-)(?<!co )\b(?:solo|sole|solely|independently|alone|led|owned|authored|designed)\b"
+    )
+    if set(re.findall(ownership, text)) - set(re.findall(ownership, "\n".join(sources))):
+        issues.append("ownership_mismatch")
     # Keep metrics separate across sources so a trailing number cannot acquire
     # the unit from the next claim.
     available = Counter()
@@ -76,7 +112,7 @@ def check(item: Suggestion, evidence: dict, aliases: dict) -> list[str]:
     return sorted(set(issues))
 
 
-def review(plan: TailoringPlan, evidence: dict, aliases: dict) -> tuple[dict, list[str]]:
+def review(plan: TailoringPlan, evidence: dict, aliases: dict, banned=()) -> tuple[dict, list[str]]:
     items = [(f"b{i}", item) for i, item in enumerate(plan.bullet_suggestions, 1)]
     if plan.summary_rewrite:
         items.insert(0, ("summary", plan.summary_rewrite))
@@ -85,13 +121,18 @@ def review(plan: TailoringPlan, evidence: dict, aliases: dict) -> tuple[dict, li
         gaps.append("reorder_suggestions: unavailable_claim")
     rows = []
     for key, item in items:
-        issues = check(item, evidence, aliases)
+        issues = check(item, evidence, aliases, banned)
+        originals = [evidence[c] for c in item.source_claim_ids if c in evidence]
+        if not issues and originals[0].get("parent_id"):
+            if key == "summary":
+                issues.append("missing_context")
+            originals.extend(lineage(originals[0], evidence))
         gaps.extend(f"{key}: {reason}" for reason in issues)
         rows.append(
             {
                 "id": key,
                 **item.model_dump(),
-                "originals": [evidence[c] for c in item.source_claim_ids if c in evidence],
+                "originals": originals,
                 "eligible": not issues,
                 "status": "unverified" if issues else "needs_review",
                 "issues": issues,

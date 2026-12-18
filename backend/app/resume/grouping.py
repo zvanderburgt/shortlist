@@ -52,6 +52,91 @@ SECTIONS = (
 )
 
 
+def valid_parent(child, parent) -> bool:
+    if parent.kind != "heading" or parent.category not in {"role", "project"}:
+        return False
+    if child.kind == "heading":
+        return (
+            parent.category == "role"
+            and child.category == "project"
+            and child.employer_or_context.startswith(parent.employer_or_context + " · ")
+        )
+    return (
+        child.category in {parent.category, "metric"}
+        and child.employer_or_context == parent.employer_or_context
+        and child.date_range == parent.date_range
+    )
+
+
+def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
+    """Consume only unambiguous master-resume role blocks; leave other prose for extraction."""
+    items: list[ExtractedClaimItem] = []
+    remaining = []
+    experience = False
+    for block in re.split(r"(?m)(?=^#{1,3} )", text):
+        lines = [clean(line) for line in block.splitlines() if line.strip()]
+        if lines and lines[0].startswith(("## ", "# ")):
+            experience = key(lines[0].lstrip("# ")) in EXPERIENCE
+        if not (
+            experience
+            and len(lines) >= 2
+            and lines[0].startswith("### ")
+            and " — " in lines[0]
+            and not lines[1].startswith("#")
+            and " · " in lines[1]
+            and re.search(r"\d{4}", lines[1])
+        ):
+            remaining.append(block)
+            continue
+        title, employer = lines[0][4:].split(" — ", 1)
+        location, dates = lines[1].rsplit(" · ", 1)
+        role = parent = len(items)
+        items.append(
+            ExtractedClaimItem(
+                category="role",
+                kind="heading",
+                employer_or_context=employer,
+                date_range=dates,
+                claim_text=f"{title} · {location}",
+                evidence="\n".join(lines[:2]),
+            )
+        )
+        for raw in [s.strip() for s in block.splitlines() if s.strip()][2:]:
+            line = clean(raw)
+            if line.startswith("#### "):
+                project, _, details = line[5:].partition(" · ")
+                period, _, ownership = details.partition(" · ")
+                parent = len(items)
+                items.append(
+                    ExtractedClaimItem(
+                        category="project",
+                        kind="heading",
+                        parent_index=role,
+                        employer_or_context=f"{employer} · {project}",
+                        date_range=period or None,
+                        claim_text=" · ".join(filter(None, [project, ownership])),
+                        evidence=line,
+                    )
+                )
+            elif raw.startswith(("- ", "* ", "• ")) or line.lower().startswith("stack:"):
+                heading = items[parent]
+                items.append(
+                    ExtractedClaimItem(
+                        category=heading.category,
+                        parent_index=parent,
+                        kind="stack" if line.casefold().startswith("stack:") else "bullet",
+                        employer_or_context=heading.employer_or_context,
+                        date_range=heading.date_range,
+                        claim_text=line,
+                        evidence=line,
+                    )
+                )
+    prose = "".join(remaining).strip()
+    if items and key(prose.lstrip("# ")) in EXPERIENCE:
+        prose = ""
+    return prose, items
+
+
 class ResumeIndex:
     """Match complete lines, never fuzzy-match a job or infer an employer."""
 
@@ -133,7 +218,11 @@ class ResumeIndex:
         return item.model_copy(update=updates)
 
     def review(self, claim):
-        match = self.match(claim)
+        match = (
+            None
+            if getattr(claim, "parent_id", None) or getattr(claim, "kind", None) == "heading"
+            else self.match(claim)
+        )
         group = match.context if match else claim.employer_or_context
         # A single technology from an older run must not stand in for a whole skills list.
         line = claim.claim_text

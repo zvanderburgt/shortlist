@@ -27,6 +27,7 @@ import { CriteriaEditor } from "./CriteriaEditor";
 import { Choices } from "./Choices";
 import { adjacentOptions, roleAliases, roles, suggestions } from "./roles";
 import { Trail } from "./Trail";
+import "./Experience.css";
 import { prepareExtractionChime, playExtractionChime } from "./extractionChime";
 
 type Props = {
@@ -199,6 +200,10 @@ function Preferences({
   const p = profile.preferences;
   const [criteria, setCriteria] = useState(p.criteria ?? null);
   const [targets, setTargets] = useState(p.target_roles);
+  const [targetMin, setTargetMin] = useState(
+    String(p.target_salary_min_cad ?? ""),
+  );
+  const modes = ["remote", "hybrid", "onsite"];
   const [locations, setLocations] = useState(p.target_locations);
   const [adjacent, setAdjacent] = useState(
     Array.isArray(profile.expanded_roles.adjacent)
@@ -260,6 +265,15 @@ function Preferences({
             commute_unit: get("unit") === "km" ? "km" : "minutes",
             work_modes: f.getAll("mode").map(String),
             min_salary_cad: get("salary") || null,
+            require_salary: f.has("require_salary"),
+            target_salary_min_cad: targetMin ? Number(targetMin) : null,
+            target_salary_max_cad: get("targetMax")
+              ? Number(get("targetMax"))
+              : null,
+            desired_seniority: f.getAll("desired").map(String),
+            preferred_work_modes: f.getAll("preferred").map(String),
+            avoid_roles: lines(get("avoid")),
+            work_context: get("context"),
             canada_remote_ok: f.has("remote"),
             min_seniority: get("min") || null,
             max_seniority: get("max") || null,
@@ -335,6 +349,19 @@ function Preferences({
             </div>
           </div>
         )}
+        <label>
+          Roles to exclude by title (one per line)
+          <textarea name="avoid" defaultValue={p.avoid_roles?.join("\n")} />
+        </label>
+        <label>
+          Preferred work context
+          <textarea
+            name="context"
+            maxLength={2000}
+            placeholder="I prefer small teams and hands-on technical work."
+            defaultValue={p.work_context}
+          />
+        </label>
       </div>
       <div className="stack" hidden={guided && step !== 1}>
         <h3>Where could you commute?</h3>
@@ -388,9 +415,9 @@ function Preferences({
       <div className="stack" hidden={guided && step !== 2}>
         <h3>Which work arrangements suit you?</h3>
         <fieldset>
-          <legend>Work arrangement</legend>
+          <legend>Allowed arrangements (hard constraint)</legend>
           <div className="options">
-            {["remote", "hybrid", "onsite"].map((mode) => (
+            {modes.map((mode) => (
               <label key={mode}>
                 <input
                   name="mode"
@@ -411,9 +438,34 @@ function Preferences({
           />
           Include remote roles open to candidates across Canada
         </label>
+        <fieldset>
+          <legend>Preferred arrangements (not required)</legend>
+          <div className="options">
+            {modes.map((mode) => (
+              <label key={mode}>
+                <input
+                  name="preferred"
+                  value={mode}
+                  type="checkbox"
+                  defaultChecked={p.preferred_work_modes?.includes(mode)}
+                />
+                Prefer {mode}
+              </label>
+            ))}
+          </div>
+        </fieldset>
       </div>
       <div className="stack" hidden={guided && step !== 3}>
         <h3>What salary and seniority are you targeting?</h3>
+        <strong>Hard constraints</strong>
+        <label className="check">
+          <input
+            type="checkbox"
+            name="require_salary"
+            defaultChecked={p.require_salary}
+          />
+          Require a posted salary
+        </label>
         <div className="columns">
           <label>
             Minimum annual salary (CAD)
@@ -446,6 +498,45 @@ function Preferences({
             </label>
           ))}
         </div>
+        <strong>Preferences (not required)</strong>
+        <div className="columns">
+          <label>
+            Target annual salary from (CAD)
+            <input
+              type="number"
+              min="0"
+              max="2147483647"
+              value={targetMin}
+              onChange={(e) => setTargetMin(e.target.value)}
+            />
+          </label>
+          <label>
+            Target annual salary to (CAD)
+            <input
+              name="targetMax"
+              type="number"
+              min={targetMin || 0}
+              max="2147483647"
+              defaultValue={p.target_salary_max_cad ?? ""}
+            />
+          </label>
+        </div>
+        <fieldset>
+          <legend>Desired seniority</legend>
+          <div className="options">
+            {levels.map((level) => (
+              <label key={level}>
+                <input
+                  name="desired"
+                  type="checkbox"
+                  value={level}
+                  defaultChecked={p.desired_seniority?.includes(level)}
+                />
+                {level}
+              </label>
+            ))}
+          </div>
+        </fieldset>
       </div>
       <div className="stack" hidden={guided && step !== 4}>
         <h3>What would rule out a job?</h3>
@@ -512,7 +603,9 @@ function Intake({
   const [name, setName] = useState(""),
     [text, setText] = useState(""),
     [saved, setSaved] = useState(false);
-  useUnsaved(dirty || !!text || !!name);
+  const [describe, setDescribe] = useState(false);
+  const [notes, setNotes] = useState("");
+  useUnsaved(dirty || !!text || !!name || !!notes);
   function change(value?: Preview, edited = false) {
     markDirty(edited);
     set(value);
@@ -555,7 +648,7 @@ function Intake({
                 );
             }}
           >
-            <option value="">Import or paste a new resume</option>
+            <option value="">Add a new resume or description</option>
             {data.docs.map((d) => (
               <option key={d.source_doc_id} value={d.source_doc_id}>
                 {docName(d)}
@@ -571,29 +664,67 @@ function Intake({
             e.preventDefault();
             run("Removing contact details", async () => {
               const result = await api<Preview>("/intake/scrub-preview", {
-                raw_text: text,
-                full_name: name,
-                filename: fileName || "Resume " + (data.docs.length + 1),
+                raw_text: describe ? notes : text,
+                full_name: name || null,
+                filename: describe
+                  ? "Experience notes " + (data.docs.length + 1)
+                  : fileName || "Resume " + (data.docs.length + 1),
               });
               change(result);
               patch({ docs: [result, ...data.docs] });
-              setText("");
-              setFileName("");
+              if (describe) setNotes("");
+              else {
+                setText("");
+                setFileName("");
+              }
               setName("");
             });
           }}
         >
+          <div
+            className="experience-paths"
+            role="group"
+            aria-label="How to add experience"
+          >
+            <button
+              className="secondary"
+              type="button"
+              aria-pressed={!describe}
+              onClick={() => setDescribe(false)}
+            >
+              Upload or paste a resume
+            </button>
+            <span>or</span>
+            <button
+              className="secondary"
+              type="button"
+              aria-pressed={describe}
+              onClick={() => setDescribe(true)}
+            >
+              Describe your experience
+            </button>
+          </div>
+          {data.claims.length > 0 && (
+            <p>
+              New details are added for review. Your existing experience stays
+              intact.
+            </p>
+          )}
           <label>
-            Full name
+            Full name{describe && " (optional)"}
             <input
-              required
+              required={!describe}
               value={name}
               maxLength={200}
               onChange={(e) => setName(e.target.value)}
-              placeholder="As it appears on your resume"
+              placeholder={
+                describe
+                  ? "If you mention your name, enter it here for redaction"
+                  : "As it appears on your resume"
+              }
             />
           </label>
-          {!text && (
+          {!describe && !text && (
             <label>
               Import PDF or DOCX
               <input
@@ -624,7 +755,7 @@ function Intake({
               </small>
             </label>
           )}
-          {fileName && text && (
+          {!describe && fileName && text && (
             <div className="inset">
               <strong>{fileName}</strong>
               <p>
@@ -644,17 +775,22 @@ function Intake({
             </div>
           )}
           <label>
-            Resume text
+            {describe ? "Experience notes" : "Resume text"}
             <textarea
               rows={10}
               required
               maxLength={200000}
-              value={text}
+              value={describe ? notes : text}
               onChange={(e) => {
+                if (describe) return setNotes(e.target.value);
                 setText(e.target.value);
                 if (!e.target.value) setFileName("");
               }}
-              placeholder="Paste a regular resume or a detailed career document. Plain text is fine."
+              placeholder={
+                describe
+                  ? "Where and when did you work? Describe a project, your own contribution, the tools you used and what changed. Rough notes are fine."
+                  : "Paste a regular resume or a detailed career document. Plain text is fine."
+              }
             />
           </label>
           <p className="row">
@@ -962,7 +1098,14 @@ function DeleteClaimsDialog({
   );
 }
 
-function Claims({ data, patch, run, next, active }: Props) {
+function Claims({
+  data,
+  patch,
+  run,
+  next,
+  active,
+  addMore,
+}: Props & { addMore: () => void }) {
   const [adding, setAdding] = useState(false);
   const [deletion, setDeletion] = useState<DeleteSelection | null>(null);
   function applyGroup(items: Claim[], deleting: boolean) {
@@ -987,6 +1130,7 @@ function Claims({ data, patch, run, next, active }: Props) {
     });
   }
   const [editing, edit] = useState<Claim | null>();
+  const [related, setRelated] = useState<Claim>();
   const editor = useRef<HTMLFormElement>(null);
   const [unsaved, markUnsaved] = useState(false);
   useUnsaved(unsaved && editing !== undefined);
@@ -996,26 +1140,62 @@ function Claims({ data, patch, run, next, active }: Props) {
   }, [editing]);
   const [onlyDrafts, filter] = useState(false);
   const [showCopies, toggleCopies] = useState(false);
+  const reviewKey = (c: Claim) =>
+    c.review_key && JSON.stringify([c.parent_id, c.kind, c.review_key]);
   const seen = new Set(
     data.claims
       .filter((c) => c.verified_by_user)
-      .map((c) => c.review_key)
+      .map(reviewKey)
       .filter(Boolean),
   );
   const copies = new Set<string>();
   for (const c of data.claims) {
     if (c.verified_by_user || !c.review_key) continue;
-    if (seen.has(c.review_key)) copies.add(c.id);
-    seen.add(c.review_key);
+    const key = reviewKey(c);
+    if (seen.has(key)) copies.add(c.id);
+    seen.add(key);
   }
   const verified = data.claims.filter((c) => c.verified_by_user).length;
   const visible = data.claims.filter((c) => showCopies || !copies.has(c.id));
-  const groups = new Map<string, Claim[]>();
+  const sections = [
+    "Work experience",
+    "Independent projects",
+    "Technical skills",
+    "Education",
+    "Metrics",
+    "Other experience",
+  ];
+  const headings = new Map(
+    data.claims.filter((c) => c.kind === "heading").map((c) => [c.id, c]),
+  );
+  const sources = new Map(data.docs.map((d) => [d.source_doc_id, docName(d)]));
+  type Group = { label: string; heading?: Claim; claims: Claim[] };
+  const resume = sections.map(() => new Map<string, Map<string, Group>>());
   for (const c of visible) {
     if (onlyDrafts && c.verified_by_user) continue;
-    const label = c.review_group || c.employer_or_context;
-    if (!groups.has(label)) groups.set(label, []);
-    groups.get(label)!.push(c);
+    const heading = c.kind === "heading" ? c : headings.get(c.parent_id ?? "");
+    const parent = headings.get(heading?.parent_id ?? "");
+    const role = parent?.category === "role" ? parent : undefined;
+    const category = (role ?? heading ?? c).category;
+    const section =
+      resume[
+        (
+          { role: 0, project: 1, skill: 2, education: 3, metric: 4 } as Record<
+            string,
+            number
+          >
+        )[category] ?? 5
+      ];
+    const label =
+      heading?.employer_or_context || c.review_group || c.employer_or_context;
+    const key = heading?.id ?? "legacy:" + label;
+    const root = role?.id ?? key;
+    if (!section.has(root)) section.set(root, new Map());
+    const groups = section.get(root)!;
+    if (!groups.has(key)) groups.set(key, { label, heading, claims: [] });
+    const items = groups.get(key)!.claims;
+    if (c === heading) items.unshift(c);
+    else items.push(c);
   }
   return (
     <div className="stack">
@@ -1044,6 +1224,13 @@ function Claims({ data, patch, run, next, active }: Props) {
           <button
             className="secondary"
             disabled={adding || editing !== undefined}
+            onClick={addMore}
+          >
+            <Plus size={15} /> Add more experience
+          </button>
+          <button
+            className="secondary"
+            disabled={adding || editing !== undefined}
             onClick={() => setAdding(true)}
           >
             <Plus size={15} />
@@ -1052,7 +1239,10 @@ function Claims({ data, patch, run, next, active }: Props) {
           <button
             className="secondary"
             disabled={adding || editing !== undefined}
-            onClick={() => edit(null)}
+            onClick={() => {
+              setRelated(undefined);
+              edit(null);
+            }}
           >
             <Plus size={15} />
             Add detail
@@ -1091,6 +1281,7 @@ function Claims({ data, patch, run, next, active }: Props) {
                 "/claims" + (editing ? "/" + editing.id : ""),
                 {
                   ...f,
+                  ...(!editing && related && { parent_id: related.id }),
                   date_range: f.date_range || null,
                   verified_by_user: false,
                 },
@@ -1105,30 +1296,47 @@ function Claims({ data, patch, run, next, active }: Props) {
             });
           }}
         >
+          {!editing && related && (
+            <label>
+              Detail for {related.claim_text}
+              <select name="kind">
+                <option value="bullet">Accomplishment</option>
+                {related.category === "project" && (
+                  <option value="stack">Project stack</option>
+                )}
+              </select>
+            </label>
+          )}
           <label>
             Employer or context
             <input
               required
               name="employer_or_context"
-              defaultValue={editing?.employer_or_context}
+              defaultValue={(editing ?? related)?.employer_or_context}
+              readOnly={!editing && !!related}
             />
           </label>
           <div className="columns">
             <label>
               Category
-              <select name="category" defaultValue={editing?.category}>
-                {["role", "project", "skill", "education", "metric"].map(
-                  (k) => (
-                    <option key={k}>{k}</option>
-                  ),
-                )}
+              <select
+                name="category"
+                defaultValue={(editing ?? related)?.category}
+              >
+                {(!editing && related
+                  ? [related.category]
+                  : ["role", "project", "skill", "education", "metric"]
+                ).map((k) => (
+                  <option key={k}>{k}</option>
+                ))}
               </select>
             </label>
             <label>
               Date range
               <input
                 name="date_range"
-                defaultValue={editing?.date_range ?? ""}
+                defaultValue={(editing ?? related)?.date_range ?? ""}
+                readOnly={!editing && !!related}
               />
             </label>
           </div>
@@ -1154,99 +1362,35 @@ function Claims({ data, patch, run, next, active }: Props) {
       )}
       {!data.claims.length && (
         <p>
-          Import your resume or add a detail. Confirm what’s accurate to use it
-          for matching and tailoring.
+          Upload a resume, describe your experience or add a detail. Confirm
+          what’s accurate to use it for matching and tailoring.
         </p>
       )}
-      {[...groups].map(([label, claims]) => (
-        <details open className="claim-group" key={label}>
-          <summary>
-            {label}
-            <span>
-              {claims.length} {claims.length === 1 ? "detail" : "details"}
-            </span>
-          </summary>
-          <div className="stack">
-            <div className="spread">
-              <small>Actions apply to visible details only.</small>
-              <div className="end">
-                <button
-                  className="secondary"
-                  disabled={
-                    editing !== undefined ||
-                    !claims.some((c) => !c.verified_by_user)
-                  }
-                  onClick={() => applyGroup(claims, false)}
-                >
-                  Confirm all (
-                  {claims.filter((c) => !c.verified_by_user).length})
-                </button>
-                <button
-                  className="secondary danger-text"
-                  disabled={editing !== undefined}
-                  onClick={() => setDeletion({ label, items: claims })}
-                >
-                  <Trash2 size={15} /> Delete group ({claims.length})
-                </button>
-              </div>
-            </div>
-            {claims.map((c) => (
-              <article className="inset stack" key={c.id}>
-                <div className="spread">
-                  <strong>
-                    {c.category} · {c.date_range || "No dates"}
-                  </strong>
-                  <span className="tag">
-                    {c.verified_by_user
-                      ? "Confirmed"
-                      : copies.has(c.id)
-                        ? "Duplicate detail"
-                        : "Needs review"}
-                  </span>
-                </div>
-                {label !== c.employer_or_context && (
-                  <small>Saved context · {c.employer_or_context}</small>
-                )}
-                <div>{c.claim_text}</div>
-                <div className="end">
-                  <button
-                    aria-label={"Delete " + c.claim_text}
-                    className="secondary danger-text icon-btn"
-                    disabled={editing !== undefined}
-                    onClick={() => setDeletion({ label, items: [c] })}
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                  <button
-                    className="secondary"
-                    disabled={adding || editing !== undefined}
-                    onClick={() => edit(c)}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    onClick={() =>
-                      run("Updating confirmation", async () => {
-                        const updated = await api<Claim>(
-                          "/claims/" + c.id + "/verify",
-                          { verified: !c.verified_by_user },
-                        );
-                        patch({
-                          claims: data.claims.map((v) =>
-                            v.id === c.id ? updated : v,
-                          ),
-                        });
-                      })
-                    }
-                  >
-                    {c.verified_by_user ? "Mark for review" : "Confirm"}
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </details>
-      ))}
+      {resume.map(
+        (section, index) =>
+          section.size > 0 && (
+            <section className="experience-section stack" key={sections[index]}>
+              <h3>{sections[index]}</h3>
+              {[...section].map(([root, groups]) => {
+                const role = headings.get(root);
+                return (
+                  <div className="stack" key={root}>
+                    {role && !groups.has(root) && (
+                      <strong>
+                        {role.employer_or_context} · {role.claim_text}
+                      </strong>
+                    )}
+                    {[...groups]
+                      .sort(
+                        ([a], [b]) => Number(b === root) - Number(a === root),
+                      )
+                      .map(([key, group]) => renderGroup(root, key, group))}
+                  </div>
+                );
+              })}
+            </section>
+          ),
+      )}
       {active && deletion && (
         <DeleteClaimsDialog
           selection={deletion}
@@ -1266,6 +1410,156 @@ function Claims({ data, patch, run, next, active }: Props) {
       )}
     </div>
   );
+
+  function renderGroup(
+    root: string,
+    key: string,
+    { label, heading, claims }: Group,
+  ) {
+    return (
+      <details
+        open
+        className={
+          key === root ? "claim-group" : "claim-group experience-project"
+        }
+        key={key}
+      >
+        <summary>
+          <span>
+            {label}
+            {heading && !claims.includes(heading) && ` · ${heading.claim_text}`}
+          </span>
+          <span>
+            {claims.length} {claims.length === 1 ? "detail" : "details"}
+          </span>
+        </summary>
+        <div className="stack">
+          <div className="spread">
+            <small>Actions apply to visible details only.</small>
+            <div className="end">
+              {heading && ["project", "role"].includes(heading.category) && (
+                <button
+                  className="secondary"
+                  disabled={adding || editing !== undefined}
+                  onClick={() => {
+                    setRelated(heading);
+                    edit(null);
+                  }}
+                >
+                  Add {heading.category} detail
+                </button>
+              )}
+              <button
+                className="secondary"
+                disabled={
+                  editing !== undefined ||
+                  !claims.some((c) => !c.verified_by_user)
+                }
+                onClick={() => applyGroup(claims, false)}
+              >
+                Confirm all ({claims.filter((c) => !c.verified_by_user).length})
+              </button>
+              <button
+                className="secondary danger-text"
+                disabled={editing !== undefined}
+                onClick={() => setDeletion({ label, items: claims })}
+              >
+                <Trash2 size={15} /> Delete group ({claims.length})
+              </button>
+            </div>
+          </div>
+          {claims.map((c) => (
+            <article className="inset stack" key={c.id}>
+              <div className="spread">
+                <strong>
+                  {c.category}
+                  {c.kind && ` · ${c.kind}`} · {c.date_range || "No dates"}
+                </strong>
+                <span className="tag">
+                  {c.verified_by_user
+                    ? "Confirmed"
+                    : copies.has(c.id)
+                      ? "Duplicate detail"
+                      : "Needs review"}
+                </span>
+              </div>
+              {label !== c.employer_or_context && (
+                <small>Saved context · {c.employer_or_context}</small>
+              )}
+              {c.kind === "heading" ? (
+                <h4>{c.claim_text}</h4>
+              ) : (
+                <div>{c.claim_text}</div>
+              )}
+              {(c.provenance ||
+                c.as_of ||
+                sources.has(c.source_doc_id ?? "")) && (
+                <small>
+                  {[
+                    sources.get(c.source_doc_id ?? ""),
+                    c.provenance?.replaceAll("_", " "),
+                    c.as_of && `as of ${c.as_of}`,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </small>
+              )}
+              {c.kind === "heading" && !c.date_range && (
+                <small>
+                  When did this {c.category} start and end? Edit to add dates,
+                  or leave them open if unknown.
+                </small>
+              )}
+              {c.kind === "heading" &&
+                c.category === "project" &&
+                !data.claims.some(
+                  (item) => item.parent_id === c.id && item.kind === "stack",
+                ) && (
+                  <small>
+                    Which tools did you use on this project? Choose Add project
+                    detail to record the stack.
+                  </small>
+                )}
+              <div className="end">
+                <button
+                  aria-label={"Delete " + c.claim_text}
+                  className="secondary danger-text icon-btn"
+                  disabled={editing !== undefined}
+                  onClick={() => setDeletion({ label, items: [c] })}
+                >
+                  <Trash2 size={16} />
+                </button>
+                <button
+                  className="secondary"
+                  disabled={adding || editing !== undefined}
+                  onClick={() => edit(c)}
+                >
+                  Edit
+                </button>
+                <button
+                  onClick={() =>
+                    run("Updating confirmation", async () => {
+                      const updated = await api<Claim>(
+                        "/claims/" + c.id + "/verify",
+                        { verified: !c.verified_by_user },
+                      );
+                      patch({
+                        claims: data.claims.map((v) =>
+                          v.id === c.id ? updated : v,
+                        ),
+                      });
+                    })
+                  }
+                >
+                  {c.verified_by_user ? "Mark for review" : "Confirm"}
+                </button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </details>
+    );
+  }
 }
 
 export function ProfilePage(props: Props) {
@@ -1279,7 +1573,7 @@ export function ProfilePage(props: Props) {
         : 0,
   );
   const count = data.claims.filter((c) => c.verified_by_user).length;
-  const steps = ["Job Preferences", "Resume Import", "Experience & Skills"];
+  const steps = ["Job Preferences", "Add Experience", "Experience & Skills"];
   const step =
     props.panel && panels.includes(props.panel)
       ? panels.indexOf(props.panel)
@@ -1304,7 +1598,7 @@ export function ProfilePage(props: Props) {
           <p>
             {count
               ? "Keep your experience up to date for better matches."
-              : "Set your preferences, import your resume and confirm your experience."}
+              : "Set your preferences, upload a resume or describe your work, then confirm your experience."}
           </p>
         </div>
       </div>
@@ -1329,9 +1623,7 @@ export function ProfilePage(props: Props) {
       <section className="card stack" id="profile-panel">
         <div className="title">
           <Icon size={21} />
-          <h2>
-            {["Job Preferences", "Resume Import", "Experience & Skills"][step]}
-          </h2>
+          <h2>{steps[step]}</h2>
         </div>
         <div hidden={step !== 0}>
           <Preferences
@@ -1352,7 +1644,11 @@ export function ProfilePage(props: Props) {
           <Intake data={data} patch={patch} run={run} done={() => go(2)} />
         </div>
         <div hidden={step !== 2}>
-          <Claims {...props} active={props.active !== false && step === 2} />
+          <Claims
+            {...props}
+            addMore={() => go(1)}
+            active={props.active !== false && step === 2}
+          />
         </div>
       </section>
     </div>

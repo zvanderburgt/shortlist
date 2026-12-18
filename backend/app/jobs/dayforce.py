@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, HttpUrl
 
 from app.jobs.schemas import ManualJob, plain
-from app.jobs.sources import BoardError
+from app.jobs.sources import BoardError, salary_fields
 
 MAX_PAGES = 100
 MAX_BOARD_BYTES = 24 * 1024 * 1024
@@ -59,7 +59,8 @@ def normalize(board, row):
             cities.append(city.strip())
     posted = timestamp(row.get("postingStartTimestampUTC"))
     names = ["Canada" if c == "CA" else c for c in sorted(countries)]
-    label = " | ".join(cities or names)
+    places = cities or names
+    label = " | ".join(places)
     # Never truncate a list of cities into a misleading single destination.
     if len(label) > 255:
         label = " | ".join(names)
@@ -71,6 +72,13 @@ def normalize(board, row):
         description=row["jobDescription"],
         url=f"{board.url}/jobs/{key}",
         location=label or None,
+        locations=places if len(places) <= 100 else names,
+        **salary_fields(
+            row.get("salaryMin"),
+            row.get("salaryMax"),
+            row.get("salaryCurrency"),
+            row.get("salaryPeriod"),
+        ),
         posted_at=posted.date() if posted else None,
         expires_at=timestamp(row.get("postingExpiryTimestampUTC")),
         source_metadata={

@@ -12,6 +12,8 @@ type Recommendation = {
   company: string;
   url: string;
   fit: number | null;
+  held?: boolean;
+  provisional?: boolean;
   source: string;
   terms?: string[];
 };
@@ -117,9 +119,14 @@ function Recommendations({ items }: { items: Recommendation[] }) {
       <div className="spread">
         <h3>{item.title}</h3>
         {item.fit == null ? (
-          <span className="status-pill status-pending">Fast pending</span>
+          <span className="status-pill status-pending">
+            {item.held ? "Needs clarification" : "Fast pending"}
+          </span>
         ) : (
-          <span className="score">{item.fit}/100</span>
+          <span className="score">
+            {item.provisional && "Provisional estimate · "}
+            {item.fit}/100
+          </span>
         )}
       </div>
       <p>

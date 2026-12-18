@@ -3,12 +3,63 @@
 import json
 import re
 from datetime import UTC, datetime, time, timedelta
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def posted_date(value):
+    try:
+        if type(value) in (int, float):  # Lever createdAt is epoch milliseconds.
+            stamp = datetime.fromtimestamp(value / 1000, UTC)
+        elif isinstance(value, str):
+            try:
+                stamp = datetime.fromisoformat(value)
+            except ValueError:
+                stamp = parsedate_to_datetime(value)
+        else:
+            return None
+        return (stamp.astimezone(UTC) if stamp.tzinfo else stamp).date()
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
+
+
+def salary_fields(low, high, currency, period, *, cents=False):
+    def amount(value):
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value):
+            value = int(value)
+        if type(value) not in (int, float):
+            return None
+        if cents:
+            value = value // 100 if value % 100 == 0 else None
+        if value is not None and 0 <= value <= 2147483647 and value == int(value):
+            return int(value)
+        return None
+
+    low, high = amount(low), amount(high)
+    if (low is None and high is None) or (None not in (low, high) and low > high):
+        return {}
+    currency = str(currency).strip().upper()
+    unit = str(period).strip().lower().removeprefix("1 ").removeprefix("per ")
+    unit = {
+        "annual": "year",
+        "annually": "year",
+        "yearly": "year",
+        "monthly": "month",
+        "weekly": "week",
+        "daily": "day",
+        "hourly": "hour",
+    }.get(unit, unit)
+    return dict(
+        salary_min=low,
+        salary_max=high,
+        salary_currency=currency if re.fullmatch("[A-Z]{3}", currency) else None,
+        salary_period=unit if unit in {"year", "month", "week", "day", "hour"} else None,
+    )
 
 
 class BoardError(Exception):

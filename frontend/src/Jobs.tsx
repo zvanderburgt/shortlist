@@ -2,6 +2,7 @@ import { useUnsaved } from "./hooks/useUnsaved";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import type { Navigate } from "./hooks/useNavigation";
 import { JobDescription } from "./JobDescription";
+import { Evidence, Rating } from "./Assessment";
 import { Inbox } from "./Inbox";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -151,7 +152,7 @@ export function Jobs({
         <div className="stack">
           <p role="status">
             {failed
-              ? "Couldn’t open this application. Return to Jobs and try again."
+              ? "Couldn’t open this application. Return to Shortlist and try again."
               : "Opening application…"}
           </p>
           <button
@@ -209,10 +210,7 @@ export function Jobs({
                     .join(" · ")}
                 </p>
               </div>
-              <strong className="score">
-                {job.score.final_score ?? "Filtered"}
-                {b.points && " / 100"}
-              </strong>
+              <Rating assessment={b} fit={job.score.final_score} />
             </div>
             {(job.package_built ||
               data.jobs.find((item) => item.id === job.id)?.package_built) && (
@@ -236,47 +234,27 @@ export function Jobs({
                 Filtered out · {b.filter_reasons.map(readable).join(", ")}
               </div>
             )}
-            {b.points && (
+            {(b.points || b.qualification !== undefined) && (
               <>
-                {Object.entries(b.points).map(([key, n]) => (
-                  <div key={key}>
-                    <div className="spread">
-                      <strong className="capitalize">{key}</strong>
-                      {n} / {b.weights[key]}
-                    </div>
-                    <progress
-                      aria-label={key + " points"}
-                      value={n}
-                      max={b.weights[key]}
-                    />
-                  </div>
-                ))}
-                <div className="columns">
-                  {(["required", "preferred"] as const).map((k) => (
-                    <div className="inset stack" key={k}>
-                      <h3 className="capitalize">{k} skills</h3>
-                      {Object.entries(b[k].matches).map(([skill, ids]) => (
-                        <details key={skill}>
-                          <summary>
-                            {skill} · matched <ChevronDown size={16} />
-                          </summary>
-                          {ids.map((id) => (
-                            <p key={id}>
-                              {data.claims.find(
-                                (c) => c.id === id && c.verified_by_user,
-                              )?.claim_text ?? "Evidence unavailable"}{" "}
-                              · {id}
-                            </p>
-                          ))}
-                        </details>
-                      ))}
-                      {!Object.keys(b[k].matches).length && (
-                        <p>No confirmed matches</p>
-                      )}
-                      <div>Gaps · {b[k].gaps.join(", ") || "None listed"}</div>
+                <Evidence
+                  assessment={b}
+                  claims={data.claims}
+                  navigate={navigate}
+                />
+                {b.qualification === undefined &&
+                  Object.entries(b.points ?? {}).map(([key, n]) => (
+                    <div key={key}>
+                      <div className="spread">
+                        <strong className="capitalize">{key}</strong>
+                        {n} / {b.weights[key]}
+                      </div>
+                      <progress
+                        aria-label={key + " points"}
+                        value={n}
+                        max={b.weights[key]}
+                      />
                     </div>
                   ))}
-                </div>
                 {b.commute && (
                   <div className="info">
                     <strong>Commute from {b.commute.from}</strong>
@@ -304,24 +282,13 @@ export function Jobs({
                     )}
                   </div>
                 )}
-                <p>Role fit · {b.role}</p>
-                <div className="row">
-                  {Object.entries(b.practical).map(([k, v]) => (
-                    <span className="tag" key={k}>
-                      {readable(k)} ·{" "}
-                      {v === null ? "unknown" : v ? "match" : "gap"}
-                    </span>
-                  ))}
-                </div>
-                <p>
-                  Unknown factors get half credit. Required and preferred skills
-                  account for up to 66.67 points.
-                </p>
               </>
             )}
-            {b.unknowns.length > 0 && (
-              <small>Unknown · {b.unknowns.map(readable).join(", ")}</small>
-            )}
+            {!b.points &&
+              b.qualification === undefined &&
+              !!b.unknowns?.length && (
+                <small>Unknown · {b.unknowns.map(readable).join(", ")}</small>
+              )}
             <details>
               <summary>
                 Posting and extracted facts <ChevronDown size={16} />
@@ -425,6 +392,8 @@ export function Jobs({
         )}
         <div hidden={!inbox}>
           <Inbox
+            claims={data.claims}
+            navigate={navigate}
             active={!!active && inbox}
             query={discovery.split("#")[1] ?? ""}
             updateQuery={(query) =>
@@ -558,9 +527,10 @@ export function Jobs({
                       .join(" · ")}
                   </small>
                 </span>
-                <span className="score">
-                  {item.score.final_score ?? "Filtered"}
-                </span>
+                <Rating
+                  assessment={item.score.breakdown_json}
+                  fit={item.score.final_score}
+                />
                 <ArrowRight size={17} aria-hidden="true" />
               </button>
             ))}

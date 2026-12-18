@@ -7,6 +7,7 @@ from xml.etree.ElementTree import ParseError
 from defusedxml.ElementTree import fromstring
 
 from app.jobs.schemas import ManualJob
+from app.jobs.sources import posted_date, salary_fields
 
 
 @dataclass(frozen=True)
@@ -46,23 +47,31 @@ def parse_feed(feed: Feed, body: bytes):
             description = item.findtext("description")
             if feed.name == "Remotive":
                 company = item.findtext("company")
-                location = item.findtext("location")
+                locations = item.findall("location")
             elif feed.name == "Himalayas":
                 company = item.findtext(f"{{{HIMALAYAS_NS}}}companyName")
-                locations = [
-                    el.text.strip()
-                    for el in item.findall(f"{{{HIMALAYAS_NS}}}locationRestriction")
-                    if el.text and el.text.strip()
-                ]
-                location = ", ".join(locations) or "Worldwide"
+                locations = item.findall(f"{{{HIMALAYAS_NS}}}locationRestriction")
                 description = item.findtext(f"{{{CONTENT_NS}}}encoded") or description
             else:
                 company, title = title.split(":", 1)
-                location = item.findtext("region") or item.findtext("country")
+                locations = item.findall("region") or item.findall("country")
+            places = list(
+                dict.fromkeys(el.text.strip() for el in locations if el.text and el.text.strip())
+            )
+            location = ", ".join(places)
+            ns = f"{{{HIMALAYAS_NS}}}" if feed.name == "Himalayas" else ""
             job = ManualJob(
+                posted_at=posted_date(item.findtext("pubDate")),
+                locations=places,
+                **salary_fields(
+                    item.findtext(ns + "minSalary"),
+                    item.findtext(ns + "maxSalary"),
+                    item.findtext(ns + "currency"),
+                    item.findtext(ns + "salaryPeriod"),
+                ),
                 title=title,
                 company=company,
-                location=location or None,
+                location=location if 0 < len(location) <= 255 else None,
                 description=description,
                 work_mode="remote",
                 url=item.findtext("link"),

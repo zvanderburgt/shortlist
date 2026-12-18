@@ -1,107 +1,164 @@
-"""Pure local gate and baseline. All scores are in hundredths until presentation."""
+"""Local qualification coverage and independent preference diagnostics."""
 
 import re
-from datetime import date
-from typing import get_args
+from datetime import date, datetime
 
 from app.db.models import ProfileClaim
-from app.jobs.commute import commute_fit, office_fit
-from app.jobs.schemas import ExtractedJob, Facts, ManualJob
-from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema, Seniority
+from app.jobs.commute import commute_fit
+from app.jobs.eligibility import LEVELS, contains, context_overlap, geography, hard_rules
+from app.jobs.schemas import ExtractedJob, ManualJob
+from app.resume.schemas import CandidateProfileUpdateRequest
 
-LEVELS = get_args(Seniority)
+__all__ = ["LEVELS", "baseline", "contains", "geography", "hard_rules", "role_key"]
 WEIGHTS = {"required": 4667, "preferred": 2000, "alignment": 2000, "practical": 1333}
-
-
-def contains(text: str, term: str) -> bool:
-    return bool(
-        term.strip()
-        and re.search(
-            rf"(?<![\w+#]){re.escape(term.strip().casefold())}(?![\w+#])", text.casefold()
-        )
-    )
-
-
-def geography(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
-    if job.work_mode == "remote":
-        if not prefs.canada_remote_ok:
-            return False
-        return job.canada_eligible
-    if not job.location or not prefs.target_locations:
-        return None
-
-    def parts(place: str) -> set[str]:
-        return {
-            "ontario" if p.strip().casefold() == "on" else p.strip().casefold()
-            for p in place.split(",")
-            if p.strip()
-        }
-
-    actual = parts(job.location)
-    targets = [parts(t) for t in prefs.target_locations if t.strip()]
-    if not actual or not targets or actual & {"unknown", "unspecified", "remote", "n/a"}:
-        return None
-    for target in targets:
-        if target and target <= actual:
-            return True
-        if actual <= target and actual - {"ontario", "canada"}:
-            return True
-    if prefs.hometown and prefs.commute_radius:
-        return None
-    # A province alone can't disprove a city match. Remote may still be possible.
-    if job.work_mode not in ("onsite", "hybrid"):
-        return None
-    if actual <= {"canada", "ontario"} or any(actual <= t for t in targets):
-        return None
-    if {"ontario"} in targets and len(actual) == 1:
-        return None
-    return False
-
-
-def hard_rules(
-    body: ManualJob,
-    facts: Facts,
-    prefs: ProfilePreferencesSchema,
-    today: date,
-    *,
-    discovery: bool = False,
-    metadata: dict | None = None,
-) -> list[str]:
-    reasons = []
-    if body.company.casefold() in {v.strip().casefold() for v in prefs.blocked_companies}:
-        reasons.append("blocked_company")
-    text = f"{body.title} {body.company} {body.description}"
-    if any(contains(text, term) for term in prefs.blocked_terms + prefs.dealbreakers):
-        reasons.append("blocked_term")
-    if facts.posted_at and (today - facts.posted_at).days > 30:
-        reasons.append("stale")
-    office = discovery and facts.work_mode in {"hybrid", "onsite"}
-    countries = (metadata or {}).get("countries", [])
-    if facts.canada_eligible is False or (office and countries and "CA" not in countries):
-        reasons.append("canada_ineligible")
-    if office:
-        if office_fit(facts, prefs) is False:
-            reasons.append("location_conflict")
-    elif geography(facts, prefs) is False and facts.work_mode != "remote":
-        reasons.append("location_conflict")
-    if facts.work_mode and (
-        (prefs.work_modes and facts.work_mode not in prefs.work_modes)
-        or (facts.work_mode == "remote" and not prefs.canada_remote_ok)
-    ):
-        reasons.append("work_mode_conflict")
-    if facts.seniority:
-        level = LEVELS.index(facts.seniority)
-        if prefs.min_seniority and level < LEVELS.index(prefs.min_seniority):
-            reasons.append("below_min_seniority")
-        if prefs.max_seniority and level > LEVELS.index(prefs.max_seniority):
-            reasons.append("above_max_seniority")
-    return reasons
 
 
 def role_key(role: str) -> str:
     original = role.casefold()
     role = re.sub(r"\b(software|developer|engineer)\b", "", original).strip() or original
     return re.sub(r"[\s_-]", "", role)
+
+
+def _months(span: str | None) -> range:
+    """Count explicit end months; year-only ranges use the difference in years."""
+    today = date.today()
+    now = today.year * 12 + today.month - 1
+    parts = re.split(
+        r"\s+(?:to|-)\s+|[–—]|(?<=\d)-(?=\d{4}\b|present|current)", (span or "").lower()
+    )
+    if len(parts) != 2:
+        return range(0)
+    bounds = []
+    for part in parts:
+        part = part.strip()
+        if part in {"present", "current", "now"}:
+            bounds.append(now)
+            continue
+        for fmt in ("%Y", "%Y-%m", "%Y-%m-%d", "%b %Y", "%B %Y", "%m/%Y"):
+            try:
+                parsed = datetime.strptime(part, fmt)
+            except ValueError:
+                continue
+            end_month = bool(bounds) and fmt != "%Y"
+            bounds.append(parsed.year * 12 + parsed.month - 1 + int(end_month))
+            break
+        else:
+            return range(0)
+    return range(bounds[0], min(bounds[1], now))
+
+
+_YEARS = re.compile(
+    r"(?:at least |minimum (?:of )?)?(\d+)(?:\+|\s*[-–]\s*\d+)?\s*(?:years?|yrs?)\b['’]?\s*"
+    r"(?:of )?(?:experience\b\s*)?(?:(?:in|with|using) )?"
+)
+
+
+def _normalize(text: str) -> str:
+    text = " ".join(text.casefold().replace("’", "'").split())
+    text = re.sub(r"\b(bachelor|master)(?:'?s(?: degree)?| degree)\b", r"\1 degree", text)
+    text = re.sub(r"\bb\.?sc\b\.?|\bbachelor of science\b", "bachelor degree", text)
+    return re.sub(r"\bm\.?sc\b\.?|\bmaster of science\b", "master degree", text)
+
+
+def _coverage(job, profile, claims):
+    aliases = {}
+    names = {}
+    for name, alternatives in profile.skill_aliases.items():
+        key = _normalize(name)
+        names[key] = {_normalize(t) for t in [name, *alternatives] if t.strip()}
+        for term in names[key]:
+            aliases[term] = key
+    evidence = []
+    for claim in claims:
+        if not claim.verified_by_user:
+            continue
+        text = _normalize(claim.claim_text)
+        text = re.sub(r"\b(?:no|never|without|not)\b[^.;]*", "", text)
+        contextual = claim.category in {"role", "project", "metric"}
+        if contextual or claim.category == "education":
+            text += " | " + _normalize(claim.employer_or_context or "")
+        evidence.append(
+            (str(claim.id), text, _months(claim.date_range) if contextual else range(0), contextual)
+        )
+
+    def match(key, years):
+        ids, months = set(), set()
+        for uid, text, span, contextual in evidence:
+            if key:
+                if key == "equivalent experience" or not any(
+                    contains(text, t) for t in names.get(key, [key])
+                ):
+                    continue
+            elif not (years and contextual):
+                continue
+            ids.add(uid)
+            if years:
+                months.update(span)
+        return bool(ids) and len(months) >= years * 12, ids
+
+    seen = set()
+
+    def skills(items):
+        matches, partial, gaps = {}, {}, []
+        requirements = {}
+        for item in items:
+            text = _normalize(item)
+            duration = _YEARS.match(text)
+            years = int(duration[1]) if duration else 0
+            if duration:
+                text = text[duration.end() :]
+            text = re.sub(r"^(?:experience (?:in|with)|proficiency in|knowledge of) ", "", text)
+            if years:
+                text = text.removesuffix(" experience")
+            options = frozenset(aliases.get(t, t) for t in re.split(r"\s+or\s+", text))
+            if options not in seen and (
+                options not in requirements or years > requirements[options][0]
+            ):
+                requirements[options] = (years, item)
+        seen.update(requirements)
+        for options, (years, item) in requirements.items():
+            met, some = set(), set()
+            for option in options:
+                full, ids = match(option, years)
+                (met if full else some).update(ids)
+            if met:
+                matches[item] = sorted(met)
+            elif some:
+                partial[item] = sorted(some)
+            else:
+                gaps.append(item)
+        count = len(matches) + len(partial) + len(gaps)
+        ratio = (len(matches) + len(partial) / 2) / count if count else None
+        return {"matches": matches, "partial": partial, "gaps": gaps, "ratio": ratio}
+
+    return skills(job.required_skills), skills(job.preferred_skills)
+
+
+def _salary_fit(job, prefs):
+    low, high = prefs.target_salary_min_cad, prefs.target_salary_max_cad
+    if low is None and high is None:
+        low = prefs.min_salary_cad
+    if low is None and high is None:
+        return None
+    if (job.salary_currency or "").upper() != "CAD" or (job.salary_period or "").lower() not in {
+        "year",
+        "annual",
+        "annually",
+        "yearly",
+    }:
+        return None
+    start, end = job.salary_min, job.salary_max
+    if low is not None and end is not None and end < low:
+        return False
+    if high is not None and start is not None and start > high:
+        return True
+    if start is not None and end is not None:
+        return True
+    # A lone bound outside the target may still allow overlap.
+    value = start if start is not None else end
+    if value is not None and (low is None or value >= low) and (high is None or value <= high):
+        return True
+    return None
 
 
 def baseline(
@@ -112,34 +169,7 @@ def baseline(
     posting: ManualJob | None = None,
 ) -> dict:
     prefs = profile.preferences
-    aliases = {}
-    for name, alternatives in profile.skill_aliases.items():
-        for term in [name, *alternatives]:
-            aliases[term.strip().casefold()] = name.casefold()
-    seen = set()
-
-    def skills(items: list[str]) -> dict:
-        matches, gaps = {}, []
-        for skill in items:
-            key = aliases.get(skill.casefold(), skill.casefold())
-            if key in seen:
-                continue
-            seen.add(key)
-            terms = [skill, *(a for a, canonical in aliases.items() if canonical == key)]
-            evidence = sorted(
-                str(c.id)
-                for c in claims
-                if c.verified_by_user and any(contains(c.claim_text, t) for t in terms)
-            )
-            if evidence:
-                matches[skill] = evidence
-            else:
-                gaps.append(skill)
-        count = len(matches) + len(gaps)
-        return {"matches": matches, "gaps": gaps, "ratio": len(matches) / count if count else None}
-
-    required = skills(job.required_skills)
-    preferred = skills(job.preferred_skills)
+    required, preferred = _coverage(job, profile, claims)
     adjacent = profile.expanded_roles.get("adjacent", [])
     adjacent = [r for r in adjacent if isinstance(r, str)] if isinstance(adjacent, list) else []
     family = role_key(job.role_family or "")
@@ -152,27 +182,25 @@ def baseline(
         else:
             role = "other"
     role_fit = {"target": 1, "adjacent": 0.75, "other": 0, "unknown": 0.5}[role]
-    # Any explicit level reaching Stage 2 is within configured bounds.
     level_fit = 1 if job.seniority and (prefs.min_seniority or prefs.max_seniority) else 0.5
-    salary = None
-    if prefs.min_salary_cad is not None:
-        if job.salary_max is not None:
-            salary = job.salary_max >= prefs.min_salary_cad
-        elif job.salary_min is not None and job.salary_min >= prefs.min_salary_cad:
-            salary = True
+    if job.seniority and prefs.desired_seniority:
+        level_fit = int(job.seniority in prefs.desired_seniority)
+    modes = prefs.preferred_work_modes or prefs.work_modes
     practical = {
         "location": geography(job, prefs),
         "canada_eligible": job.canada_eligible,
-        "work_mode": True if job.work_mode and prefs.work_modes else None,
-        "salary": salary,
+        "work_mode": job.work_mode in modes if job.work_mode and modes else None,
+        "salary": _salary_fit(job, prefs),
     }
     commute = commute_fit(job, prefs, posting)
     # A soft commute replaces a missing city match. Keep positive matches.
     factors = [
-        0.5 if value is None else int(value)
+        0.5 if value is None else float(value)
         for key, value in practical.items()
         if not (commute is not None and key == "location" and value is None)
     ]
+    if posting and (overlap := context_overlap(posting, prefs)) is not None:
+        factors.append(overlap)
     if commute is not None:
         credit = commute["credit"]
         factors.append(0.5 if credit is None else credit)
@@ -185,7 +213,10 @@ def baseline(
     points = {
         k: round(w * (0.5 if ratios[k] is None else ratios[k])) / 100 for k, w in WEIGHTS.items()
     }
+    coverage = required["ratio"]
     return {
+        "qualification": round(coverage * 100, 2) if coverage is not None else None,
+        "preference_fit": round(100 * (ratios["alignment"] * 0.6 + ratios["practical"] * 0.4), 2),
         "required": required,
         "preferred": preferred,
         "role": role,

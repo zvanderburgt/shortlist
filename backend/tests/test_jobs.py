@@ -31,6 +31,35 @@ def completion(**facts):
     )
 
 
+async def test_saved_jobs_break_required_ties_by_preferred_then_preferences(test_env):
+    factory, alice, _, settings = test_env
+    async with _make_client_for_user(factory, alice, settings) as client, respx.mock() as router:
+        await client.put("/api/profile", json={"preferences": {"desired_seniority": ["senior"]}})
+        claim = await client.post(
+            "/api/claims",
+            json={
+                "claim_text": "Python SQL",
+                "category": "skill",
+                "employer_or_context": "Tools",
+                "verified_by_user": True,
+            },
+        )
+        assert claim.is_success
+        router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            side_effect=[
+                completion(required_skills=["Python"], preferred_skills=[skill], seniority=level)
+                for skill, level in [("Go", "senior"), ("SQL", "junior"), ("SQL", "senior")]
+            ]
+            + [completion(preferred_skills=["SQL"])]
+        )
+        for title in ["A", "B", "C", "D"]:
+            response = await client.post(POST, json=dict(BASE, title=title))
+            assert response.status_code == 201, response.text
+        jobs = (await client.get("/api/jobs")).json()
+        assert [job["title"] for job in jobs] == ["C", "B", "A", "D"]
+        assert [job["score"]["final_score"] for job in jobs] == [100, 100, 100, None]
+
+
 async def test_ontario_rankings(test_env):
     factory, alice, bob, settings = test_env
     async with (
@@ -60,6 +89,8 @@ async def test_ontario_rankings(test_env):
                     work_mode="hybrid",
                     canada_eligible=True,
                     salary_max=130000,
+                    salary_currency="CAD",
+                    salary_period="year",
                 ),
             ]
         )
@@ -158,7 +189,7 @@ async def test_ontario_rankings(test_env):
         async with factory() as db:
             runs = (await db.scalars(select(LlmRun))).all()
             assert len(runs) == 3
-            assert all(r.prompt_hash == load_prompt("extract_jd", "v2").prompt_hash for r in runs)
+            assert all(r.prompt_hash == load_prompt("extract_jd", "v3").prompt_hash for r in runs)
 
 
 async def test_filters_duplicates_and_unknowns(test_env):

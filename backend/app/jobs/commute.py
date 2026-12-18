@@ -60,11 +60,20 @@ CITY_PROVINCE = {
 }
 
 
+def sites(job: Facts) -> list[str]:
+    return [
+        site.strip()
+        for place in [job.location or "", *job.locations]
+        for site in re.split(r"[|;/]|\s+or\s+", place, flags=re.I)
+        if site.strip()
+    ]
+
+
 def office_mode(job: ManualJob) -> str | None:
     """An office requirement takes precedence over a board's virtual flag."""
     if job.work_mode in {"hybrid", "onsite"}:
         return job.work_mode
-    label = f"{job.title} | {job.location or ''}"
+    label = " | ".join([job.title, *sites(job)])
     if re.search(
         r"\bhybrid\b(?![ -]+(?:cloud|vehicle|engine|infrastructure|systems?)\b)", label, re.I
     ) or re.search(
@@ -117,7 +126,7 @@ def office_fit(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
     if not targets:
         return False
     conflict = False
-    for site in re.split(r"[|;/]|\s+or\s+", job.location or "", flags=re.I):
+    for site in sites(job):
         city, province = office_place(site)
         if not city and not province:
             continue
@@ -131,7 +140,9 @@ def office_fit(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
                 return True
         if home and prefs.commute_radius and province and province == home[1] and city:
             trip = commute_fit(
-                job.model_copy(update={"location": f"{city}, {province}"}), prefs, None
+                job.model_copy(update={"location": f"{city}, {province}", "locations": []}),
+                prefs,
+                None,
             )
             if trip and trip["credit"] == 1:
                 return True
@@ -156,7 +167,10 @@ def commute_fit(
     if not prefs.hometown or not prefs.commute_radius or job.work_mode == "remote":
         return None
     unit = prefs.commute_unit
-    km = distance(prefs.hometown, job.location or "")
+    distances = (
+        distance(prefs.hometown, " ".join(filter(None, office_place(site)))) for site in sites(job)
+    )
+    km = min((d for d in distances if d is not None), default=None)
     estimate = getattr(posting, "commute_" + unit, None)
     source = "manual" if estimate is not None else "unknown"
     if estimate is None and km is not None:

@@ -140,7 +140,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("My Profile", () => {
+describe("Experience", () => {
   it("focuses adjacent role options on selected target roles", async () => {
     const user = userEvent.setup();
     render(<App />);
@@ -564,7 +564,7 @@ describe("Draft approval", () => {
       extracted_json: {},
     };
     expect(screen.queryByRole("button", { name: "Tailor" })).toBeNull();
-    await user.click(await link("Jobs"));
+    await user.click(await link("Shortlist"));
     await user.click(await button(/In progress/));
     await user.click(await button(/Developer/));
     await user.click(await button("Review & tailor"));
@@ -640,13 +640,13 @@ describe("Draft approval", () => {
 it("keeps job drafts and discovery filters across navigation and Back", async () => {
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await link("Jobs"));
+  await user.click(await link("Shortlist"));
   await user.type(screen.getByRole("searchbox"), "nurse");
   expect(window.location.hash).toBe("#q=nurse");
   await user.click(await button("Add job"));
   await user.type(screen.getByLabelText("Job description"), "draft posting");
-  await user.click(await link("Jobs"));
-  await user.click(await link("My Profile"));
+  await user.click(await link("Shortlist"));
+  await user.click(await link("Experience"));
   history.back();
   await screen.findByRole("heading", { name: "Add a job" });
   expect(screen.getByDisplayValue("draft posting")).toBeTruthy();
@@ -683,6 +683,8 @@ it("posts only the pasted job and shows ranking evidence and gaps", async () => 
       breakdown_json: {
         unknowns: [],
         filter_reasons: [],
+        qualification: 80,
+        preference_fit: 60,
         points: { required: 46.67 },
         weights: { required: 46.67 },
         role: "target",
@@ -695,7 +697,7 @@ it("posts only the pasted job and shows ranking evidence and gaps", async () => 
   responses["/jobs/manual"] = job;
   responses["/claims"] = [claim];
   render(<App />);
-  await user.click(await link("Jobs"));
+  await user.click(await link("Shortlist"));
   await user.click(await button("Add job"));
   await user.type(
     screen.getByRole("textbox", { name: "Job title" }),
@@ -709,7 +711,9 @@ it("posts only the pasted job and shows ranking evidence and gaps", async () => 
   responses["/jobs"] = [job];
   responses["/jobs/example"] = job;
   await user.click(await button("Score job"));
-  expect(await screen.findByText("Gaps · Rust")).toBeTruthy();
+  expect(await screen.findByText("Missing evidence · Rust")).toBeTruthy();
+  screen.getByText("Qualification · 80/100");
+  screen.getByText("Preference fit · 60/100");
   expect(calls.find((c) => c.path === "/jobs/manual")?.body).toEqual({
     title: "Developer",
     company: "Lake",
@@ -1449,7 +1453,7 @@ it("keeps the paste on cancel and confirms each scoring warning with its own tok
     confirmation: "first",
   };
   render(<App />);
-  await user.click(await link("Jobs"));
+  await user.click(await link("Shortlist"));
   await user.click(await button("Add job"));
   await user.type(screen.getByLabelText("Job title"), "Senior Developer");
   await user.type(screen.getByLabelText("Company"), "Lake");
@@ -1496,7 +1500,7 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
     fit: 8,
   };
   const path = "/sources/listings?view=inbox&offset=0";
-  responses[path + "&fit=location&sort=fit"] = { items: [item], more: false };
+  responses[path + "&fit=eligible&sort=fit"] = { items: [item], more: false };
   responses[path + "&decision=watch&fit=all&sort=fit"] = {
     items: [item],
     more: false,
@@ -1564,7 +1568,7 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
   expect(await button("Test & save")).toBeTruthy();
 });
 
-it("opens Digest after setup and starts, archives and reopens a discovered application", async () => {
+it("opens Shortlist after setup and starts, archives and reopens a discovered application", async () => {
   const user = userEvent.setup();
   const now = "2026-12-17T07:00:00Z";
   const posting = {
@@ -1612,7 +1616,8 @@ it("opens Digest after setup and starts, archives and reopens a discovered appli
   };
   responses["/jobs/manual"] = detail;
   render(<App />);
-  await screen.findByRole("heading", { name: "Digest" });
+  await screen.findByRole("heading", { name: "Shortlist" });
+  await user.click(await link("Digest"));
   await user.click(await button(/1 Watch for review/));
   await user.click(await button("Engineer"));
   await user.click(await button("Build application package"));

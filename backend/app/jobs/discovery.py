@@ -9,7 +9,15 @@ import httpx
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import DiscoveryRun, Listing, ListingReview, PendingTarget, SourceSchedule, User
+from app.db.models import (
+    CandidateProfile,
+    DiscoveryRun,
+    Listing,
+    ListingReview,
+    PendingTarget,
+    SourceSchedule,
+    User,
+)
 from app.jobs.boards import BoardError, Boards, provider, public_client
 from app.jobs.dayforce import Progress, YieldBoard
 from app.jobs.feeds import FEEDS
@@ -22,11 +30,25 @@ ACTIVE = ("queued", "running")
 JOB_TIMEOUT = 300
 
 
-def selected(prefs: Preferences):
+async def profile_selection(db, owner, prefs):
+    profile = await db.scalar(
+        select(CandidateProfile.preferences_json)
+        .where(CandidateProfile.user_id == owner)
+        .order_by(CandidateProfile.version.desc())
+        .limit(1)
+    )
+    return selected(prefs, profile or {})
+
+
+def selected(prefs: Preferences, profile=None):
     boards = {} if prefs.followed_only else {b.url: b for b in CATALOG}
     boards.update({b.url: b for b in prefs.followed})
     choices = list(boards.values())
-    if not prefs.followed_only:
+    # Only the RSS feeds guarantee remote work. Employer HQ says nothing about a role.
+    profile = profile or {}
+    modes = profile.get("work_modes")
+    remote = profile.get("canada_remote_ok") is not False and (not modes or "remote" in modes)
+    if not prefs.followed_only and remote:
         choices.extend(FEEDS)
     return [board for board in choices if provider(board) not in prefs.disabled]
 
@@ -76,7 +98,7 @@ async def queue_run(
         )
     )
     prefs = Preferences.model_validate(owner.discovery_preferences or {})
-    boards = [] if trigger == "ranking" else selected(prefs)
+    boards = [] if trigger == "ranking" else await profile_selection(db, owner.id, prefs)
     waiting = {}
     if trigger != "ranking":
         waiting = {
@@ -141,7 +163,7 @@ async def collect_due(db, owner, now):
             row.next_at = Schedule.model_validate(row).next_after(now)
 
     due = {}
-    boards = selected(prefs)
+    boards = await profile_selection(db, owner.id, prefs)
     for board in boards:
         key = effective_key(board, overrides)
         if key in cursors:
@@ -238,7 +260,7 @@ async def selection(db, owner, scheduled, manual_targets):
     prefs = Preferences.model_validate(raw or {})
     overrides = await schedule_rows(db, owner) if scheduled else {}
     available = {}
-    for board in selected(prefs):
+    for board in await profile_selection(db, owner, prefs):
         schedule = overrides.get(effective_key(board, overrides), prefs.schedule)
         if not scheduled or schedule.enabled or board.url in manual_targets:
             available[board.url] = board
@@ -514,7 +536,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             source_metadata=getattr(job, "source_metadata", None),
             match_key=keys[key],
             search_text=" ".join(
-                [job.title, job.company, job.location or "", job.work_mode or ""]
+                [job.title, job.company, job.location or "", *job.locations, job.work_mode or ""]
             ).casefold(),
         )
         if key in existing and key not in ungrouped:

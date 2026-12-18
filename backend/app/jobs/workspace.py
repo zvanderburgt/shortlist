@@ -20,6 +20,17 @@ View = Literal["inbox", "saved", "dismissed"]
 PROVIDERS = {**HOSTS, **{urlsplit(f.url).hostname: f.name for f in FEEDS}}
 
 
+def fit_order():
+    assessment = Listing.fit_detail["assessment"]
+    return (
+        assessment["qualification"].as_float().desc().nulls_last(),
+        func.coalesce(Listing.fit, -0.5).desc(),
+        func.coalesce(assessment["preferred"]["ratio"].as_float(), 0).desc(),
+        assessment["preference_fit"].as_float().desc().nulls_last(),
+        Listing.fit_detail["lowered_for"].as_string().is_not(None),
+    )
+
+
 class Decision(BaseModel):
     state: View
     dismissal: Dismissal | None = None
@@ -144,7 +155,9 @@ async def page(
     if fit == "filtered":
         query = query.where(Listing.fit < 0)
     elif fit in ("pending", "deferred", "retry", "queued"):
-        query = query.where(Listing.fit.is_(None))
+        query = query.where(
+            Listing.fit.is_(None), Listing.fit_detail["clarification"][0].as_string().is_(None)
+        )
         deferred = Listing.fit_detail["deferred"].as_boolean()
         queued = (
             Listing.fit_detail["queued_run"].as_string().is_not_distinct_from(str(active_run))
@@ -167,7 +180,7 @@ async def page(
         select(func.count()).select_from(grouped).where(grouped.c.position == 1)
     )
     if sort == "fit":
-        stmt = stmt.order_by(func.coalesce(Listing.fit, -0.5).desc())
+        stmt = stmt.order_by(*fit_order())
     elif sort == "company":
         stmt = stmt.order_by(func.lower(Listing.posting["company"].as_string()))
     rows = list(

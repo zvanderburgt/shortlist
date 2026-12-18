@@ -19,7 +19,7 @@ from app.db.models import (
     User,
 )
 from app.jobs import gaps, handled, mail
-from app.jobs.workspace import PROVIDERS, current_evidence
+from app.jobs.workspace import PROVIDERS, current_evidence, fit_order
 
 
 def utc(value):
@@ -73,7 +73,7 @@ async def summary(db, owner, prefs, start, end):
             section.label("section"),
             func.count().over(partition_by=section).label("total"),
             func.row_number()
-            .over(partition_by=section, order_by=(Listing.fit.desc().nulls_last(), Listing.id))
+            .over(partition_by=section, order_by=(*fit_order(), Listing.id))
             .label("position"),
         )
         .join(groups, Listing.id == groups.c.id)
@@ -102,6 +102,11 @@ async def summary(db, owner, prefs, start, end):
     for row in rows:
         item = {k: row.posting[k] for k in ("title", "company", "url")}
         item.update(source=PROVIDERS[urlsplit(row.board_url).hostname], fit=row.fit)
+        detail = row.fit_detail or {}
+        if detail.get("clarification"):
+            item["held"] = True
+        elif detail.get("mode") == "provisional":
+            item["provisional"] = True
         if row.group_id in possible:
             item["possible_package"] = True
         if prefs.personalized:

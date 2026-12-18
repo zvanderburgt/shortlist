@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -12,6 +12,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -102,6 +103,7 @@ class SourceDocument(Base):
         String(100), default="text/plain", server_default="text/plain", nullable=False
     )
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    constraints_json: Mapped[dict | None] = mapped_column(JSONBType)
     raw_text: Mapped[str] = mapped_column(Text, nullable=False)
     redacted_text: Mapped[str] = mapped_column(Text, nullable=False)
     redacted_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -167,6 +169,15 @@ class ProfileClaim(Base):
     """Verified source-of-truth resume claim used by scoring and Grounding Guard."""
 
     __tablename__ = "profile_claims"
+
+    parent_id: Mapped[str | None] = mapped_column(
+        ForeignKey("profile_claims.id", ondelete="SET NULL"), index=True
+    )
+    kind: Mapped[str | None] = mapped_column(String(16))
+    provenance: Mapped[str | None] = mapped_column(String(32))
+    as_of: Mapped[date | None] = mapped_column(Date)
+    original_text: Mapped[str | None] = mapped_column(Text)
+    original_key: Mapped[str | None] = mapped_column(String(64))
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_claim_id)
     user_id: Mapped[uuid.UUID] = mapped_column(

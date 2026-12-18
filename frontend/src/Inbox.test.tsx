@@ -1,5 +1,5 @@
 import { afterEach, it, vi, expect } from "vitest";
-import { act, render, screen, cleanup } from "@testing-library/react";
+import { act, render, screen, cleanup, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Inbox } from "./Inbox";
 
@@ -7,6 +7,84 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it("separates qualification from estimates and only shows confirmed evidence", async () => {
+  const required = {
+    matches: { SQL: ["1"] },
+    partial: { Python: ["2"] },
+    gaps: ["Go"],
+  };
+  const assessment = {
+    qualification: 50,
+    preference_fit: 90,
+    required,
+    preferred: { matches: {}, gaps: [], ratio: null },
+  };
+  const items = [
+    { fit: 50, fit_detail: { mode: "fast", assessment } },
+    { fit: 75, fit_detail: { mode: "provisional" } },
+    {
+      fit: null,
+      decision: "watch",
+      fit_detail: {
+        mode: "fast",
+        clarification: ["insufficient_requirements"],
+        assessment: { ...assessment, qualification: null },
+      },
+    },
+    { fit: -1 },
+  ].map((row, id) => ({
+    ...row,
+    id: String(id),
+    last_seen: "2026-01-01",
+    posting: { title: `Job ${id}`, url: "https://example.com/job" },
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json({ items })),
+  );
+  const navigate = vi.fn();
+  const claim = {
+    id: "1",
+    category: "skill",
+    employer_or_context: "Lab",
+    date_range: null,
+    claim_text: "Wrote queries",
+    verified_by_user: true,
+  };
+  render(
+    <Inbox
+      navigate={navigate}
+      claims={[
+        claim,
+        {
+          ...claim,
+          id: "2",
+          claim_text: "Unconfirmed",
+          verified_by_user: false,
+        },
+      ]}
+    />,
+  );
+  await screen.findByText("Qualification · 50/100");
+  screen.getByText("Provisional estimate · 75/100");
+  screen.getByText("Excluded");
+  screen.getByText(/Not enough information/);
+  screen.getByText(/Needs clarification · insufficient requirements/);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Job 0" }));
+  screen.getAllByText("Preference fit · 90/100");
+  screen.getAllByText("Python · partial");
+  screen.getAllByText("Missing evidence · Go");
+  screen.getAllByText("Lab · Wrote queries");
+  expect(screen.queryByText(/Unconfirmed/)).toBeNull();
+  await user.click(
+    within(screen.getAllByRole("article")[0]).getByRole("button", {
+      name: "Add experience",
+    }),
+  );
+  expect(navigate).toHaveBeenCalledWith("/profile/experience");
 });
 
 it("keeps previous postings during filtering and distinguishes failure from no matches", async () => {

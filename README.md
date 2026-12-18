@@ -708,8 +708,16 @@ requirements. They can differ substantially from application scores.
 Discovery groups duplicates and filters locally before sending eligible job
 titles, companies and descriptions to your Fast connection. Shortlist compares
 extracted requirements with your profile locally using the application scorer.
-Expand a job to see the breakdown. Discovery rounds scores to whole points and
-can apply a 10-point dismissal preference; the application score is unadjusted.
+Expand a job to see confirmed evidence, partial matches and gaps. Qualification
+is required coverage only (half credit for partial evidence); preferred coverage
+and preference fit break ties. No requirements means insufficient information,
+not a neutral score. Discovery rounds the displayed fit to whole points. Dismissal
+feedback never reduces confirmed qualification coverage.
+
+The default shortlist shows jobs that passed screening. Use **Watch** to review
+material unknowns and **All results** to inspect exclusions. Source screening
+summaries count unique jobs by the representative listing's provider. Preview
+compares local exclusions to stored fit without changing existing assessments.
 Automatic scoring never starts an application.
 
 PostgreSQL caches facts per account, exact extraction input, prompt and model ID.

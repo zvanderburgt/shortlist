@@ -194,6 +194,11 @@ export function Sources({
             {name}
           </button>
         ))}
+        {navigate && (
+          <button onClick={() => navigate("/profile/preferences")}>
+            Job preferences
+          </button>
+        )}
       </div>
       <div hidden={panel !== "schedules"}>
         <Discovery

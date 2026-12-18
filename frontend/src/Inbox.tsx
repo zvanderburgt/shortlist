@@ -4,7 +4,17 @@ import { DiscoveryHistory } from "./DiscoveryHistory";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DismissJob, FeedbackNote } from "./DismissJob";
-import { ApiError, Feedback, api, date, readable } from "./api";
+import {
+  ApiError,
+  Assessment,
+  Claim,
+  Feedback,
+  api,
+  date,
+  readable,
+} from "./api";
+import { Evidence, Rating } from "./Assessment";
+import type { Navigate } from "./hooks/useNavigation";
 
 export type Posting = {
   title: string;
@@ -75,19 +85,45 @@ type Page = {
       description_boost?: boolean;
       retry?: boolean;
       similarity?: number;
-      assessment?: {
-        score: number;
-        role: string;
-        points: Record<string, number>;
-        weights: Record<string, number>;
-        required: { matches: string[]; gaps: string[] };
-        preferred: { matches: string[]; gaps: string[] };
-      };
+      clarification?: string[];
+      assessment?:
+        (Assessment & { qualification: number | null }) | LegacyAssessment;
       profile_version: number;
     } | null;
     posting: Posting;
   }[];
 };
+
+type LegacyAssessment = {
+  score: number;
+  role: string;
+  points: Record<string, number>;
+  weights: Record<string, number>;
+  required: { matches: string[]; gaps: string[] };
+  preferred: { matches: string[]; gaps: string[] };
+};
+
+function PreviousAssessment({ value }: { value: LegacyAssessment }) {
+  return (
+    <>
+      <p>
+        Previous application score · {value.score}/100 · Role {value.role}
+      </p>
+      {Object.entries(value.points).map(([label, n]) => (
+        <p key={label} className="capitalize">
+          {label} · {n}/{value.weights[label]}
+        </p>
+      ))}
+      {(["required", "preferred"] as const).map((k) => (
+        <div key={k}>
+          <strong className="capitalize">{k} skills</strong>
+          <p>Matched · {value[k].matches.join(", ") || "None"}</p>
+          <p>Gaps · {value[k].gaps.join(", ") || "None"}</p>
+        </div>
+      ))}
+    </>
+  );
+}
 
 const deferredReasons: Record<string, string> = {
   watch: "Watch jobs were excluded from automatic scoring.",
@@ -108,6 +144,8 @@ function pendingLabel(
 }
 
 export function Inbox({
+  claims,
+  navigate,
   score,
   build,
   initialDecision = "",
@@ -117,6 +155,8 @@ export function Inbox({
   query,
   updateQuery,
 }: {
+  claims?: Claim[];
+  navigate?: Navigate;
   active?: boolean;
   query?: string;
   updateQuery?: (query: string) => void;
@@ -257,7 +297,7 @@ export function Inbox({
   const [data, set] = useState<Page>();
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const loading = state === "loading";
-  const defaultFit = view === "inbox" && !filters.decision ? "location" : "all";
+  const defaultFit = view === "inbox" && !filters.decision ? "eligible" : "all";
   const fitFilter = filters.fit || defaultFit;
   const [retry, refresh] = useState(0);
   useEffect(() => {
@@ -499,9 +539,11 @@ export function Inbox({
       <div className="spread">
         <small>
           {[
-            fitFilter === "location"
-              ? "Location conflicts hidden"
-              : filters.fit && readable(filters.fit),
+            fitFilter === "eligible"
+              ? "Passed filters"
+              : fitFilter === "location"
+                ? "Location conflicts hidden"
+                : filters.fit && readable(filters.fit),
             filters.source,
             filters.decision,
             filters.work_mode,
@@ -576,7 +618,7 @@ export function Inbox({
             )
           ) : (
             <>
-              No jobs with the current location filter.{" "}
+              No jobs have passed the current filters yet.{" "}
               <button
                 className="secondary mx-auto"
                 onClick={() => filter({ fit: "all" })}
@@ -671,17 +713,17 @@ export function Inbox({
                       {pendingLabel(detail, queued)}
                     </span>
                   )}
-                  {fit != null && (
-                    <span className={fit < 0 ? "tag" : "score"}>
-                      {fit < 0
-                        ? "Filtered"
-                        : (detail?.mode === "fast"
-                            ? "Fast · "
-                            : "Local estimate · ") +
-                          fit +
-                          " / 100"}
-                    </span>
-                  )}
+                  <Rating
+                    fit={fit}
+                    discovery={detail?.mode === "fast" ? "fast" : "estimate"}
+                    assessment={
+                      detail?.mode === "fast" &&
+                      detail.assessment &&
+                      "qualification" in detail.assessment
+                        ? detail.assessment
+                        : undefined
+                    }
+                  />
                 </div>
               </div>
               {possible_package && !external_package && !package_built && (
@@ -690,7 +732,13 @@ export function Inbox({
                   applying.
                 </p>
               )}
-              {result && (
+              {!!detail?.clarification?.length && (
+                <p className="warning">
+                  Needs clarification ·{" "}
+                  {detail.clarification.map(readable).join(", ")}
+                </p>
+              )}
+              {result && !detail?.clarification?.length && (
                 <p>
                   {[
                     readable(result.reason),
@@ -786,10 +834,10 @@ export function Inbox({
                           ? "Fast assessment"
                           : detail.mode === "pending"
                             ? pendingLabel(detail, queued)
-                            : "Estimated fit"}{" "}
+                            : "Provisional estimate"}{" "}
                         · Profile v{detail.profile_version}
                       </strong>
-                      {detail.filters.length > 0 && (
+                      {!!detail.filters?.length && (
                         <p>
                           Filtered ·{" "}
                           {detail.filters
@@ -797,37 +845,16 @@ export function Inbox({
                             .join(", ")}
                         </p>
                       )}
-                      {detail.assessment && (
-                        <>
-                          <p>
-                            Application score · {detail.assessment.score}/100 ·
-                            Role {detail.assessment.role}
-                          </p>
-                          {Object.entries(detail.assessment.points).map(
-                            ([label, n]) => (
-                              <p key={label} className="capitalize">
-                                {label} · {n}/
-                                {detail.assessment!.weights[label]}
-                              </p>
-                            ),
-                          )}
-                          {(["required", "preferred"] as const).map((k) => (
-                            <div key={k}>
-                              <strong className="capitalize">{k} skills</strong>
-                              <p>
-                                Matched ·{" "}
-                                {detail.assessment![k].matches.join(", ") ||
-                                  "None"}
-                              </p>
-                              <p>
-                                Gaps ·{" "}
-                                {detail.assessment![k].gaps.join(", ") ||
-                                  "None"}
-                              </p>
-                            </div>
-                          ))}
-                        </>
-                      )}
+                      {detail.assessment &&
+                        ("qualification" in detail.assessment ? (
+                          <Evidence
+                            assessment={detail.assessment}
+                            claims={claims}
+                            navigate={navigate}
+                          />
+                        ) : (
+                          <PreviousAssessment value={detail.assessment} />
+                        ))}
                       {detail.similarity !== undefined && (
                         <p>
                           Semantic similarity · {detail.similarity.toFixed(3)}{" "}
@@ -855,53 +882,55 @@ export function Inbox({
                           You can also score this job manually.
                         </p>
                       )}
-                      {!detail.mode && (
-                        <p>
-                          Rules {detail.rules}/100 · Role {detail.points.role}
-                          /45 · Confirmed terms {detail.points.evidence}/35 ·
-                          Location {detail.points.location}/12 · Work mode{" "}
-                          {detail.points.mode}
-                          /8
-                        </p>
-                      )}
+                      {(!detail.mode || detail.mode === "provisional") &&
+                        detail.points && (
+                          <p>
+                            Rules {detail.rules}/100 · Role {detail.points.role}
+                            /45 · Confirmed terms {detail.points.evidence}/35 ·
+                            Location {detail.points.location}/12 · Work mode{" "}
+                            {detail.points.mode}
+                            /8
+                          </p>
+                        )}
                       {detail.lowered_for && (
                         <p>
                           Dismissal preference · up to 10 points off for this{" "}
                           {detail.lowered_for}
                         </p>
                       )}
-                      {!detail.mode && (
-                        <>
-                          {detail.role && <p>Closest role · {detail.role}</p>}
-                          <p>
-                            Shared terms ·{" "}
-                            {detail.matched.join(", ") || "None found"}
-                          </p>
-                          {evidence && detail.matched.length > 0 && (
-                            <details>
-                              <summary>
-                                Confirmed experience <ChevronDown size={16} />
-                              </summary>
-                              {detail.matched.map((term) => {
-                                const claim = evidence[term];
-                                return (
-                                  <p key={term}>
-                                    <strong>{term}</strong> ·{" "}
-                                    {claim ? (
-                                      <>
-                                        {claim.alias ? "Alias · " : ""}
-                                        {claim.context} · {claim.text}
-                                      </>
-                                    ) : (
-                                      "Evidence changed. Rank existing jobs again."
-                                    )}
-                                  </p>
-                                );
-                              })}
-                            </details>
-                          )}
-                        </>
-                      )}
+                      {(!detail.mode || detail.mode === "provisional") &&
+                        detail.matched && (
+                          <>
+                            {detail.role && <p>Closest role · {detail.role}</p>}
+                            <p>
+                              Shared terms ·{" "}
+                              {detail.matched.join(", ") || "None found"}
+                            </p>
+                            {evidence && detail.matched.length > 0 && (
+                              <details>
+                                <summary>
+                                  Confirmed experience <ChevronDown size={16} />
+                                </summary>
+                                {detail.matched.map((term) => {
+                                  const claim = evidence[term];
+                                  return (
+                                    <p key={term}>
+                                      <strong>{term}</strong> ·{" "}
+                                      {claim ? (
+                                        <>
+                                          {claim.alias ? "Alias · " : ""}
+                                          {claim.context} · {claim.text}
+                                        </>
+                                      ) : (
+                                        "Evidence changed. Rank existing jobs again."
+                                      )}
+                                    </p>
+                                  );
+                                })}
+                              </details>
+                            )}
+                          </>
+                        )}
                     </div>
                   )}
                   <small>

@@ -96,10 +96,14 @@ def unseal(settings, user):
 
 def append_items(lines, items):
     for item in items:
+        rating = f"{item['fit']}/100" if item["fit"] is not None else "Fast pending"
+        if item.get("held"):
+            rating = "Needs clarification"
+        elif item.get("provisional"):
+            rating = f"Provisional estimate · {rating}"
         lines.extend(
             [
-                f"{item['title']} · {item['company']} · "
-                + (f"{item['fit']}/100" if item["fit"] is not None else "Fast pending"),
+                f"{item['title']} · {item['company']} · {rating}",
                 f"{item['source']} · {item['url']}",
             ]
         )

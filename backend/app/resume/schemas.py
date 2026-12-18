@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, get_args
 
@@ -104,8 +104,22 @@ class ExtractClaimsRequest(BaseModel):
     replace_unverified_from_source: bool = False
 
 
+ClaimKind = Literal["heading", "bullet", "stack"]
+
+
+class ClaimMetadata(BaseModel):
+    parent_id: str | None = Field(default=None, min_length=1, max_length=64)
+    kind: ClaimKind | None = None
+    provenance: Literal["document", "repository", "owner", "owner_correction"] | None = None
+    as_of: date | None = None
+
+
 class ExtractedClaimItem(BaseModel):
     """Single factual claim produced by the LLM structured extractor."""
+
+    kind: ClaimKind | None = None
+    parent_index: int | None = Field(default=None, ge=0)
+    evidence: str | None = Field(default=None, min_length=1, max_length=4000)
 
     category: ClaimCategory
     employer_or_context: str = Field(min_length=1, max_length=255)
@@ -135,12 +149,13 @@ class ExtractedClaimsPayload(BaseModel):
     claims: list[ExtractedClaimItem] = Field(default_factory=list, max_length=200)
 
 
-class ClaimResponse(BaseModel):
+class ClaimResponse(ClaimMetadata):
     """Serialized ProfileClaim returned by claim endpoints."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: str
+    original_text: str | None = None
     review_group: str | None = None
     review_key: str | None = None
     source_doc_id: uuid.UUID | None
@@ -153,7 +168,7 @@ class ClaimResponse(BaseModel):
     updated_at: datetime
 
 
-class ClaimCreateRequest(BaseModel):
+class ClaimCreateRequest(ClaimMetadata):
     """Manual claim creation request for POST /api/claims."""
 
     category: ClaimCategory
@@ -172,7 +187,7 @@ class ClaimCreateRequest(BaseModel):
         return cleaned
 
 
-class ClaimUpdateRequest(BaseModel):
+class ClaimUpdateRequest(ClaimMetadata):
     """Partial update request for PATCH /api/claims/{claim_id}."""
 
     category: ClaimCategory | None = None
@@ -279,8 +294,17 @@ class ProfilePreferencesSchema(BaseModel):
     commute_radius: float | None = Field(default=None, gt=0, le=10000)
     commute_unit: Literal["km", "minutes"] = "minutes"
     min_salary_cad: int | None = Field(default=None, ge=0, le=2147483647)
+    require_salary: bool = False
+    target_salary_min_cad: int | None = Field(default=None, ge=0, le=2147483647)
+    target_salary_max_cad: int | None = Field(default=None, ge=0, le=2147483647)
+    desired_seniority: list[Seniority] = Field(default_factory=list)
+    preferred_work_modes: list[Literal["remote", "hybrid", "onsite"]] = Field(default_factory=list)
+    avoid_roles: list[str] = Field(default_factory=list)
+    work_context: str = Field(default="", max_length=2000)
 
-    @field_validator("min_salary_cad", mode="before")
+    @field_validator(
+        "min_salary_cad", "target_salary_min_cad", "target_salary_max_cad", mode="before"
+    )
     @classmethod
     def salary(cls, value):
         if value is None or isinstance(value, int) and not isinstance(value, bool):
@@ -307,6 +331,9 @@ class ProfilePreferencesSchema(BaseModel):
 
     @model_validator(mode="after")
     def ordered_bounds(self):
+        low, high = self.target_salary_min_cad, self.target_salary_max_cad
+        if low is not None and high is not None and low > high:
+            raise ValueError("Minimum target salary exceeds maximum target salary")
         levels = get_args(Seniority)
         if self.min_seniority and self.max_seniority:
             if levels.index(self.min_seniority) > levels.index(self.max_seniority):

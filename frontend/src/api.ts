@@ -1,4 +1,9 @@
 export interface Claim {
+  parent_id?: string | null;
+  kind?: "heading" | "bullet" | "stack" | null;
+  provenance?: string | null;
+  as_of?: string | null;
+  source_doc_id?: string | null;
   updated_at?: string;
   review_group?: string | null;
   review_key?: string | null;
@@ -60,6 +65,13 @@ export interface Profile {
     work_modes: string[];
     canada_remote_ok: boolean;
     min_salary_cad: number | string | null;
+    require_salary?: boolean;
+    target_salary_min_cad?: number | null;
+    target_salary_max_cad?: number | null;
+    desired_seniority?: string[];
+    preferred_work_modes?: string[];
+    avoid_roles?: string[];
+    work_context?: string;
     hometown?: string | null;
     commute_radius?: number | null;
     commute_unit?: "km" | "minutes";
@@ -72,7 +84,18 @@ export interface Profile {
 }
 interface Skills {
   matches: Record<string, string[]>;
+  partial?: Record<string, string[]>;
   gaps: string[];
+  ratio?: number | null;
+}
+export interface Assessment {
+  qualification?: number | null;
+  preference_fit?: number;
+  role?: string;
+  practical?: Record<string, boolean | null>;
+  required: Skills;
+  preferred: Skills;
+  unknowns?: string[];
 }
 export interface Feedback {
   note: string;
@@ -92,14 +115,12 @@ export interface Job {
     profile_version: number;
     passed_hard_rules: boolean;
     final_score: number | null;
-    breakdown_json: {
+    breakdown_json: Assessment & {
       filter_reasons: string[];
       preflight?: { outcome: "passed" | "overridden"; acknowledged: string[] };
       unknowns: string[];
       points?: Record<string, number>;
       weights: Record<string, number>;
-      required: Skills;
-      preferred: Skills;
       role: string;
       commute?: {
         from: string;

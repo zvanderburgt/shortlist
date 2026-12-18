@@ -35,16 +35,16 @@ import { useNavigation } from "./hooks/useNavigation";
 import { Tailor } from "./Tailor";
 
 const pages = {
+  Shortlist: BriefcaseBusiness,
+  Experience: UserRound,
   Digest: Newspaper,
-  Jobs: BriefcaseBusiness,
-  "My Profile": UserRound,
   Sources: Rss,
   Ops: Activity,
 };
 const routes = {
   Digest: "digest",
-  Jobs: "jobs",
-  "My Profile": "profile",
+  Shortlist: "jobs",
+  Experience: "profile",
   Sources: "sources",
   Ops: "ops",
 };
@@ -142,7 +142,7 @@ export function App() {
   const [, root, panel, sub] = base.split("/");
   const page =
     (Object.keys(routes) as Page[]).find((k) => routes[k] === root) ??
-    "My Profile";
+    "Experience";
   const selectedJob =
     root === "jobs" ? data?.jobs.find((j) => j.id === panel)?.id : undefined;
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
@@ -258,7 +258,7 @@ export function App() {
       )
         navigate(
           profile.version > 1 && claims.some((c) => c.verified_by_user)
-            ? "/digest"
+            ? "/jobs"
             : "/profile",
           true,
         );
@@ -369,7 +369,7 @@ export function App() {
         const Icon = pages[name];
         const slug = routes[name];
         const href =
-          name === "Jobs" && view === "Tailor"
+          name === "Shortlist" && view === "Tailor"
             ? "/jobs/" + selectedJob
             : name === page
               ? path
@@ -480,12 +480,12 @@ export function App() {
             aria-label={view}
             aria-busy={!!busy || !!working}
           >
-            <div hidden={view !== "My Profile"}>
-              {(page === "My Profile" || last.profile) && (
+            <div hidden={view !== "Experience"}>
+              {(page === "Experience" || last.profile) && (
                 <ProfilePage
-                  active={page === "My Profile" && !setup}
+                  active={page === "Experience" && !setup}
                   panel={
-                    page === "My Profile" ? panel : last.profile?.split("/")[2]
+                    page === "Experience" ? panel : last.profile?.split("/")[2]
                   }
                   navigate={navigate}
                   data={data}
@@ -495,15 +495,15 @@ export function App() {
                 />
               )}
             </div>
-            <div hidden={view !== "Jobs"}>
-              {(page === "Jobs" || last.jobs) && (
+            <div hidden={view !== "Shortlist"}>
+              {(page === "Shortlist" || last.jobs) && (
                 <Jobs
-                  path={page === "Jobs" ? path : last.jobs}
+                  path={page === "Shortlist" ? path : last.jobs}
                   discovery={
                     base === "/jobs" ? path : (last.discovery ?? "/jobs")
                   }
                   navigate={navigate}
-                  active={view === "Jobs" && !setup}
+                  active={view === "Shortlist" && !setup}
                   data={data}
                   patch={patch}
                   run={run}

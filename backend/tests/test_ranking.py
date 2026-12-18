@@ -48,7 +48,7 @@ async def seed(factory, owner):
         jobs = {}
         for i, title in enumerate(
             [
-                "Plumber",
+                "Shipping Clerk",
                 "Warehouse Supervisor",
                 "Senior Warehouse Supervisor",
                 "Logistics Coordinator",
@@ -98,6 +98,30 @@ async def test_rules_and_rank_only(test_env, monkeypatch):
         assert (await ranking.rank(factory, other.id))["count"] == 0
 
 
+async def test_preflight_holds_unknowns_and_skips_unrelated_jobs(test_env):
+    factory, owner, _, settings = test_env
+    base = ManualJob(title="Warehouse Supervisor", company="Example", description="Manage a team")
+    async with factory.begin() as db:
+        await store_board(
+            db,
+            owner.id,
+            CATALOG[0],
+            {
+                "unrelated": base.model_copy(update={"title": "Plumber"}),
+                "unclear": base.model_copy(update={"work_mode": "remote"}),
+            },
+        )
+    async with _make_client_for_user(factory, owner, settings) as client:
+        await profile(client)
+        await client.put(URL, json={"mode": "fast"})
+        report = await ranking.rank(factory, owner.id, settings)
+        assert report["filtered"] == report["clarification"] == 1
+        assert report["pending"] == report["computed"] == 0
+        assert (await client.get("/api/sources/listings?fit=pending")).json()["total"] == 0
+        held = (await client.get("/api/sources/listings?decision=watch")).json()["items"]
+        assert held[0]["fit_detail"]["clarification"] == ["confirm_remote_eligibility"]
+
+
 async def test_decisions_precede_fast_and_survive_failure(test_env, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
@@ -137,7 +161,8 @@ async def test_decisions_precede_fast_and_survive_failure(test_env, monkeypatch)
         assert current["1"].decision_detail["stack_score"] == 9
         assert current["1"].fit is None
         assert current["2"].decision_detail["reason"] == "stale"
-        assert current["3"].fit == -1
+        assert current["3"].decision == "watch"
+        assert current["3"].decision_detail["reason"] == "no_core_overlap"
         raise BudgetExceededError("daily", "limit")
 
     monkeypatch.setattr(ranking.extraction, "extract", unavailable)
@@ -151,7 +176,10 @@ async def test_decisions_precede_fast_and_survive_failure(test_env, monkeypatch)
         assert (await ranking.rank(factory, owner.id, settings))["fallback"] == "budget"
         assert (await rows())["1"].evaluated_at == first.evaluated_at
         listings = (await client.get("/api/sources/listings")).json()["items"]
-        assert listings[0]["decision_detail"]["reason"] == "thin_stack_signal"
+        assert {row["decision_detail"]["reason"] for row in listings[:2]} == {
+            "thin_stack_signal",
+            "no_core_overlap",
+        }
 
         async with factory.begin() as db:
             db.add(

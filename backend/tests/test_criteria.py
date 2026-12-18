@@ -195,7 +195,8 @@ async def test_preview_is_local_and_only_confirmed_aliases_count(test_env):
         assert thin["stack_score"] == 9 and thin["reason"] == "thin_stack_signal"
         body["posting"] = dict(POSTING, description="Kubernetes Kotlin AWS")
         result = (await client.post(endpoint, json=body)).json()
-        assert result["decision"] == "reject" and result["gaps"] == ["AWS", "Kotlin"]
+        assert result["decision"] == "watch" and result["gaps"] == ["AWS", "Kotlin"]
+        assert not result["reasons"]
         assert not mock.calls
         async with factory() as db:
             for model in [Listing, Job, LlmRun]:

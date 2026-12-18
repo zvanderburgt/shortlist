@@ -6,24 +6,27 @@ import asyncio
 import hmac
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import NamedTuple
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.deps import get_db_session_factory, get_llm_client
 from app.auth.deps import get_current_user
 from app.config import Settings
-from app.db.models import ProfileClaim, SourceDocument, User
+from app.db.models import ProfileClaim, SourceDocument, User, new_claim_id
 from app.db.session import get_db
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMRequestError, StructuredOutputError
-from app.llm.openai_compat import OpenAICompatClient
+from app.llm.openai_compat import OpenAICompatClient, StructuredCompletionResult
 from app.llm.pricing import is_go
 from app.prompts.loader import load_prompt
-from app.resume.grouping import ResumeIndex, claim_reviews
+from app.resume.constraints import separate_notes
+from app.resume.grouping import ResumeIndex, claim_reviews, key, master_experience, valid_parent
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import (
     ClaimResponse,
@@ -70,11 +73,14 @@ async def _get_owned_source_doc(
     *,
     user_id: uuid.UUID,
     source_doc_id: uuid.UUID,
+    lock: bool = False,
 ) -> SourceDocument:
     stmt = select(SourceDocument).where(
         SourceDocument.id == source_doc_id,
         SourceDocument.user_id == user_id,
     )
+    if lock:
+        stmt = stmt.with_for_update()
     doc = (await db.execute(stmt)).scalar_one_or_none()
     if doc is None:
         raise HTTPException(
@@ -201,7 +207,7 @@ async def confirm_redacted_preview(
             detail="confirm_redaction_reviewed must be true to confirm redacted text.",
         )
 
-    doc = await _get_owned_source_doc(db, user_id=user.id, source_doc_id=source_doc_id)
+    doc = await _get_owned_source_doc(db, user_id=user.id, source_doc_id=source_doc_id, lock=True)
     if not hmac.compare_digest(body.redacted_sha256.lower(), doc.redacted_sha256.lower()):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -246,7 +252,9 @@ async def extract_claims_from_confirmed_document(
             ),
         )
 
-    doc = await _get_owned_source_doc(db, user_id=user.id, source_doc_id=body.source_doc_id)
+    doc = await _get_owned_source_doc(
+        db, user_id=user.id, source_doc_id=body.source_doc_id, lock=True
+    )
     if not hmac.compare_digest(body.redacted_sha256.lower(), doc.redacted_sha256.lower()):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -258,24 +266,42 @@ async def extract_claims_from_confirmed_document(
 
     if doc.confirmed_at is None:
         doc.confirmed_at = datetime.now(UTC)
-        await db.commit()
-        await db.refresh(doc)
 
+    public, limits = separate_notes(doc.redacted_text)
+    try:
+        prose, master = master_experience(public)
+    except ValidationError:
+        raise HTTPException(
+            422, "Check the master resume headings, dates and bullet lengths."
+        ) from None
     prompt = load_prompt("extract_claims", "v4")
-    messages = prompt.render_messages(redacted_text=doc.redacted_text)
+    messages = prompt.render_messages(redacted_text=prose)
     await db.commit()  # Release the connection while waiting for the model.
 
     try:
-        completion = await llm_client.complete_structured(
-            user_id=user.id,
-            slot="fast",
-            task_type=prompt.task_type,
-            messages=messages,
-            response_schema=ExtractedClaimsPayload,
-            model=settings.llm_fast_model,
-            prompt_version=prompt.version,
-            prompt_hash=prompt.prompt_hash,
-            timeout_seconds=settings.claim_extraction_timeout_seconds,
+        completion = (
+            await llm_client.complete_structured(
+                user_id=user.id,
+                slot="fast",
+                task_type=prompt.task_type,
+                messages=messages,
+                response_schema=ExtractedClaimsPayload,
+                model=settings.llm_fast_model,
+                prompt_version=prompt.version,
+                prompt_hash=prompt.prompt_hash,
+                timeout_seconds=settings.claim_extraction_timeout_seconds,
+            )
+            if prose
+            else StructuredCompletionResult(
+                parsed=ExtractedClaimsPayload(),
+                model_id="local-markdown",
+                attempts=0,
+                repair_used=False,
+                input_tokens=0,
+                output_tokens=0,
+                cost_usd=Decimal(0),
+                latency_ms=0,
+            )
         )
     except BudgetExceededError as exc:
         raise HTTPException(
@@ -318,36 +344,75 @@ async def extract_claims_from_confirmed_document(
     if doc.redacted_sha256.lower() != body.redacted_sha256.lower() or not doc.confirmed_at:
         raise HTTPException(409, "Resume changed during extraction. Review it and try again.")
 
+    doc.constraints_json = limits
+    existing = (
+        await db.scalars(
+            select(ProfileClaim).where(ProfileClaim.user_id == user.id).with_for_update()
+        )
+    ).all()
     if body.replace_unverified_from_source:
-        await db.execute(
-            delete(ProfileClaim).where(
-                ProfileClaim.user_id == user.id,
-                ProfileClaim.source_doc_id == doc.id,
-                ProfileClaim.verified_by_user.is_(False),
+        replace = {
+            c.id
+            for c in existing
+            if c.source_doc_id == doc.id and not c.verified_by_user and c.provenance == "document"
+        }
+        # Keep ancestors of approved facts and owner corrections, even when still drafts.
+        for _ in range(2):
+            replace -= {c.parent_id for c in existing if c.id not in replace}
+        if replace:
+            await db.execute(
+                delete(ProfileClaim).where(
+                    ProfileClaim.user_id == user.id, ProfileClaim.id.in_(replace)
+                )
             )
-        )
+            existing = [c for c in existing if c.id not in replace]
 
-    existing = (await db.scalars(select(ProfileClaim).where(ProfileClaim.user_id == user.id))).all()
-    known = {c.review_key for c in await claim_reviews(db, user.id, existing)}
-    index = ResumeIndex(doc.redacted_text)
+    index = ResumeIndex(public)
+    known = {}
+    for c, review in zip(existing, await claim_reviews(db, user.id, existing), strict=True):
+        known[c.parent_id, c.kind == "heading", review.review_key] = c
+        if c.original_key:
+            known[c.parent_id, c.kind == "heading", c.original_key] = c
     created_claims: list[ProfileClaim] = []
-    for extracted in completion.parsed.claims:
-        item = index.normalize(extracted)
-        _, identity = index.review(item)
-        if identity in known:
-            continue
-        known.add(identity)
-        claim = ProfileClaim(
-            user_id=user.id,
-            source_doc_id=doc.id,
-            category=item.category,
-            employer_or_context=item.employer_or_context,
-            date_range=item.date_range,
-            claim_text=item.claim_text,
-            verified_by_user=False,
-        )
-        db.add(claim)
-        created_claims.append(claim)
+    excluded = {key(line) for values in limits.values() for line in values}
+    for batch in (master, completion.parsed.claims):
+        resolved = {}
+        for position, extracted in enumerate(batch):
+            parent = resolved.get(extracted.parent_index)
+            if extracted.parent_index is not None and (
+                not parent or not valid_parent(extracted, parent)
+            ):
+                continue
+            if extracted.kind == "heading" and extracted.category not in {"role", "project"}:
+                continue
+            if key(extracted.claim_text) in excluded:
+                continue
+            if batch is not master and extracted.evidence and extracted.evidence not in prose:
+                continue
+            item = (
+                extracted if parent or extracted.kind == "heading" else index.normalize(extracted)
+            )
+            claim = ProfileClaim(
+                id=new_claim_id(),
+                user_id=user.id,
+                source_doc_id=doc.id,
+                category=item.category,
+                employer_or_context=item.employer_or_context,
+                date_range=item.date_range,
+                claim_text=item.claim_text,
+                verified_by_user=False,
+                parent_id=parent.id if parent else None,
+                kind=item.kind or "bullet",
+                provenance="document",
+                original_text=item.evidence or item.claim_text,
+            )
+            claim.original_key = index.review(claim)[1]
+            identity = (claim.parent_id, claim.kind == "heading", claim.original_key)
+            if identity not in known:
+                known[identity] = claim
+                db.add(claim)
+                created_claims.append(claim)
+            resolved[position] = known[identity]
 
     await db.commit()
 

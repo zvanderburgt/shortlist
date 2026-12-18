@@ -83,6 +83,8 @@ async def ranked_jobs(
         .order_by(
             JobScore.passed_hard_rules.desc(),
             JobScore.final_score.desc().nulls_last(),
+            JobScore.breakdown_json["preferred"]["ratio"].as_float().desc().nulls_last(),
+            JobScore.breakdown_json["preference_fit"].as_float().desc().nulls_last(),
             Job.title,
             Job.company,
             Job.id,
@@ -152,7 +154,7 @@ def warning(response, binding, reasons, facts=None):
 def conflicts(job, prefs, today, metadata):
     result = evaluate(job, prefs.criteria, prefs, "", today, metadata)
     reasons = result["reasons"] + result["requirements"]
-    if result["reason"] == "no_core_overlap":
+    if result["reason"] == "confirm_salary":
         reasons.append(result["reason"])
     if result["region_note"] in {"confirm_location", "confirm_remote_eligibility"}:
         reasons.append(result["region_note"])
@@ -252,7 +254,7 @@ async def manual_job(
                     )
                 )
                 breakdown = baseline(facts, profile, list(claims), posting=body)
-                total = round(sum(breakdown["points"].values()), 2)
+                total = breakdown["qualification"]
                 if prefs.criteria:
                     breakdown["preflight"] = dict(
                         original_reasons=original,

@@ -187,13 +187,14 @@ def test_known_posting_ranking():
         1,
     )
     examples = [
-        ("Enterprise Sales Engineer", "Worldwide", "B2B sales", 0, False),
+        ("Enterprise Sales Engineer", "Worldwide", "B2B sales", 0, True),
+        ("Staff Nurse", "Canada", "Patient care", 0, True),
         ("AI Creative Engineer", "Worldwide", "Social media campaigns", 0, False),
         ("Software Engineer", "USA Only", "Python React SQL TypeScript database", 0, True),
         ("Software Engineer, Security", "Toronto", "Python Azure", 1, False),
         ("Intermediate Backend Engineer", "Worldwide", "Python database", 2, False),
         ("Senior React Full-stack Developer", "Worldwide", "React SQL", 0, True),
-        ("Graphic Designer", "Worldwide", "Graphic design", 0, False),
+        ("Graphic Designer", "Worldwide", "Graphic design", 0, True),
         ("Full-Stack Developer", "Worldwide", "React TypeScript", 3, False),
         ("Staff Software Engineer", "Worldwide", "SQL Python", 0, True),
         ("Front-End Developer", "Worldwide", "TypeScript React", 1, False),
@@ -236,7 +237,7 @@ def test_known_posting_ranking():
     ndcg = dcg(grades) / dcg(sorted(grades, reverse=True))
     print(f"NDCG@5 {ndcg:.3f}")
     assert ndcg >= 0.80
-    for title, location in [("Staff Nurse", "Canada"), ("Developer", "USA, Canada")]:
+    for title, location in [("Developer", "Worldwide"), ("Developer", "USA, Canada")]:
         assert not estimate(
             dict(
                 title=title,

@@ -11,12 +11,13 @@ from app.api.deps import get_llm_client
 from app.api.profile import _get_or_create_profile
 from app.auth.deps import get_current_user
 from app.config import Settings
-from app.db.models import Job, ProfileClaim, ResumeVariant, SourceDocument, User
+from app.db.models import Job, JobScore, ProfileClaim, ResumeVariant, SourceDocument, User
 from app.db.session import get_db
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.openai_compat import OpenAICompatClient
 from app.prompts.loader import load_prompt
+from app.resume.constraints import banned_facts
 from app.resume.export import render
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import ContactHeaderSchema
@@ -26,8 +27,9 @@ from app.resume.tailoring import (
     TailoringPlan,
     VariantSummary,
     VariantView,
+    select_evidence,
 )
-from app.resume.validator import check, review
+from app.resume.validator import check, prohibited, review
 
 router = APIRouter(prefix="/api", tags=["variants"])
 
@@ -60,6 +62,7 @@ async def append_variant(db: AsyncSession, variant: ResumeVariant) -> ResumeVari
 def snapshot(c: ProfileClaim) -> dict:
     return {
         "id": c.id,
+        **({"kind": c.kind, "parent_id": c.parent_id} if c.kind or c.parent_id else {}),
         "employer_or_context": c.employer_or_context,
         "claim_text": c.claim_text,
         "category": c.category,
@@ -114,25 +117,35 @@ async def tailor(
         .where(ProfileClaim.user_id == uid, ProfileClaim.verified_by_user.is_(True))
         .order_by(ProfileClaim.id)
     )
-    evidence = {}
-    outbound = []
+    assessment = await db.scalar(
+        select(JobScore.breakdown_json)
+        .where(JobScore.user_id == uid, JobScore.job_id == job_id)
+        .order_by(JobScore.scored_at.desc(), JobScore.id.desc())
+        .limit(1)
+    )
+    banned = await banned_facts(db, uid)
+    safe = {}
     for claim in claims:
         # Skip contact-bearing claims entirely to preserve exact evidence identity.
         fields = [claim.claim_text, claim.employer_or_context, claim.date_range or ""]
-        if any(scrub(value, names) != value for value in fields):
+        if any(scrub(value, names) != value or prohibited(value, banned) for value in fields):
             continue
-        evidence[claim.id] = snapshot(claim)
-        outbound.append(
-            {
-                key: evidence[claim.id][key]
-                for key in ("id", "claim_text", "employer_or_context", "date_range", "category")
-            }
-        )
-    if not evidence:
+        safe[claim.id] = snapshot(claim)
+    evidence = select_evidence(safe, assessment or {}, job.title + " " + job.description_plain)
+    outbound = [
+        {key: value for key, value in c.items() if key not in {"updated_at", "source_doc_id"}}
+        for c in evidence.values()
+    ]
+    if not any(c.get("kind") != "heading" for c in outbound):
         raise HTTPException(409, "Verify at least one contact-free claim before tailoring.")
     profile = await _get_or_create_profile(db, user)
-    prompt = load_prompt("tailor_resume", "v2")
+    structured = any(c.get("kind") for c in outbound)
+    prompt = load_prompt("tailor_resume", "v3" if structured else "v2")
     job_data = {k: scrub(getattr(job, k), names) for k in ("title", "company", "description_plain")}
+    for key, text in job_data.items():
+        job_data[key] = "\n".join(
+            line for line in text.splitlines() if not prohibited(line, banned)
+        )
     messages = prompt.render_messages(job=safe_json(job_data), claims=safe_json(outbound))
     await db.commit()
     try:
@@ -150,7 +163,9 @@ async def tailor(
         raise HTTPException(429, str(exc)) from exc
     except LLMError as exc:
         raise HTTPException(502, f"Tailoring failed ({exc.error_code}).") from exc
-    report, gaps = review(result.parsed, evidence, profile.skill_aliases_json)
+    report, gaps = review(
+        result.parsed, evidence, profile.skill_aliases_json, await banned_facts(db, uid)
+    )
     # The model request may have been in flight during an edit.
     cited = {c["id"]: c for row in report["bullets"] for c in row["originals"]}
     if cited:
@@ -227,9 +242,10 @@ async def export_variant(
     expected = {c["id"]: c for row in rows for c in row["originals"]}
     profile = await _get_or_create_profile(db, user)
     await recheck(db, user.id, expected)
+    banned = await banned_facts(db, user.id)
     for row in rows:
         item = Suggestion(**{k: row[k] for k in Suggestion.model_fields})
-        if check(item, expected, profile.skill_aliases_json):
+        if check(item, expected, profile.skill_aliases_json, banned):
             raise HTTPException(409, "Supporting facts or aliases changed. Tailor again.")
     header = ContactHeaderSchema()
     if body.contact_source_doc_id:

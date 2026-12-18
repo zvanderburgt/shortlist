@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User
 from app.db.session import get_db
-from app.resume.grouping import claim_reviews, clean, key
+from app.resume.grouping import claim_reviews, clean, key, valid_parent
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import (
     ClaimBulkVerifyRequest,
@@ -48,6 +48,25 @@ async def _get_owned_claim(
             detail="Claim not found.",
         )
     return claim
+
+
+async def _validate_links(db: AsyncSession, claim: ProfileClaim):
+    if claim.kind == "heading" and claim.category not in {"role", "project"}:
+        raise HTTPException(422, "Only roles and projects can be headings.")
+    if claim.parent_id:
+        parent = await _get_owned_claim(db, user_id=claim.user_id, claim_id=claim.parent_id)
+        if not valid_parent(claim, parent):
+            raise HTTPException(422, "Parent and claim must share the same experience context.")
+    if claim.id:
+        children = await db.scalars(
+            select(ProfileClaim).where(
+                ProfileClaim.user_id == claim.user_id, ProfileClaim.parent_id == claim.id
+            )
+        )
+        if not all(valid_parent(child, claim) for child in children):
+            raise HTTPException(
+                409, "Move the linked claims before changing this heading's context."
+            )
 
 
 @router.get("", response_model=list[ClaimResponse])
@@ -92,13 +111,11 @@ async def create_claim(
 
     claim = ProfileClaim(
         user_id=user.id,
-        source_doc_id=body.source_doc_id,
-        category=body.category,
-        employer_or_context=body.employer_or_context,
-        date_range=body.date_range,
-        claim_text=body.claim_text,
-        verified_by_user=body.verified_by_user,
+        **body.model_dump(exclude_none=True),
+        original_text=body.claim_text,
     )
+    claim.provenance = body.provenance or "owner"
+    await _validate_links(db, claim)
     db.add(claim)
     await db.commit()
     await db.refresh(claim)
@@ -162,6 +179,9 @@ async def add_experience(
             employer_or_context=context,
             date_range=dates,
             claim_text=line,
+            original_text=line,
+            provenance="owner",
+            kind="stack" if line.lower().startswith("stack:") else "bullet",
             verified_by_user=False,
         )
         for line in new
@@ -253,6 +273,16 @@ async def update_claim(
     """Edit a claim owned by the current user."""
     claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id)
     fields = body.model_fields_set
+    before = (
+        claim.claim_text,
+        claim.employer_or_context,
+        claim.date_range,
+        claim.category,
+        claim.parent_id,
+        claim.kind,
+    )
+    for name in fields & {"parent_id", "kind", "as_of", "provenance"}:
+        setattr(claim, name, getattr(body, name))
 
     if "category" in fields and body.category is not None:
         claim.category = body.category
@@ -274,6 +304,20 @@ async def update_claim(
                 detail="claim_text cannot be blank.",
             )
         claim.claim_text = cleaned
+    if before != (
+        claim.claim_text,
+        claim.employer_or_context,
+        claim.date_range,
+        claim.category,
+        claim.parent_id,
+        claim.kind,
+    ):
+        claim.original_text = claim.original_text or before[0]
+        claim.provenance = "owner_correction"
+        claim.as_of = body.as_of or datetime.now(UTC).date()
+        claim.verified_by_user = False
+    with db.no_autoflush:
+        await _validate_links(db, claim)
     if "verified_by_user" in fields and body.verified_by_user is not None:
         claim.verified_by_user = body.verified_by_user
 

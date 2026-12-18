@@ -37,8 +37,11 @@ def preferences(raw):
     return DiscoveryScoring(mode="off")
 
 
+JD_VERSION = "v3"
+
+
 def input_hash(posting, model):
-    prompt = load_prompt("extract_jd", "v2")
+    prompt = load_prompt("extract_jd", JD_VERSION)
     fields = [
         prompt.prompt_hash,
         model,
@@ -50,9 +53,12 @@ def input_hash(posting, model):
 
 
 def merge(facts, posting):
-    return facts.model_copy(
-        update=posting.model_dump(include=set(Facts.model_fields), exclude_none=True)
-    )
+    salary = {key for key in Facts.model_fields if key.startswith("salary_")}
+    overrides = posting.model_dump(include=set(Facts.model_fields) - salary, exclude_defaults=True)
+    # Never combine amounts from one source with another source's units or bounds.
+    if posting.salary_min is not None or posting.salary_max is not None:
+        overrides.update(posting.model_dump(include=salary))
+    return facts.model_copy(update=overrides)
 
 
 async def cached(db, owner, body, model):
@@ -64,7 +70,7 @@ async def cached(db, owner, body, model):
 async def extract(
     body: ManualJob, user_id: uuid.UUID, client: OpenAICompatClient, model: str, *, timeout=None
 ) -> ExtractedJob:
-    prompt = load_prompt("extract_jd", "v2")
+    prompt = load_prompt("extract_jd", JD_VERSION)
     job_json = body.model_dump_json(include={"title", "company", "description"})
     job_json = job_json.replace("<", r"\u003c").replace(">", r"\u003e")
     result = await client.complete_structured(
