@@ -5,7 +5,6 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from decimal import Decimal
 from typing import NamedTuple
 from uuid import UUID
 
@@ -23,13 +22,13 @@ from app.db.models import (
     User,
 )
 from app.jobs import extraction, gaps, handled, local_model
-from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize
+from app.jobs.commute import INDEX, PROVINCES, commute_fit, normalize, office_mode, office_place
 from app.jobs.decisions import evaluate, fingerprint, known_skills
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.jobs.scoring import LEVELS, baseline, geography, hard_rules
 from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError, LLMRequestError
-from app.llm.ledger import LlmBudgetLedger
+from app.llm.ledger import LlmBudgetLedger, discovery_settings
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
 from app.resume.pii import scrub_resume_pii
@@ -134,7 +133,8 @@ async def context(db, owner):
     )
 
 
-def legacy_filters(job, prefs, title, today):
+def legacy_filters(job, prefs, title, today, metadata):
+    job.work_mode = office_mode(job) or job.work_mode
     level = next((s for s in LEVELS if s in title), None)
     # Staff engineering titles exceed an intermediate ceiling. Avoid assigning
     # a precise level to Staff, which varies across employers and professions.
@@ -165,7 +165,7 @@ def legacy_filters(job, prefs, title, today):
     ):
         job.canada_eligible = False
     job.seniority = level
-    reasons = hard_rules(job, job, prefs, today)
+    reasons = hard_rules(job, job, prefs, today, discovery=True, metadata=metadata)
     if staff_above_limit:
         reasons.append("above_max_seniority")
     return reasons
@@ -179,17 +179,20 @@ def restore_posting(posting):
     return job
 
 
-def estimate(posting, ctx, today, decision=None):
+LOCATION_FILTERS = {"location_conflict", "outside_commute_band", "canada_ineligible"}
+
+
+def estimate(posting, ctx, today, decision=None, metadata=None):
     prefs, adjacent, vocab, _, version = ctx[:5]
     job = restore_posting(posting)
     title = terms(job.title, role=True)
     if prefs.criteria:
-        decision = decision or evaluate(job, prefs.criteria, prefs, ctx.skills, today)
+        decision = decision or evaluate(job, prefs.criteria, prefs, ctx.skills, today, metadata)
         reasons = []
         if decision["decision"] == "reject":
             reasons = decision["reasons"] or [decision["reason"]]
     else:
-        reasons = legacy_filters(job, prefs, title, today)
+        reasons = legacy_filters(job, prefs, title, today, metadata)
     role, role_fit = "", 0.0
     for roles, weight in [(prefs.target_roles, 1), (adjacent, 0.8)]:
         for role_name in roles:
@@ -219,6 +222,7 @@ def estimate(posting, ctx, today, decision=None):
         "role": role,
         "matched": overlap[:8],
         "filters": reasons,
+        "location_conflict": bool(LOCATION_FILTERS.intersection(reasons)),
         "profile_version": version,
     }
 
@@ -266,6 +270,12 @@ class Candidate:
 def apply_fast(candidate, posting, metadata, extracted, ctx, today):
     job = restore_posting(posting)
     facts = extraction.merge(extracted, job)
+    # A broad remote board tag must not mask an office requirement in the posting.
+    facts.work_mode = office_mode(job) or extracted.work_mode or facts.work_mode
+    if facts.work_mode in {"hybrid", "onsite"} and extracted.location:
+        city, _ = office_place(job.location or "")
+        if job.work_mode == "remote" or not city:
+            facts.location = extracted.location
     prefs = ctx.preferences
     values = candidate.values
     detail = values["fit_detail"]
@@ -283,8 +293,10 @@ def apply_fast(candidate, posting, metadata, extracted, ctx, today):
             else []
         )
     else:
-        reasons = hard_rules(job, facts, prefs, today)
-    detail.update(mode="fast", filters=reasons)
+        reasons = hard_rules(job, facts, prefs, today, discovery=True, metadata=metadata)
+    detail.update(
+        mode="fast", filters=reasons, location_conflict=bool(LOCATION_FILTERS.intersection(reasons))
+    )
     if reasons:
         values["fit"] = -1
         return
@@ -339,16 +351,7 @@ async def hydrate(db, owner, candidates, ctx, today):
 
 
 def discovery_client(factory, cfg, run_id):
-    # Leave at least a fifth of each shared cap available for interactive work.
-    cfg = cfg.model_copy(
-        update={
-            "max_daily_requests": cfg.max_daily_requests * 4 // 5,
-            "max_daily_tokens": cfg.max_daily_tokens * 4 // 5,
-            "daily_usd_cap": cfg.daily_usd_cap * Decimal("0.8"),
-            "monthly_usd_cap": cfg.monthly_usd_cap * Decimal("0.8"),
-            "llm_max_retries": 0,
-        }
-    )
+    cfg = discovery_settings(cfg)
     return OpenAICompatClient(
         cfg, LlmBudgetLedger(factory, cfg, discovery=True, discovery_run_id=run_id)
     )
@@ -373,7 +376,7 @@ def is_timeout(exc: Exception) -> bool:
     )
 
 
-async def screen(pending, ctx, config, report):
+async def screen(pending, ctx, config, report, slots):
     roles = {role: 0.8 for role in ctx.adjacent if role.strip()}
     roles.update({role: 1.0 for role in ctx.preferences.target_roles if role.strip()})
     excerpts = 0
@@ -381,14 +384,19 @@ async def screen(pending, ctx, config, report):
         report["screening_error"] = "no_roles"
     else:
         try:
-            _, _, scores, excerpts = await asyncio.to_thread(
+            best, title_scores, scores, excerpts = await asyncio.to_thread(
                 local_model.similarities, roles, pending, rescue=config.rescue, download=True
             )
         except Exception:
             report["screening_error"] = "model_unavailable"
         else:
+            role_names = list(roles)
             for item, score in zip(pending, scores, strict=True):
-                item.values["fit_detail"]["similarity"] = round(float(score), 4)
+                item.values["fit_detail"].update(
+                    similarity=round(float(score), 4),
+                    closest_title_role=role_names[best[item.title]],
+                    description_boost=bool(score > title_scores[item.title]),
+                )
 
     def priority(item):
         detail = item.values["fit_detail"]
@@ -403,21 +411,25 @@ async def screen(pending, ctx, config, report):
     minimum = {"broad": -1, "balanced": 0, "strict": 0.35}[config.screening]
     selected = []
     keys = set()
+    deferred = {"watch": 0, "similarity": 0, "budget": 0}
     ordered = pending if report.get("screening_error") else sorted(pending, key=priority)
     for item in ordered:
         detail = item.values["fit_detail"]
-        if detail.get("similarity", minimum) < minimum or (
-            not config.include_watch and item.values["decision"] == "watch"
-        ):
-            detail["deferred"] = True
-            continue
-        if item.key not in keys and len(keys) >= config.daily_requests:
+        if not config.include_watch and item.values["decision"] == "watch":
+            detail["deferred_reason"] = "watch"
+        elif detail.get("similarity", minimum) < minimum:
+            detail["deferred_reason"] = "similarity"
+        elif item.key not in keys and len(keys) >= slots:
             report["overflow"] = True
-            detail["deferred"] = True
+            detail["deferred_reason"] = "budget"
+        else:
+            keys.add(item.key)
+            selected.append(item)
             continue
-        keys.add(item.key)
-        selected.append(item)
+        detail["deferred"] = True
+        deferred[detail["deferred_reason"]] += 1
     report.update(
+        deferred_reasons=deferred,
         selected=len(selected),
         deferred=len(pending) - len(selected),
         excerpts=excerpts,
@@ -492,6 +504,7 @@ async def score_pending(
                     report["fallback"] = "fast_unavailable"
                     return
                 detail = candidate.values["fit_detail"]
+                detail.pop("queued_run", None)
                 detail["retry"] = True
                 async with factory.begin() as db:
                     await db.execute(
@@ -521,6 +534,7 @@ async def score_pending(
             if not await current(db, owner, ctx):
                 report["fallback"] = "profile_changed"
                 return
+            candidate.values["fit_detail"].pop("queued_run", None)
             candidate.values["fit_detail"].pop("retry", None)
             apply_fast(candidate, posting, metadata, facts, ctx, today)
             await db.execute(
@@ -565,7 +579,7 @@ async def resume_batch(db, owner, progress, model, ctx, today):
                 if prefs.criteria
                 else None
             )
-            detail = estimate(row.posting, ctx, today, decision)
+            detail = estimate(row.posting, ctx, today, decision, row.source_metadata)
             await db.execute(
                 update(Listing)
                 .where(Listing.user_id == owner, Listing.id.in_(copies[row.group_id]))
@@ -684,7 +698,7 @@ async def rank(
                     if result["gaps"]:
                         example = {k: posting.get(k) for k in ("title", "company", "url")}
                         observations.append((group, result["gaps"], example))
-                detail = estimate(posting, ctx, today, result)
+                detail = estimate(posting, ctx, today, result, metadata)
                 penalty = 0
                 for field, values in lower.items():
                     if values and feedback_key(posting[field]) in values:
@@ -729,16 +743,35 @@ async def rank(
         report = dict(
             count=len(groups),
             mode="preview" if preview else config.mode,
+            filtered=len(groups) - len(candidates)
+            if fast
+            else sum(group["fit"] == -1 for group in groups.values()),
             computed=0,
             cached=len(candidates) - len(pending),
             pending=len(pending),
         )
         if (config.semantic or preview) and pending:
-            pending = await screen(pending, ctx, config, report)
+            allowance = await LlmBudgetLedger.discovery_allowance(db, owner, cfg, config)
+            # Keep previews useful even after today's requests have been exhausted.
+            slots = allowance["requests_left"]
+            if preview:
+                report["today_slots"] = slots
+                slots = min(config.daily_requests, discovery_settings(cfg).max_daily_requests)
+            pending = await screen(pending, ctx, config, report, slots)
+            if not preview and not slots and report.get("overflow"):
+                report.update(
+                    fallback="budget",
+                    cap="discovery_requests"
+                    if not allowance["discovery_left"]
+                    else "max_daily_requests",
+                )
         if preview:
             report.pop("overflow", None)
             return report
         report.pop("top_titles", None)
+        if run_id and pending and not problem:
+            for candidate in pending:
+                candidate.values["fit_detail"]["queued_run"] = str(run_id)
         changes = [dict(id=uid, **groups[group]) for group, ids in copies.items() for uid in ids]
         if changes:
             if not await current(db, owner, ctx):

@@ -23,7 +23,7 @@ class DiscoveryScoring(BaseModel):
     newest: bool = False
     include_watch: bool = True
     resume_daily: bool = False
-    daily_requests: int = Field(default=50, ge=1, le=1000)
+    daily_requests: int = Field(default=50, ge=1)
     daily_usd: Decimal = Field(default=Decimal("0.50"), gt=0, le=1000, decimal_places=6)
 
 

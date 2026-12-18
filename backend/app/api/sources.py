@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, get_args
 
+from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -36,6 +37,8 @@ from app.jobs.discovery import (
 )
 from app.jobs.extraction import DiscoveryScoring, preferences
 from app.jobs.sources import CATALOG, HOSTS, Preferences, Schedule, Source, Sources, SourceSettings
+from app.llm.connection import account_settings
+from app.llm.ledger import LlmBudgetLedger
 
 router = APIRouter(prefix="/api/sources", tags=["sources"])
 local_router = APIRouter(prefix="/api/sources", tags=["sources"])
@@ -153,7 +156,19 @@ async def activity(
         .order_by(DiscoveryRun.queued_at.desc())
         .limit(20)
     )
+    scoring = preferences(owner.matching)
+    allowance = None
+    if scoring.mode == "fast":
+        try:
+            cfg = account_settings(owner, settings)
+        except (InvalidToken, ValueError, KeyError, OSError):
+            # Keep history available without reporting server defaults as the user's limits.
+            pass
+        else:
+            allowance = await LlmBudgetLedger.discovery_allowance(db, user.id, cfg, scoring)
     return {
+        "fast_enabled": scoring.mode == "fast",
+        "allowance": allowance,
         "worker": state,
         "next_at": next_at,
         "next_timezone": next_zone,
@@ -194,7 +209,9 @@ async def listings(
     decision: Literal["match", "watch", "reject"] | None = None,
     source: Source | None = None,
     work_mode: Literal["remote", "hybrid", "onsite"] | None = None,
-    fit: Literal["all", "eligible", "filtered", "pending"] = "all",
+    fit: Literal[
+        "all", "location", "eligible", "filtered", "pending", "queued", "deferred", "retry"
+    ] = "all",
     min_fit: int | None = Query(None, ge=0, le=100),
     sort: Literal["fit", "newest", "company"] = "fit",
     user: User = Depends(get_current_user),
@@ -203,7 +220,18 @@ async def listings(
     # Check first so a run finishing during the page query still triggers a final refresh.
     active = await active_run(db, user.id)
     page = await workspace.page(
-        db, user.id, view, q, source, work_mode, fit, min_fit, sort, offset, decision
+        db,
+        user.id,
+        view,
+        q,
+        source,
+        work_mode,
+        fit,
+        min_fit,
+        sort,
+        offset,
+        decision,
+        active_run=active,
     )
     return page | {"run_active": active is not None}
 

@@ -21,7 +21,7 @@ const defaults = {
   source: "",
   decision: "",
   work_mode: "",
-  fit: "all",
+  fit: "",
   min_fit: "",
   sort: "fit",
 };
@@ -60,6 +60,7 @@ type Page = {
       gaps?: string[];
     } | null;
     fit?: number | null;
+    queued?: boolean;
     fit_detail?: {
       lowered_for?: string;
       rules: number;
@@ -69,6 +70,9 @@ type Page = {
       role: string;
       mode?: string;
       deferred?: boolean;
+      deferred_reason?: string;
+      closest_title_role?: string;
+      description_boost?: boolean;
       retry?: boolean;
       similarity?: number;
       assessment?: {
@@ -85,7 +89,17 @@ type Page = {
   }[];
 };
 
-function pendingLabel(detail: { deferred?: boolean; retry?: boolean }) {
+const deferredReasons: Record<string, string> = {
+  watch: "Watch jobs were excluded from automatic scoring.",
+  similarity: "Below the semantic similarity cutoff for this run.",
+  budget: "Higher-priority jobs filled this run’s request slots.",
+};
+
+function pendingLabel(
+  detail: { deferred?: boolean; retry?: boolean },
+  queued?: boolean,
+) {
+  if (queued) return "Fast queued";
   return detail.deferred
     ? "Deferred"
     : detail.retry
@@ -197,12 +211,14 @@ export function Inbox({
   const [data, set] = useState<Page>();
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const loading = state === "loading";
+  const defaultFit = view === "inbox" && !filters.decision ? "location" : "all";
+  const fitFilter = filters.fit || defaultFit;
   const [retry, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setState("loading");
     const params = new URLSearchParams({ view, offset: String(offset) });
-    for (const [key, value] of Object.entries(filters))
+    for (const [key, value] of Object.entries({ ...filters, fit: fitFilter }))
       if (value) params.set(key, value);
     let timer = window.setTimeout(() => {
       api<Page>(
@@ -230,7 +246,7 @@ export function Inbox({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [filters, view, offset, retry]);
+  }, [filters, fitFilter, view, offset, retry]);
   const filtered = Object.entries(filters).some(
     ([k, v]) => v !== defaults[k as keyof typeof defaults],
   );
@@ -390,13 +406,22 @@ export function Inbox({
           <label>
             Estimated fit
             <select
-              value={filters.fit}
-              onChange={(e) => filter({ fit: e.target.value, min_fit: "" })}
+              value={fitFilter}
+              onChange={(e) =>
+                filter({
+                  fit: e.target.value === defaultFit ? "" : e.target.value,
+                  min_fit: "",
+                })
+              }
             >
+              <option value="location">Hide location conflicts</option>
               <option value="all">All results</option>
               <option value="eligible">Passed filters</option>
               <option value="filtered">Filtered out</option>
-              <option value="pending">Pending score</option>
+              <option value="pending">Pending score (all)</option>
+              <option value="queued">Fast queued</option>
+              <option value="deferred">Deferred</option>
+              <option value="retry">Retry Fast</option>
             </select>
           </label>
           <label>
@@ -406,7 +431,13 @@ export function Inbox({
               min="0"
               max="100"
               placeholder="Any"
-              disabled={["pending", "filtered"].includes(filters.fit)}
+              disabled={[
+                "pending",
+                "queued",
+                "deferred",
+                "retry",
+                "filtered",
+              ].includes(filters.fit)}
               value={filters.min_fit}
               onChange={(e) => {
                 if (e.target.validity.valid)
@@ -517,6 +548,7 @@ export function Inbox({
             last_seen,
             fit,
             fit_detail: detail,
+            queued,
             dismissal,
             decision,
             decision_detail: result,
@@ -567,7 +599,7 @@ export function Inbox({
                   )}
                   {detail?.mode === "pending" && (
                     <span className="status-pill status-pending">
-                      {pendingLabel(detail)}
+                      {pendingLabel(detail, queued)}
                     </span>
                   )}
                   {fit != null && (
@@ -683,7 +715,7 @@ export function Inbox({
                         {detail.mode === "fast"
                           ? "Fast assessment"
                           : detail.mode === "pending"
-                            ? pendingLabel(detail)
+                            ? pendingLabel(detail, queued)
                             : "Estimated fit"}{" "}
                         · Profile v{detail.profile_version}
                       </strong>
@@ -729,14 +761,27 @@ export function Inbox({
                       {detail.similarity !== undefined && (
                         <p>
                           Semantic similarity · {detail.similarity.toFixed(3)}{" "}
-                          (not a fit score)
+                          (not a fit score).
+                          {detail.closest_title_role &&
+                            ` Closest title match: ${detail.closest_title_role}.`}
+                          {detail.description_boost &&
+                            " The description increased this job’s similarity."}
                         </p>
                       )}
-                      {detail.mode === "pending" && (
+                      {queued && (
+                        <p>
+                          Selected for the current Fast run. This list refreshes
+                          automatically.
+                        </p>
+                      )}
+                      {detail.mode === "pending" && !queued && (
                         <p>
                           {detail.deferred
-                            ? "Outside the current automatic screening selection."
-                            : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
+                            ? (deferredReasons[detail.deferred_reason ?? ""] ??
+                              "Outside the current automatic screening selection.")
+                            : detail.retry
+                              ? "Fast could not score this job. Untried jobs take priority on the next run."
+                              : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
                           You can also score this job manually.
                         </p>
                       )}

@@ -413,7 +413,8 @@ async def check_sources(ctx, run_id: str):
                         "max_daily_requests",
                         "max_daily_tokens",
                         "daily_usd_cap",
-                        "discovery_daily",
+                        "discovery_requests",
+                        "discovery_cost",
                     }
                 ) or (
                     ranking.get("overflow") and ranking.get("fallback") in (None, "skipped_jobs")

@@ -713,9 +713,15 @@ PostgreSQL caches facts per account, exact extraction input, prompt and model ID
 Profile edits only need a rerank. **Save assessment** reuses matching facts when
 you start an application. Changed descriptions or models can require new calls.
 
-Discovery defaults to 50 requests and $0.50 estimated spend per day. Configure
-model pricing for accurate estimates. Automatic calls also stop at 80% of shared
-request, token and spending limits, leaving capacity for interactive work.
+Discovery defaults to 50 requests and $0.50 estimated spend per day. You can set
+**Daily Fast discovery requests** above 1,000. Configure model pricing for accurate
+estimates. Automatic calls still stop at 80% of shared request, token and spending
+limits. For example, a workspace limit of 300 requests allows at most 240 discovery
+requests per day, even if you set discovery to 2,500. **Fast allowance today**
+shows remaining request slots, shared tokens and estimated spending room. It counts
+pending reservations, failed calls and repairs, not blocked attempts. The smaller
+of the two request balances applies. Tokens, costs or provider throttling can stop
+scoring earlier; a request slot is not a guaranteed assessment.
 If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
 until a later ranking run. Check **Recent runs** for progress, limits and fallback
 reasons. **Stop ranking** lets an in-flight request finish. **Rank unranked jobs**
@@ -741,9 +747,15 @@ roles and adjacent roles (weight 0.8). Optional description rescue checks the fi
 without a cutoff; Balanced defers negative similarities; Strict requires 0.35.
 These are experimental cutoffs, not fit probabilities. If screening is unavailable,
 Shortlist uses rules order instead. Daily request slots cap distinct inputs per pass;
-actual remaining limits can stop scoring earlier. Deferred jobs are still visible
-and can be scored manually. Screening never changes the application score.
-See [the offline benchmark](docs/discovery-resources.md) for comparison with rules.
+previews use a fresh day's allowance, while live screening uses the remaining
+request allowance at the start of the run. **Recent runs** breaks down deferrals by
+reason. The inbox filter **Fast queued** shows the active run’s remaining selections.
+**Deferred** shows jobs held back by similarity, Watch preferences or request slots. **Retry Fast**
+shows failed jobs that aren't deferred. Expand a posting to see the closest title
+match and whether the description improved similarity. You can still score any of
+these jobs manually. Screening never changes the application score.
+See [the offline benchmark](docs/discovery-resources.md) to compare ranking methods
+and generate a blind review sample, even without saved examples.
 
 ### Private deployment and live checks
 
@@ -900,9 +912,22 @@ and click its **Use** button under Hometown, or type a town manually.
 
 Search or enter custom roles and locations, then press Enter or choose an
 option. Adjacent suggestions count only when added. Annual CAD salary accepts
-`85,000`, `85000`, `85K` and `85.5K`. Set hometown and radius together to
-keep other cities eligible while retaining credit for preferred cities.
-Job intake accepts an optional one-way override in the selected unit.
+`85,000`, `85000`, `85K` and `85.5K`.
+
+Discovery checks **hybrid and onsite** postings against preferred locations
+and hometown before spending Fast requests, then checks again when extraction
+reveals an office requirement. **Remote Canada** does not make every Canadian
+office eligible. A configured radius adds nearby cities only in the home province.
+Explicitly selected cities remain eligible outside the radius; add a location
+if you would relocate there. A posting with several offices needs one workable
+option. A missing city alone isn't proof of a conflict. Fully remote work still
+uses remote eligibility, not commuting distance.
+
+After changing preferences or upgrading, choose **Rank existing jobs** to
+recheck stored listings. The default discovered inbox hides location conflicts;
+choose **All results** or **Filtered out** to inspect them. Nothing is deleted.
+
+Manual job intake accepts an optional one-way override in the selected unit.
 A 35-minute trip against a 30-minute target gets 30/35 commute credit.
 Unknown travel is neutral and remote jobs skip commute scoring. Saved job
 scores reflect preferences at intake.

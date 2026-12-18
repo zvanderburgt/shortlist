@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from pydantic import BaseModel
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import and_, false, func, or_, select
 
 from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
 from app.jobs import handled
@@ -81,7 +81,20 @@ async def current_evidence(db, owner, rows):
     return matches
 
 
-async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset, decision=None):
+async def page(
+    db,
+    owner,
+    view,
+    q,
+    source,
+    work_mode,
+    fit,
+    min_fit,
+    sort,
+    offset,
+    decision=None,
+    active_run=None,
+):
     available = Listing.available(datetime.now(UTC))
     query = (
         select(
@@ -126,10 +139,26 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
         )
     if work_mode:
         query = query.where(Listing.posting["work_mode"].as_string() == work_mode)
+    if fit == "location":
+        query = query.where(Listing.fit_detail["location_conflict"].as_boolean().is_not(True))
     if fit == "filtered":
         query = query.where(Listing.fit < 0)
-    elif fit == "pending":
+    elif fit in ("pending", "deferred", "retry", "queued"):
         query = query.where(Listing.fit.is_(None))
+        deferred = Listing.fit_detail["deferred"].as_boolean()
+        queued = (
+            Listing.fit_detail["queued_run"].as_string().is_not_distinct_from(str(active_run))
+            if active_run
+            else false()
+        )
+        if fit == "queued":
+            query = query.where(queued)
+        elif fit == "deferred":
+            query = query.where(deferred.is_(True))
+        elif fit == "retry":
+            query = query.where(
+                ~queued, deferred.is_not(True), Listing.fit_detail["retry"].as_boolean().is_(True)
+            )
     elif min_fit is not None or fit == "eligible":
         query = query.where(Listing.fit >= (min_fit or 0))
     grouped = query.subquery()
@@ -205,6 +234,8 @@ async def page(db, owner, view, q, source, work_mode, fit, min_fit, sort, offset
                 expires_at=r.expires_at,
                 fit=r.fit,
                 fit_detail=r.fit_detail,
+                queued=active_run is not None
+                and (r.fit_detail or {}).get("queued_run") == str(active_run),
                 decision=r.decision,
                 decision_detail=r.decision_detail,
                 last_seen=r.last_seen_at,

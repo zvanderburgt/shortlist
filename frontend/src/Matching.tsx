@@ -13,7 +13,7 @@ type Config = {
   resume_daily: boolean;
 };
 
-export function Matching({ run }: { run: Run }) {
+export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
   const [config, setConfig] = useState<Config>();
   const [saved, setSaved] = useState(false);
   const path = "/sources/matching";
@@ -50,6 +50,7 @@ export function Matching({ run }: { run: Run }) {
                 ),
               );
               setSaved(true);
+              onSaved?.();
             });
           }}
         >
@@ -126,7 +127,6 @@ export function Matching({ run }: { run: Run }) {
               type="number"
               name="daily_requests"
               min="1"
-              max="1000"
               required
               defaultValue={config.daily_requests}
             />
@@ -144,8 +144,9 @@ export function Matching({ run }: { run: Run }) {
             />
           </label>
           <p>
-            Limits apply only to automatic Fast scoring. Workspace limits still
-            apply. Pending jobs are retried on the next ranking run.
+            These limits apply to automatic Fast scoring. Discovery also stops
+            at 80% of shared workspace request, token or spending limits.
+            Raising the request count here does not raise those limits.
           </p>
           <label>
             <input

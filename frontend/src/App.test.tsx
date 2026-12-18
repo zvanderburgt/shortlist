@@ -811,7 +811,7 @@ it("retains existing custom entries and saves multi-select choices with opt-in s
   );
   await user.click(screen.getByRole("option", { name: "Waterloo, ON" }));
   await user.type(screen.getByLabelText("Hometown"), "Toronto, ON");
-  await user.type(screen.getByLabelText("Soft radius"), "30");
+  await user.type(screen.getByLabelText("Commute radius"), "30");
   await user.type(screen.getByLabelText(/Minimum annual/), "85.5K");
   await user.click(await button("Save & continue"));
   expect(
@@ -1442,7 +1442,7 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
     fit: 8,
   };
   const path = "/sources/listings?view=inbox&offset=0";
-  responses[path + "&fit=all&sort=fit"] = { items: [item], more: false };
+  responses[path + "&fit=location&sort=fit"] = { items: [item], more: false };
   responses[path + "&decision=watch&fit=all&sort=fit"] = {
     items: [item],
     more: false,

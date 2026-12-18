@@ -7,9 +7,13 @@ import pytest
 import respx
 from pydantic import ValidationError
 
-from app.jobs.commute import distance
+from app.jobs import ranking
+from app.jobs.commute import distance, office_fit
+from app.jobs.criteria import SOFTWARE
+from app.jobs.discovery import store_board
 from app.jobs.schemas import ExtractedJob, ManualJob
 from app.jobs.scoring import baseline, hard_rules
+from app.jobs.sources import CATALOG
 from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema
 from tests.conftest import _make_client_for_user
 from tests.test_jobs import BASE, completion
@@ -76,6 +80,92 @@ def test_soft_commute():
     assert score("Ottawa, ON", mode="remote")["commute"] is None
     km = score("Waterloo, ON", "km")["commute"]
     assert km["estimate"] == km["straight_line_km"]
+
+
+@pytest.mark.parametrize(
+    "location,allowed",
+    [
+        ("Kitchener, Ontario, Canada", True),
+        ("Waterloo, ON (Hybrid)", True),
+        ("Toronto, ON", True),
+        ("Vancouver, BC | Waterloo", True),
+        ("Ottawa, Ontario", False),
+        ("Vancouver", False),
+        ("Montréal, Québec", False),
+        ("Seattle, WA / Remote", False),
+        ("London, UK", False),
+        ("Toronto, Ohio, USA", False),
+    ],
+)
+def test_office_must_be_a_target_or_reachable_from_home(location, allowed):
+    prefs = ProfilePreferencesSchema(
+        hometown="Kitchener, ON",
+        commute_radius=30,
+        target_locations=["Toronto, ON", "Remote Canada"],
+    )
+    assert office_fit(ManualJob(**BASE, location=location, work_mode="hybrid"), prefs) is allowed
+
+
+def test_provincial_boundary_takes_priority_over_distance():
+    prefs = ProfilePreferencesSchema(hometown="Ottawa, ON", commute_radius=100, commute_unit="km")
+    job = ManualJob(**BASE, location="Gatineau, QC", work_mode="hybrid")
+    assert distance(prefs.hometown, job.location) < 100
+    assert office_fit(job, prefs) is False
+    prefs.target_locations = ["Gatineau, Quebec"]
+    assert office_fit(job, prefs) is True
+
+
+@pytest.mark.parametrize("criteria", [None, SOFTWARE])
+async def test_discovery_gates_offices_before_fast_and_rechecks_extraction(
+    test_env, monkeypatch, criteria
+):
+    factory, owner, _, cfg = test_env
+    jobs = {}
+    for key, place, mode, text in [
+        ("us", "Boston, MA", "hybrid", "Hybrid"),
+        ("bc", "Vancouver, BC", None, "This role is hybrid."),
+        ("virtual", "Calgary, AB (Hybrid)", "remote", "Some remote days"),
+        ("local", "Waterloo, ON", "hybrid", "Office twice weekly"),
+        ("remote", "Vancouver, BC", "remote", "Fully remote across Canada"),
+        ("late", "Remote Canada", "remote", "Additional location details"),
+    ]:
+        jobs[key] = ManualJob(
+            title="Software Developer",
+            company=key,
+            location=place,
+            work_mode=mode,
+            description="C# React Azure TypeScript. " + text,
+            url=f"{CATALOG[0].url}/jobs/{key}",
+        )
+    async with factory.begin() as db:
+        await store_board(db, owner.id, CATALOG[0], jobs)
+    calls = []
+
+    async def extract(job, *args, **kwargs):
+        calls.append(job.company)
+        return ExtractedJob(
+            work_mode="hybrid" if job.company == "late" else job.work_mode,
+            location="Vancouver, BC" if job.company == "late" else job.location,
+            required_skills=[],
+            preferred_skills=[],
+            role_family=None,
+        )
+
+    monkeypatch.setattr(ranking.extraction, "extract", extract)
+    async with _make_client_for_user(factory, owner, cfg) as client:
+        preferences = dict(
+            hometown="Kitchener, ON",
+            commute_radius=30,
+            target_locations=["Remote Canada"],
+            criteria=criteria.model_dump() if criteria else None,
+        )
+        assert (await client.put("/api/profile", json={"preferences": preferences})).is_success
+        assert (await client.put("/api/sources/matching", json={"mode": "fast"})).is_success
+        await ranking.rank(factory, owner.id, cfg)
+        assert sorted(calls) == ["late", "local", "remote"]
+        visible = (await client.get("/api/sources/listings?fit=location")).json()
+        assert {r["posting"]["company"] for r in visible["items"]} == {"local", "remote"}
+        assert (await client.get("/api/sources/listings?fit=filtered")).json()["total"] == 4
 
 
 async def test_local_preferences_not_sent(test_env):

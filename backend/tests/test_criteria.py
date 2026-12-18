@@ -137,13 +137,23 @@ def test_stack_and_geography():
     three = preview(description=strong.replace("React", "") + " GitHub Actions CI/CD OpenAPI")
     assert three["stack_score"] == 55 and three["decision"] == "watch"
     assert preview(location="Guelph, ON")["reason"] == "outside_commute_band"
+    assert (
+        preview(
+            location="Kitchener, ON",
+            work_mode="hybrid",
+            metadata={"countries": ["US"], "virtual": True},
+        )["reason"]
+        == "canada_ineligible"
+    )
+    assert (
+        preview(location="Guelph, ON", work_mode="hybrid", metadata={"virtual": True})["reason"]
+        == "outside_commute_band"
+    )
     assert preview(location="Cambridge | Kitchener, Ontario")["region_note"] == "Kitchener, Ontario"
     assert preview(location="St Jacobs, ON")["decision"] == "watch"
     assert preview(location="Remote US")["reason"] == "canada_ineligible"
     assert (
-        preview(location="Remote US only", description=strong, metadata={"virtual": True})[
-            "reason"
-        ]
+        preview(location="Remote US only", description=strong, metadata={"virtual": True})["reason"]
         == "canada_ineligible"
     )
     assert preview(location="Canada")["region_note"] == "confirm_location"

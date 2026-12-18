@@ -78,7 +78,8 @@ def parse(board: Board, data):
                             for p in (first.get("city"), first.get("region"), first.get("country"))
                             if isinstance(p, str) and p.strip()
                         )
-                mode = "remote" if row.get("telecommuting") is True else ""
+                if mode not in {"hybrid", "onsite"} and row.get("telecommuting") is True:
+                    mode = "remote"
                 link = f"{board.url}/j/{key}"
             else:
                 title = row["title"]

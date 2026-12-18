@@ -5,7 +5,7 @@ from datetime import date
 from typing import get_args
 
 from app.db.models import ProfileClaim
-from app.jobs.commute import commute_fit
+from app.jobs.commute import commute_fit, office_fit
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema, Seniority
 
@@ -59,7 +59,13 @@ def geography(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
 
 
 def hard_rules(
-    body: ManualJob, facts: Facts, prefs: ProfilePreferencesSchema, today: date
+    body: ManualJob,
+    facts: Facts,
+    prefs: ProfilePreferencesSchema,
+    today: date,
+    *,
+    discovery: bool = False,
+    metadata: dict | None = None,
 ) -> list[str]:
     reasons = []
     if body.company.casefold() in {v.strip().casefold() for v in prefs.blocked_companies}:
@@ -69,9 +75,14 @@ def hard_rules(
         reasons.append("blocked_term")
     if facts.posted_at and (today - facts.posted_at).days > 30:
         reasons.append("stale")
-    if facts.canada_eligible is False:
+    office = discovery and facts.work_mode in {"hybrid", "onsite"}
+    countries = (metadata or {}).get("countries", [])
+    if facts.canada_eligible is False or (office and countries and "CA" not in countries):
         reasons.append("canada_ineligible")
-    if geography(facts, prefs) is False and facts.work_mode != "remote":
+    if office:
+        if office_fit(facts, prefs) is False:
+            reasons.append("location_conflict")
+    elif geography(facts, prefs) is False and facts.work_mode != "remote":
         reasons.append("location_conflict")
     if facts.work_mode and (
         (prefs.work_modes and facts.work_mode not in prefs.work_modes)

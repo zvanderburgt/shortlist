@@ -30,13 +30,13 @@ it("opts into Fast with discovery limits and allows switching back to local", as
   await user.click(screen.getByLabelText(/Include Watch/));
   const requests = screen.getByLabelText(/Daily Fast/);
   await user.clear(requests);
-  await user.type(requests, "10");
+  await user.type(requests, "2500");
   await user.click(screen.getByText("Save scoring"));
   await screen.findByRole("status");
   expect(saves).toEqual([
     {
       mode: "fast",
-      daily_requests: "10",
+      daily_requests: "2500",
       daily_usd: "0.50",
       semantic: true,
       screening: "balanced",
