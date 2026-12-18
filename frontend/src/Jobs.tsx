@@ -1,5 +1,6 @@
 import { DismissJob, FeedbackNote } from "./DismissJob";
 export type JobsView = "discovered" | "watch" | "in_progress" | "archive";
+import { JobDescription } from "./JobDescription";
 import { Inbox } from "./Inbox";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -271,15 +272,25 @@ export function Jobs({
             <summary>
               Posting and extracted facts <ChevronDown size={16} />
             </summary>
-            <p>{job.description_plain}</p>
-            {Object.entries(job.extracted_json)
-              .filter(([, v]) => v !== null)
-              .map(([key, value]) => (
-                <div key={key}>
-                  {readable(key)} ·{" "}
-                  {Array.isArray(value) ? value.join(", ") : String(value)}
-                </div>
-              ))}
+            <dl className="job-facts">
+              {Object.entries(job.extracted_json)
+                .filter(([, v]) => v != null && (!Array.isArray(v) || v.length))
+                .map(([key, value]) => (
+                  <div key={key}>
+                    <dt>{readable(key)}</dt>
+                    <dd>
+                      {Array.isArray(value)
+                        ? value.join(", ")
+                        : typeof value === "boolean"
+                          ? value
+                            ? "Yes"
+                            : "No"
+                          : String(value)}
+                    </dd>
+                  </div>
+                ))}
+            </dl>
+            <JobDescription text={job.description_plain} />
             {job.source_url && <p>Reference · {job.source_url}</p>}
           </details>
         </section>

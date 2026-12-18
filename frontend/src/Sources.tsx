@@ -1,7 +1,8 @@
 import { DigestSettings } from "./Digest";
 import { Discovery, Schedule } from "./Discovery";
 import { useEffect, useState } from "react";
-import { Building2, Rss, Plus } from "lucide-react";
+import { Trail } from "./Trail";
+import { Building2, Plus } from "lucide-react";
 import { api, Run } from "./api";
 
 type Board = { name: string; url: string };
@@ -205,14 +206,14 @@ export function Sources({ run }: { run: Run }) {
           remote feeds
         </div>
         <section className="card stack">
-          <div className="title">
-            <Rss size={20} />
+          <div className="scenic-header">
+            <Trail scene="lookout" />
             <h2>Job sources</h2>
+            <p>
+              Employer boards and remote feeds need no API key. Changes save
+              automatically.
+            </p>
           </div>
-          <p>
-            Employer boards and remote feeds need no API key. Changes save
-            automatically.
-          </p>
           <div className="columns">
             {[providers, feeds].map((options, i) => (
               <div key={i} className="stack">

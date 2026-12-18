@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.db.models import DiscoveryRun, User
-from app.jobs.discovery import check_sources, dispatch, pending, selected
+from app.jobs.discovery import JOB_TIMEOUT, check_sources, dispatch, pending, selected
 from app.jobs.feeds import FEEDS
 from app.jobs.sources import CATALOG, Preferences, Schedule
 from tests.conftest import _make_client_for_user
@@ -108,14 +108,15 @@ async def test_abandoned_attempt_is_retried_once(test_env):
             attempts=1,
         )
         db.add(run)
+    stale_after = timedelta(seconds=JOB_TIMEOUT + 35)
     async with factory.begin() as db:
         assert not await pending(db, now)
-        assert await pending(db, now + timedelta(minutes=3)) == [(run.id, 1)]
+        assert await pending(db, now + stale_after) == [(run.id, 1)]
         retry = await db.scalar(select(DiscoveryRun))
         retry.status = "running"
         retry.attempts = 2
-        retry.started_at = now + timedelta(minutes=3)
+        retry.started_at = now + stale_after
     async with factory.begin() as db:
-        assert not await pending(db, now + timedelta(minutes=6))
+        assert not await pending(db, now + stale_after * 2)
         row = await db.get(DiscoveryRun, run.id)
         assert row.status == "failed" and row.error_code == "worker_interrupted"

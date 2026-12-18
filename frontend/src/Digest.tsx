@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Trail } from "./Trail";
 import { ArrowRight, ChevronDown } from "lucide-react";
 import { api, cost, date, readable, Run } from "./api";
 
@@ -112,10 +113,15 @@ function useDigest<T>(path: string) {
 
 function Recommendations({ items }: { items: Recommendation[] }) {
   return items.map((item) => (
-    <div className="inset" key={item.url}>
-      <strong>
-        {item.fit == null ? "Fast pending" : item.fit + "/100"} · {item.title}
-      </strong>
+    <div className="inset digest-match" key={item.url}>
+      <div className="spread">
+        <h3>{item.title}</h3>
+        {item.fit == null ? (
+          <span className="status-pill status-pending">Fast pending</span>
+        ) : (
+          <span className="score">{item.fit}/100</span>
+        )}
+      </div>
       <p>
         {item.company} ·{" "}
         <a href={item.url} target="_blank" rel="noopener noreferrer">
@@ -153,20 +159,21 @@ export function MorningDigest({
   const report = live || !data.latest ? data.preview : data.latest;
   return (
     <section className="card stack">
-      <div className="spread">
+      <div className="scenic-header">
+        <Trail scene="lake" />
         <h2>Morning digest</h2>
-        {reload}
+        <small>
+          {report === data.preview ? "Last 24 hours" : "Daily report"} ·{" "}
+          {date(report.start)} – {date(report.end)}
+        </small>
       </div>
-      <div className="row">
+      <div className="end">
         {data.latest && (
           <button className="secondary" onClick={() => preview(!live)}>
             {live ? "Show morning report" : "Preview last 24 hours"}
           </button>
         )}
-        <small>
-          {report === data.preview ? "Last 24 hours" : "Daily report"} ·{" "}
-          {date(report.start)} – {date(report.end)}
-        </small>
+        {reload}
       </div>
       <div className="digest-totals">
         <button onClick={() => browse()}>
@@ -205,10 +212,14 @@ export function MorningDigest({
           <summary>
             Top matches ({report.top.length})<ChevronDown size={16} />
           </summary>
-          <Recommendations items={report.top} />
-          <button onClick={() => browse(undefined, report.min_fit)}>
-            Review discovered jobs
-          </button>
+          <div className="stack digest-list">
+            <Recommendations items={report.top} />
+            <div className="end">
+              <button onClick={() => browse(undefined, report.min_fit)}>
+                Review discovered jobs
+              </button>
+            </div>
+          </div>
         </details>
       )}
 
@@ -217,9 +228,13 @@ export function MorningDigest({
           <summary>
             Watch jobs ({report.watch.length})<ChevronDown size={16} />
           </summary>
-          <p>These jobs need review regardless of estimated fit.</p>
-          <Recommendations items={report.watch} />
-          <button onClick={() => browse("watch")}>Review Watch jobs</button>
+          <div className="stack digest-list">
+            <p>These jobs need review regardless of estimated fit.</p>
+            <Recommendations items={report.watch} />
+            <div className="end">
+              <button onClick={() => browse("watch")}>Review Watch jobs</button>
+            </div>
+          </div>
         </details>
       )}
       <small>

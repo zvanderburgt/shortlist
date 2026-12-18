@@ -285,19 +285,23 @@ async def test_fast_cache_matches_manual_and_stays_out_of_applications(test_env)
             assert len(route.calls) == 4
 
 
-async def test_timeout_skips_job_across_worker_slices(test_env, monkeypatch):
+async def test_failures_skip_job_across_worker_slices(test_env, monkeypatch):
     from uuid import UUID
 
-    from app.llm.errors import LLMRequestError
+    from app.llm.errors import LLMRequestError, StructuredOutputError
 
     factory, owner, _, settings = test_env
     await seed(factory, owner)
     calls = []
+    timeouts = []
 
     async def extract(job, *args, **kwargs):
         calls.append(job.title)
+        timeouts.append(kwargs.get("timeout"))
         if len(calls) == 1:
             raise LLMRequestError("Timed out", error_code="timeout")
+        if len(calls) == 2:
+            raise StructuredOutputError("Bad JSON", error_code="invalid_json")
         return ExtractedJob(required_skills=[], preferred_skills=[], role_family=None)
 
     monkeypatch.setattr(ranking.extraction, "extract", extract)
@@ -312,10 +316,19 @@ async def test_timeout_skips_job_across_worker_slices(test_env, monkeypatch):
             run = await db.get(DiscoveryRun, UUID(uid))
             assert run.status == "partial", run.report
             result = run.report["ranking"]
-            assert result["fallback"] == "timed_out_jobs"
-            assert result["computed"] == 2
-            assert result["pending"] == 1
+            assert result["fallback"] == "skipped_jobs"
+            assert result["computed"] == 1
+            assert result["pending"] == 2
         assert len(set(calls)) == 3
+        assert timeouts == [ranking.FAST_TIMEOUT] * 3
+
+        async def unauthorized(*args, **kwargs):
+            raise LLMRequestError("Unauthorized", status_code=401, error_code="http_401")
+
+        monkeypatch.setattr(ranking.extraction, "extract", unauthorized)
+        fatal = await ranking.rank(factory, owner.id, settings, unranked_only=True)
+        assert fatal["fallback"] == "fast_unavailable"
+        assert fatal["computed"] == 0
 
 
 async def test_daily_discovery_limit_and_resumption(test_env, monkeypatch):
