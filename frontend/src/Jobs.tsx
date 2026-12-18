@@ -1,5 +1,5 @@
 import { DismissJob, FeedbackNote } from "./DismissJob";
-export type JobsView = "discovered" | "watch" | "in_progress" | "archive";
+import type { Navigate } from './hooks/useNavigation';
 import { JobDescription } from "./JobDescription";
 import { Inbox } from "./Inbox";
 import { useEffect, useRef, useState } from "react";
@@ -20,8 +20,7 @@ type Warning = {
 
 export function Jobs({
   active,
-  initial = "discovered",
-  minimum,
+  path, discovery, navigate,
   data,
   patch,
   run,
@@ -29,16 +28,30 @@ export function Jobs({
 }: {
   data: Data;
   active?: boolean;
-  initial?: JobsView;
-  minimum?: number;
+  path: string;
+  discovery: string;
+  navigate: Navigate;
   patch: (p: Partial<Data>) => void;
   run: Run;
   tailor: (id: string) => void;
 }) {
-  const [adding, add] = useState(false),
-    [job, show] = useState<JobDetail>();
-  const [section, select] = useState<JobsView>(initial);
-  const inbox = section === "discovered" || section === "watch";
+  const section = path.split('#')[0].split('/')[2] || 'discovered';
+  const adding = section === 'add';
+  const inbox = section === 'discovered';
+  const [detail, show] = useState<JobDetail>();
+  const job = detail?.id === section ? detail : undefined;
+  const isDetail = !['discovered','in_progress','archive','add'].includes(section);
+  const archive = (job?.application_state ?? 'in_progress') !== 'in_progress';
+  const [failed, fail] = useState(false);
+  useEffect(() => {
+    if (!active || !isDetail || job) return;
+    const controller = new AbortController();
+    fail(false);
+    api<JobDetail>('/jobs/' + encodeURIComponent(section), undefined, 'GET', controller.signal)
+      .then(value => { if (!controller.signal.aborted) show(value); })
+      .catch(() => { if (!controller.signal.aborted) fail(true); });
+    return () => controller.abort();
+  }, [section, active, job, isDetail]);
   const visible = data.jobs.filter(
     (j) =>
       ((j.application_state ?? "in_progress") === "in_progress") ===
@@ -51,17 +64,17 @@ export function Jobs({
     id: string,
     state: Job["application_state"],
     dismissal?: Feedback,
+    failed?: () => void,
   ) {
     run("Updating application", async () => {
       const saved = await api<Job>(
         "/jobs/" + id + "/application",
         { state, dismissal },
         "PUT",
-      );
+      ).catch(e => { failed?.(); throw e; });
       patch({ jobs: data.jobs.map((j) => (j.id === id ? saved : j)) });
       show(undefined);
-      select(state === "in_progress" ? "in_progress" : "archive");
-      window.scrollTo(0, 0);
+      navigate(state === 'in_progress' ? '/jobs/in_progress' : '/jobs/archive');
     });
   }
   const dialog = useRef<HTMLDialogElement>(null);
@@ -91,37 +104,27 @@ export function Jobs({
         return;
       }
       form?.reset();
-      open(result);
+      show(result);
       patch({ jobs: [result, ...data.jobs.filter((j) => j.id !== result.id)] });
       if (
         build &&
         (result.application_state ?? "in_progress") === "in_progress"
       )
         tailor(result.id);
+      else navigate('/jobs/' + result.id);
     });
   }
   const prefs = data.profile.preferences;
   const b = job?.score.breakdown_json;
-  function open(detail?: JobDetail) {
-    show(detail);
-    if (detail)
-      select(
-        (detail.application_state ?? "in_progress") === "in_progress"
-          ? "in_progress"
-          : "archive",
-      );
-    add(false);
-    window.scrollTo(0, 0);
-  }
-  if (job && b)
-    return (
-      <div className="stack">
+  return <>
+    {isDetail && !job && <div className="stack"><p role="status">{failed ? 'Couldn’t open this application. Return to Jobs and try again.' : 'Opening application…'}</p><button className="secondary" onClick={()=>navigate('/jobs/in_progress')}>Back to jobs</button></div>}
+    {job && b && <div className="stack">
         <div className="spread">
-          <button className="ghost" onClick={() => open()}>
+          <button className="ghost" onClick={() => navigate(archive ? '/jobs/archive' : '/jobs/in_progress')}>
             <ArrowLeft size={16} />
-            {section === "archive" ? "Archive" : "In progress"}
+            {archive ? 'Archive' : 'In progress'}
           </button>
-          {section === "archive" ? (
+          {archive ? (
             <button onClick={() => changeState(job.id, "in_progress")}>
               Reopen application
             </button>
@@ -129,8 +132,8 @@ export function Jobs({
             <div className="row">
               <DismissJob
                 title={job.title}
-                dismiss={(feedback) =>
-                  changeState(job.id, "dismissed", feedback)
+                dismiss={(feedback, failed) =>
+                  changeState(job.id, "dismissed", feedback, failed)
                 }
               />
               <button
@@ -164,7 +167,7 @@ export function Jobs({
             data.jobs.find((item) => item.id === job.id)?.package_built) && (
             <span className="tag">Package built</span>
           )}
-          {section === "archive" && (
+          {archive && (
             <>
               <strong className="capitalize">{job.application_state}</strong>
               <FeedbackNote feedback={job.dismissal} />
@@ -294,11 +297,8 @@ export function Jobs({
             {job.source_url && <p>Reference · {job.source_url}</p>}
           </details>
         </section>
-      </div>
-    );
-
-  return (
-    <div className="stack">
+      </div>}
+    <div className="stack" hidden={isDetail}>
       <div className="spread">
         <div className="section-switch" role="group" aria-label="Job lists">
           {(["discovered", "in_progress", "archive"] as const).map((key, i) => (
@@ -307,17 +307,14 @@ export function Jobs({
               aria-pressed={
                 !adding && (key === "discovered" ? inbox : section === key)
               }
-              onClick={() => {
-                select(key);
-                add(false);
-              }}
+              onClick={() => navigate(key === 'discovered' ? discovery : '/jobs/' + key)}
             >
               {["Discovery", "In progress", "Archive"][i]}
               {key === "in_progress" && <span>{count}</span>}
             </button>
           ))}
         </div>
-        <button className="secondary" onClick={() => add(!adding)}>
+        <button className="secondary" onClick={() => navigate(adding ? discovery : '/jobs/add')}>
           {adding ? (
             "Back to list"
           ) : (
@@ -365,26 +362,14 @@ export function Jobs({
           </div>
         </dialog>
       )}
-      {active && inbox && !adding && (
-        <Inbox
-          key={section}
+      <div hidden={!inbox}><Inbox
+          active={!!active && inbox}
+          query={discovery.split('#')[1] ?? ''}
+          updateQuery={query => navigate('/jobs' + (query ? '#' + query : ''), true)}
           build={(posting) => score(posting, undefined, undefined, true)}
-          initialMinFit={minimum}
-          initialDecision={
-            section === "watch"
-              ? "watch"
-              : minimum !== undefined && prefs.criteria
-                ? "match"
-                : ""
-          }
-          openRanked={(id) =>
-            run("Opening job", async () =>
-              open(await api<JobDetail>("/jobs/" + id)),
-            )
-          }
+          openRanked={id => navigate('/jobs/' + id)}
           score={(posting) => score(posting)}
-        />
-      )}
+        /></div>
       <div className="stack" hidden={inbox && !adding}>
         <h2>
           {adding
@@ -471,23 +456,19 @@ export function Jobs({
             </button>
           </div>
         </form>
-        {!adding && !visible.length && (
+        {!adding && !inbox && !isDetail && !visible.length && (
           <div className="card empty-state">
             {section === "archive"
               ? "Completed and dismissed applications will appear here."
               : "Choose a discovered job or add a posting to start an application."}
           </div>
         )}
-        {!adding &&
+        {!adding && !inbox && !isDetail &&
           visible.map((item) => (
             <button
               className="card job"
               key={item.id}
-              onClick={() =>
-                run("Opening job", async () =>
-                  open(await api<JobDetail>("/jobs/" + item.id)),
-                )
-              }
+              onClick={() => navigate('/jobs/' + item.id)}
             >
               <BriefcaseBusiness size={20} />
               <span>
@@ -513,6 +494,5 @@ export function Jobs({
             </button>
           ))}
       </div>
-    </div>
-  );
+    </div></>;
 }
