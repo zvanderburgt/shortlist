@@ -698,7 +698,7 @@ Open the original listing and paste its full description to score and save a job
 Choose **Sources → Search & schedules → Discovery scoring → Fast**, review the
 limits and save. Use **Rank existing jobs** to score stored listings without
 fetching boards, or wait for the next search. New and upgraded accounts use
-**Local estimates only** until you opt in. Embeddings no longer affect ranking.
+**Local estimates only** until you opt in. Semantic screening is separately opt-in.
 Local estimates use title, shared terms, location and work mode, not extracted
 requirements. They can differ substantially from application scores.
 
@@ -717,7 +717,33 @@ Discovery defaults to 50 requests and $0.50 estimated spend per day. Configure
 model pricing for accurate estimates. Automatic calls also stop at 80% of shared
 request, token and spending limits, leaving capacity for interactive work.
 If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
-until a later ranking run. Check **Recent runs** for counts and fallback reasons.
+until a later ranking run. Check **Recent runs** for progress, limits and fallback
+reasons. **Stop ranking** lets an in-flight request finish. **Rank unranked jobs**
+starts a fresh pass over unscored listings, putting failed jobs behind untried ones.
+A provider rate limit stops the run immediately. Optional daily continuation queues
+unfinished work after the next UTC midnight if a daily limit or screening budget
+was reached. This can spend money each day, even without a scheduled search.
+
+#### Preview and enable semantic screening
+
+Set target roles in Job Preferences, save screening settings in **Discovery scoring**,
+then choose **Preview screening**. The worker shows a sample queue in **Recent runs**
+without updating scores or calling Fast. On first use it downloads checksum-verified
+Model2Vec weights and tokenizer (`minishlab/potion-base-2M`) from Hugging Face.
+The worker keeps a bounded, in-memory vector cache. Screening does not send job or
+profile text to the model host. Enabling Fast still sends selected jobs to Fast.
+
+Enable **Prioritise Fast requests with local Model2Vec** to use the preview strategy.
+After hard filters and Fast cache hits, the worker compares each title to target
+roles and adjacent roles (weight 0.8). Optional description rescue checks the first
+600 characters for title similarities below 0.5. The ordering uses local points plus
+45 times similarity, with Match before Watch within each retry tier. Broad orders
+without a cutoff; Balanced defers negative similarities; Strict requires 0.35.
+These are experimental cutoffs, not fit probabilities. If screening is unavailable,
+Shortlist uses rules order instead. Daily request slots cap distinct inputs per pass;
+actual remaining limits can stop scoring earlier. Deferred jobs are still visible
+and can be scored manually. Screening never changes the application score.
+See [the offline benchmark](docs/discovery-resources.md) for comparison with rules.
 
 ### Private deployment and live checks
 

@@ -26,13 +26,25 @@ it("opts into Fast with discovery limits and allows switching back to local", as
   const mode = await screen.findByLabelText("Scoring mode");
   expect((mode as HTMLSelectElement).value).toBe("off");
   await user.selectOptions(mode, "fast");
+  await user.click(screen.getByLabelText(/local Model2Vec/));
+  await user.click(screen.getByLabelText(/Include Watch/));
   const requests = screen.getByLabelText(/Daily Fast/);
   await user.clear(requests);
   await user.type(requests, "10");
   await user.click(screen.getByText("Save scoring"));
   await screen.findByRole("status");
   expect(saves).toEqual([
-    { mode: "fast", daily_requests: "10", daily_usd: "0.50" },
+    {
+      mode: "fast",
+      daily_requests: "10",
+      daily_usd: "0.50",
+      semantic: true,
+      screening: "balanced",
+      rescue: true,
+      newest: false,
+      include_watch: false,
+      resume_daily: false,
+    },
   ]);
   await user.selectOptions(screen.getByLabelText("Scoring mode"), "off");
   await user.click(screen.getByText("Save scoring"));

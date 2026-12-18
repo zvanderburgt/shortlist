@@ -68,6 +68,9 @@ type Page = {
       matched: string[];
       role: string;
       mode?: string;
+      deferred?: boolean;
+      retry?: boolean;
+      similarity?: number;
       assessment?: {
         score: number;
         role: string;
@@ -81,6 +84,14 @@ type Page = {
     posting: Posting;
   }[];
 };
+
+function pendingLabel(detail: { deferred?: boolean; retry?: boolean }) {
+  return detail.deferred
+    ? "Deferred"
+    : detail.retry
+      ? "Retry Fast"
+      : "Fast pending";
+}
 
 export function Inbox({
   score,
@@ -556,7 +567,7 @@ export function Inbox({
                   )}
                   {detail?.mode === "pending" && (
                     <span className="status-pill status-pending">
-                      Fast pending
+                      {pendingLabel(detail)}
                     </span>
                   )}
                   {fit != null && (
@@ -672,7 +683,7 @@ export function Inbox({
                         {detail.mode === "fast"
                           ? "Fast assessment"
                           : detail.mode === "pending"
-                            ? "Fast pending"
+                            ? pendingLabel(detail)
                             : "Estimated fit"}{" "}
                         · Profile v{detail.profile_version}
                       </strong>
@@ -715,10 +726,18 @@ export function Inbox({
                           ))}
                         </>
                       )}
+                      {detail.similarity !== undefined && (
+                        <p>
+                          Semantic similarity · {detail.similarity.toFixed(3)}{" "}
+                          (not a fit score)
+                        </p>
+                      )}
                       {detail.mode === "pending" && (
                         <p>
-                          Waiting for Fast. The next ranking run retries pending
-                          jobs. You can also score this job manually.
+                          {detail.deferred
+                            ? "Outside the current automatic screening selection."
+                            : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
+                          You can also score this job manually.
                         </p>
                       )}
                       {!detail.mode && (

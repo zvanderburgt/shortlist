@@ -60,7 +60,14 @@ def manifest(prefs, boards):
 
 
 async def queue_run(
-    db: AsyncSession, owner: User, trigger: str, now: datetime, *, due=None, unranked_only=False
+    db: AsyncSession,
+    owner: User,
+    trigger: str,
+    now: datetime,
+    *,
+    due=None,
+    unranked_only=False,
+    preview=False,
 ) -> DiscoveryRun:
     """Caller holds the owner lock. Freeze requests before handing an ID to Redis."""
     current = await db.scalar(
@@ -102,6 +109,8 @@ async def queue_run(
     if due is not None:
         boards = [b for b in boards if b.url in due or b.url in waiting]
     report = manifest(prefs, boards)
+    if preview:
+        report["preview"] = True
     if unranked_only:
         report["unranked_only"] = True
     if trigger == "scheduled":
@@ -180,6 +189,31 @@ async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]
     for owner in due_owners:
         await collect_due(db, owner, now)
     await db.flush()
+    # Only the latest non-preview run can request a next-day continuation.
+    for owner in await db.scalars(
+        select(User)
+        .where(
+            User.matching["resume_daily"].as_boolean().is_(True),
+            User.matching["mode"].as_string() == "fast",
+        )
+        .with_for_update(skip_locked=True)
+    ):
+        latest = await db.scalar(
+            select(DiscoveryRun)
+            .where(
+                DiscoveryRun.user_id == owner.id,
+                DiscoveryRun.report["preview"].as_boolean().is_not(True),
+            )
+            .order_by(DiscoveryRun.queued_at.desc())
+            .limit(1)
+        )
+        if (
+            latest
+            and latest.finished_at
+            and utc(latest.finished_at).date() < now.date()
+            and (latest.report or {}).get("resume_daily")
+        ):
+            await queue_run(db, owner, "ranking", now, unranked_only=True)
     rows = await db.execute(
         select(DiscoveryRun.id, DiscoveryRun.attempts)
         .where(DiscoveryRun.status == "queued")
@@ -344,8 +378,7 @@ async def check_sources(ctx, run_id: str):
             if resume:
                 return
     # Rank saved listings even if a remote source is temporarily unavailable.
-    # A Fast slice can take up to 285s. Start a fresh worker slice after a slow fetch.
-    previous = report.get("ranking", {})
+    # Leave room for a 70s slice and one last extraction (up to 195s).
     try:
         if time.monotonic() > deadline - 30 and await fast_enabled(factory, owner):
             report["ranking"] = {"resume": True}
@@ -357,24 +390,41 @@ async def check_sources(ctx, run_id: str):
                 ctx.get("settings"),
                 unranked_only=unranked_only,
                 progress=report.setdefault("ranking_progress", {}),
+                preview=report.get("preview", False),
+                run_id=uid,
             )
-            if previous.get("resume") and result.get("mode") == "fast":
-                computed = previous.get("computed", 0)
-                result["computed"] += computed
-                if unranked_only:
-                    result["count"] += previous.get("count", 0) - previous.get("pending", 0)
-                    result["cached"] += previous.get("cached", 0)
-                else:
-                    result["cached"] = max(0, result["cached"] - computed)
-                result["elapsed_ms"] += previous.get("elapsed_ms", 0)
             report["ranking"] = result
     except Exception:
         report["ranking"] = {"fallback": "ranking_failed"}
     async with factory.begin() as db:
         run = await db.get(DiscoveryRun, uid, with_for_update=True)
         if run and run.status == "running" and run.attempts == attempt:
-            if not report["ranking"].get("resume"):
+            ranking = report["ranking"]
+            if run.error_code == "stop_requested":
+                run.error_code = None
+                if ranking.pop("resume", None) or ranking.get("pending"):
+                    ranking["fallback"] = "stopped"
+            if not ranking.get("resume"):
                 report.pop("ranking_progress", None)
+                if (
+                    ranking.get("fallback") == "budget"
+                    and ranking.get("cap")
+                    in {
+                        "max_daily_requests",
+                        "max_daily_tokens",
+                        "daily_usd_cap",
+                        "discovery_daily",
+                    }
+                ) or (
+                    ranking.get("overflow") and ranking.get("fallback") in (None, "skipped_jobs")
+                ):
+                    report["resume_daily"] = bool(
+                        await db.scalar(
+                            select(User.matching["resume_daily"].as_boolean()).where(
+                                User.id == owner
+                            )
+                        )
+                    )
             run.report = report
             run.dayforce_progress = None
             if report["ranking"].get("resume"):

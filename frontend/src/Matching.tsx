@@ -5,6 +5,12 @@ type Config = {
   mode: "off" | "fast";
   daily_requests: number;
   daily_usd: string;
+  semantic: boolean;
+  screening: "broad" | "balanced" | "strict";
+  rescue: boolean;
+  newest: boolean;
+  include_watch: boolean;
+  resume_daily: boolean;
 };
 
 export function Matching({ run }: { run: Run }) {
@@ -32,7 +38,14 @@ export function Matching({ run }: { run: Run }) {
               setConfig(
                 await api<Config>(
                   path,
-                  { ...config, ...Object.fromEntries(fields) },
+                  {
+                    ...Object.fromEntries(fields),
+                    semantic: fields.has("semantic"),
+                    rescue: fields.has("rescue"),
+                    newest: fields.has("newest"),
+                    include_watch: fields.has("include_watch"),
+                    resume_daily: fields.has("resume_daily"),
+                  },
                   "PUT",
                 ),
               );
@@ -53,6 +66,60 @@ export function Matching({ run }: { run: Run }) {
             extracted requirements locally and reuses them when you start an
             application.
           </p>
+          <fieldset>
+            <legend>Semantic screening</legend>
+            <label>
+              <input
+                type="checkbox"
+                name="semantic"
+                defaultChecked={config.semantic}
+              />{" "}
+              Prioritise Fast requests with local Model2Vec
+            </label>
+            <p>
+              Screening and previews download a verified model from Hugging Face
+              on first use. Job text stays local during screening. Lower
+              priorities are deferred, not rejected. If screening is
+              unavailable, Fast uses the usual rules.
+            </p>
+            <label>
+              Screening strictness
+              <select
+                name="screening"
+                defaultValue={config.screening ?? "balanced"}
+              >
+                <option value="broad">Broad · order only</option>
+                <option value="balanced">
+                  Balanced · defer negative similarity
+                </option>
+                <option value="strict">Strict · require 0.35 similarity</option>
+              </select>
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                name="rescue"
+                defaultChecked={config.rescue ?? true}
+              />{" "}
+              Check descriptions for weak title matches
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                name="newest"
+                defaultChecked={config.newest}
+              />{" "}
+              Prefer newer postings on ties
+            </label>
+            <label>
+              <input
+                type="checkbox"
+                name="include_watch"
+                defaultChecked={config.include_watch ?? true}
+              />{" "}
+              Include Watch jobs after matches
+            </label>
+          </fieldset>
           <label>
             Daily Fast discovery requests
             <input
@@ -80,6 +147,15 @@ export function Matching({ run }: { run: Run }) {
             Limits apply only to automatic Fast scoring. Workspace limits still
             apply. Pending jobs are retried on the next ranking run.
           </p>
+          <label>
+            <input
+              type="checkbox"
+              name="resume_daily"
+              defaultChecked={config.resume_daily}
+            />{" "}
+            Automatically resume unfinished Fast scoring after the daily reset
+            (00:00 UTC). This can incur charges each day.
+          </label>
           <div className="end">
             <button>Save scoring</button>
           </div>

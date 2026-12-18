@@ -168,7 +168,9 @@ async def activity(
                 started_at=row.started_at,
                 finished_at=row.finished_at,
                 attempts=row.attempts,
-                report=row.report,
+                report={k: v for k, v in row.report.items() if k != "ranking_progress"}
+                if row.report
+                else row.report,
                 error_code=row.error_code,
             )
             for row in recent
@@ -263,13 +265,46 @@ async def save_matching(
 @router.post("/rank", status_code=202)
 async def rank_existing(
     unranked_only: bool = False,
+    preview: bool = False,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
-    run = await queue_run(db, owner, "ranking", datetime.now(UTC), unranked_only=unranked_only)
+    if preview and await active_run(db, owner.id):
+        raise HTTPException(409, "Wait for the current run to finish before previewing.")
+    run = await queue_run(
+        db, owner, "ranking", datetime.now(UTC), unranked_only=unranked_only, preview=preview
+    )
     await db.commit()
     return {"id": run.id}
+
+
+@router.post("/runs/{run_id}/stop", status_code=204)
+async def stop_ranking(
+    run_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    run = await db.scalar(
+        select(DiscoveryRun)
+        .where(
+            DiscoveryRun.id == run_id,
+            DiscoveryRun.user_id == user.id,
+            DiscoveryRun.status.in_(ACTIVE),
+        )
+        .with_for_update()
+    )
+    if not run or (run.trigger != "ranking" and not (run.report or {}).get("ranking")):
+        raise HTTPException(409, "No active ranking to stop.")
+    if run.status == "queued":
+        report = dict(run.report or {})
+        report.pop("ranking_progress", None)
+        ranking = dict(report.get("ranking", {}), fallback="stopped")
+        ranking.pop("resume", None)
+        run.report = report | {"ranking": ranking}
+        run.status = "partial"
+        run.finished_at = datetime.now(UTC)
+    else:
+        run.error_code = "stop_requested"
+    await db.commit()
 
 
 @local_router.get("/gaps")
