@@ -30,7 +30,8 @@ import {
 import { useHealth } from "./hooks/useHealth";
 import { ProfilePage } from "./Profile";
 import { Connection, ConnectionInfo } from "./Connection";
-import { Jobs, JobsView } from "./Jobs";
+import { Jobs } from "./Jobs";
+import { useNavigation } from './hooks/useNavigation';
 import { Tailor } from "./Tailor";
 
 const pages = {
@@ -40,7 +41,8 @@ const pages = {
   Sources: Rss,
   Ops: Activity,
 };
-type Page = keyof typeof pages | "Tailor";
+const routes = {Digest:'digest', Jobs:'jobs', 'My Profile':'profile', Sources:'sources', Ops:'ops'};
+type Page = keyof typeof pages;
 function Brand() {
   return (
     <div className="brand">
@@ -130,23 +132,23 @@ export function App() {
     [auth, setAuth] = useState("");
   const [busy, setBusy] = useState("Opening workspace"),
     [error, setError] = useState("");
-  const [jobsView, setJobsView] = useState<{
-    section: JobsView;
-    minFit?: number;
-    revision: number;
-  }>({ section: "discovered", revision: 0 });
-  function browse(section: JobsView = "discovered", minFit?: number) {
-    setJobsView((prev) => ({ section, minFit, revision: prev.revision + 1 }));
-    navigate("Jobs");
-  }
-  const [view, setView] = useState<Page>("My Profile"),
-    [job, setJob] = useState("");
-  const heading = useRef<HTMLHeadingElement>(null);
-  function navigate(i: Page) {
-    setView(i);
-    setError("");
-    window.scrollTo(0, 0);
-    requestAnimationFrame(() => heading.current?.focus());
+  const {path, base, last, heading, navigate, reset} = useNavigation();
+  const [,root, panel, sub] = base.split('/');
+  const page = (Object.keys(routes) as Page[]).find(k => routes[k] === root) ?? 'My Profile';
+  const selectedJob = root === 'jobs' && data?.jobs.find(j => j.id === panel)?.id;
+  const view = selectedJob && sub === 'tailor' ? 'Tailor' : page;
+  const [job, setJob] = useState('');
+  const [pending, setPending] = useState<Record<string,string>>({});
+  const [failures, setFailures] = useState<Record<string,string>>({});
+  const working = pending[page];
+  function browse(decision?: 'watch', minimum?: number) {
+    const filters = new URLSearchParams();
+    if (decision) filters.set('decision', decision);
+    if (minimum !== undefined) {
+      if (data?.profile.preferences.criteria) filters.set('decision', 'match');
+      filters.set('min_fit',String(minimum));
+    }
+    navigate('/jobs' + (filters.size ? '#' + filters : ''));
   }
   function lock() {
     readLocal(false);
@@ -154,8 +156,9 @@ export function App() {
     setSetup(undefined);
     setLocked(true);
     setData(undefined);
-    setView("My Profile");
-    setJobsView({ section: "discovered", revision: 0 });
+    reset();
+    setFailures({});
+    setPending({});
     setJob("");
     setError("");
   }
@@ -164,7 +167,10 @@ export function App() {
     setData((d) => d && { ...d, usage });
   }
   const run: Run = async (label, fn) => {
-    setBusy(label);
+    const global = !data || label === 'Opening workspace' || label === 'Signing out' || label === 'Opening settings';
+    if (global) setBusy(label);
+    else setPending(old => ({...old,[page]:label}));
+    setFailures(old => ({...old,[page]:''}));
     setError("");
     try {
       await fn();
@@ -184,13 +190,12 @@ export function App() {
           setSetup(undefined);
         }
       }
-      setError(
-        e instanceof ApiError
-          ? e.message
-          : "Connection interrupted. Check the API and try again.",
-      );
+      const message = e instanceof ApiError ? e.message : 'Connection interrupted. Check the API and try again.';
+      if (global || (e instanceof ApiError && [401,428].includes(e.status))) setError(message);
+      else setFailures(old => ({...old,[page]:message}));
     } finally {
-      setBusy("");
+      if (global) setBusy('');
+      else setPending(old => ({...old,[page]:''}));
       if (data) void updateUsage().catch(() => {});
     }
   };
@@ -215,12 +220,8 @@ export function App() {
           api<string[]>("/profile/locations"),
         ],
       );
-      if (!data)
-        setView(
-          profile.version > 1 && claims.some((c) => c.verified_by_user)
-            ? "Digest"
-            : "My Profile",
-        );
+      if (!Object.values(routes).includes(window.location.pathname.split('/')[1]))
+        navigate(profile.version > 1 && claims.some(c => c.verified_by_user) ? '/digest' : '/profile', true);
       setData({
         connection: status,
         highClaimLimits: status.high_claim_limits,
@@ -253,8 +254,7 @@ export function App() {
       : undefined;
   if (setup && local && !data)
     return <LocalDiscovery back={() => readLocal(false)} lock={signOut} />;
-  if (setup)
-    return (
+  const connectionPanel = setup && (
       <Connection
         initial={setup}
         browse={data ? undefined : () => readLocal(true)}
@@ -266,6 +266,7 @@ export function App() {
         }}
       />
     );
+  if (connectionPanel && !data) return connectionPanel;
   if (!data)
     return (
       <main className="gate">
@@ -316,33 +317,36 @@ export function App() {
     Number(usage.daily_cost_usd) >= Number(usage.daily_usd_cap) ||
     Number(usage.monthly_cost_usd) >= Number(usage.monthly_usd_cap);
   const patch = (part: Partial<Data>) => setData((d) => d && { ...d, ...part });
+  const message = error || failures[page];
+  const anyPending = !!busy || Object.values(pending).some(Boolean);
   const nav = (
     <nav aria-label="Workspace">
-      {(Object.keys(pages) as (keyof typeof pages)[]).map((page) => {
-        const Icon = pages[page];
+      {(Object.keys(pages) as Page[]).map((name) => {
+        const Icon = pages[name];
+        const slug = routes[name];
+        const href = name === page ? path : last[slug] ?? '/' + slug;
         return (
-          <button
-            key={page}
-            aria-current={
-              (view === "Tailor" ? "Jobs" : view) === page ? "page" : undefined
-            }
-            disabled={!!busy}
-            onClick={() => (page === "Jobs" ? browse() : navigate(page))}
-          >
-            <Icon size={19} />
-            {page}
-          </button>
+          <a key={name} href={href} aria-current={page === name ? 'page' : undefined}
+            onClick={event => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
+              event.preventDefault();
+              if (!busy) navigate(href);
+            }}>
+            <Icon size={19} aria-hidden="true" />
+            {name}
+          </a>
         );
       })}
     </nav>
   );
   return (
-    <div className="shell">
+    <>{connectionPanel}<div className="shell" hidden={!!setup}>
+      <a className="skip" href="#workspace" onClick={e=>{ e.preventDefault(); heading.current?.focus(); }}>Skip to main content</a>
       <aside>
         <Brand />
         {nav}
       </aside>
-      <main className="workspace">
+      <main id="workspace" className="workspace">
         <header className="spread">
           <h1 ref={heading} tabIndex={-1}>
             {view}
@@ -353,59 +357,61 @@ export function App() {
               Private workspace
             </span>
             {signOut && (
-              <button className="ghost" onClick={signOut} disabled={!!busy}>
+              <button className="ghost" onClick={signOut} disabled={anyPending}>
                 <LogOut size={16} />
                 Lock
               </button>
             )}
           </div>
         </header>
-        {busy && (
+        {(busy || working) && (
           <div className="notice" role="status">
-            <LoaderCircle className="animate-spin" size={19} />
-            {busy}…
+            <LoaderCircle className="motion-safe:animate-spin" aria-hidden="true" size={19} />
+            {busy || working}…
           </div>
         )}
-        {error && (
+        {message && (
           <div className="notice warning" role="alert">
-            {error} {error.includes("ChatGPT") && <ManageUsage />}
-            <button className="ghost" onClick={() => setError("")}>
+            {message} {message.includes("ChatGPT") && <ManageUsage />}
+            <button className="ghost" onClick={() => {setError('');setFailures(old=>({...old,[page]:''}));}}>
               Dismiss
             </button>
           </div>
         )}
-        {capped && !error && (
+        {capped && !message && (
           <div className="warning mb-4" role="status">
             Model calls paused. Check the limits in Ops. You can still edit
             profile details and export reviewed drafts.
           </div>
         )}
-        <fieldset disabled={!!busy} aria-label={view} aria-busy={!!busy}>
+        <fieldset disabled={!!busy || !!working} aria-label={view} aria-busy={!!busy || !!working}>
           <div hidden={view !== "My Profile"}>
-            <ProfilePage
+            {(page === 'My Profile' || last.profile) && <ProfilePage
+              panel={page === 'My Profile' ? panel : last.profile?.split('/')[2]}
+              navigate={navigate}
               data={data}
               patch={patch}
               run={run}
-              next={() => navigate("Jobs")}
-            />
+              next={() => navigate(last.discovery ?? '/jobs')}
+            />} 
           </div>
           <div hidden={view !== "Jobs"}>
-            <Jobs
-              key={jobsView.revision}
-              initial={jobsView.section}
-              minimum={jobsView.minFit}
-              active={view === "Jobs"}
+            {(page === 'Jobs' || last.jobs) && <Jobs
+              path={page === 'Jobs' ? path : last.jobs}
+              discovery={base === '/jobs' ? path : last.discovery ?? '/jobs'}
+              navigate={navigate}
+              active={view === "Jobs" && !setup}
               data={data}
               patch={patch}
               run={run}
               tailor={(id) => {
                 setJob(id);
-                navigate("Tailor");
+                navigate('/jobs/' + id + '/tailor');
               }}
-            />
+            />} 
           </div>
           <div hidden={view !== "Tailor"}>
-            <Tailor
+            {(job || view === 'Tailor') && <Tailor
               markBuilt={(id) =>
                 patch({
                   jobs: data.jobs.map((item) =>
@@ -414,12 +420,12 @@ export function App() {
                 })
               }
               data={data}
-              job={job}
-              key={job}
+              job={view === 'Tailor' ? selectedJob! : job}
+              key={view === 'Tailor' ? selectedJob : job}
               run={run}
               active={view === "Tailor"}
-              jobs={() => navigate("Jobs")}
-            />
+              jobs={() => navigate('/jobs/' + selectedJob)}
+            />} 
           </div>
           {view === "Digest" && (
             <div className="stack">
@@ -435,7 +441,7 @@ export function App() {
                   </div>
                   <button
                     className="secondary"
-                    onClick={() => navigate("My Profile")}
+                    onClick={() => navigate('/profile/experience')}
                   >
                     Review experience
                   </button>
@@ -444,7 +450,7 @@ export function App() {
               <DeliveryHistory />
             </div>
           )}
-          {view === "Sources" && <Sources run={run} />}
+          {(page === 'Sources' || last.sources) && <div hidden={page !== 'Sources'}><Sources run={run} active={page === 'Sources' && !setup} panelId={page === 'Sources' ? panel : last.sources?.split('/')[2]} navigate={navigate}/></div>}
           {view === "Ops" && (
             <section className="stack">
               <Upgrade />
@@ -452,7 +458,7 @@ export function App() {
               <div className="spread">
                 <h2>Model usage</h2>
                 <div className="row">
-                  <button
+                  <button disabled={anyPending}
                     onClick={() =>
                       run("Opening settings", async () =>
                         setSetup(await api<ConnectionInfo>("/connection")),
@@ -570,7 +576,7 @@ export function App() {
           )}
         </fieldset>
       </main>
-    </div>
+    </div></>
   );
 }
 

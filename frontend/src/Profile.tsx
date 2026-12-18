@@ -33,6 +33,8 @@ type Props = {
   patch: (data: Partial<Data>) => void;
   run: Run;
   next: () => void;
+  panel?: string;
+  navigate?: (path: string) => void;
 };
 const lines = (value: string) =>
   value
@@ -204,8 +206,19 @@ function Preferences({
   return (
     <form
       className="stack"
+      noValidate={guided}
       onSubmit={(e) => {
         e.preventDefault();
+        if (guided) {
+          const invalid = e.currentTarget.querySelector<HTMLInputElement>(
+            step < 5 ? `:scope > :not([hidden]) input:invalid` : 'input:invalid',
+          );
+          if (invalid) {
+            if (invalid.closest('[hidden]')) setGuided(false);
+            requestAnimationFrame(() => invalid.reportValidity());
+            return;
+          }
+        }
         if (guided && step < 5) {
           setStep(step + 1);
           return;
@@ -244,7 +257,7 @@ function Preferences({
       }}
     >
       <div className="spread">
-        <small>
+        <small role="status">
           {guided
             ? "Question " + (step + 1) + " of 6 · All questions are optional"
             : "Set the preferences that matter to you."}
@@ -325,12 +338,14 @@ function Preferences({
               <input
                 type="number"
                 name="radius"
+                aria-describedby="radius-hint"
                 min="0.1"
                 max="10000"
                 step="any"
                 placeholder="30"
                 defaultValue={p.commute_radius ?? ""}
               />
+              <small id="radius-hint">Enter 0.1–10,000 or leave blank.</small>
             </label>
             <label>
               Measure
@@ -465,12 +480,14 @@ function Intake({
 }: Omit<Props, "next"> & { done: () => void }) {
   const [fileName, setFileName] = useState("");
   const [elapsed, setElapsed] = useState<number>();
+  const [dirty, markDirty] = useState(false);
   const [draft, set] = useState<Preview>(),
     [confirmed, confirm] = useState(false);
   const [name, setName] = useState(""),
     [text, setText] = useState(""),
     [saved, setSaved] = useState(false);
-  function change(value?: Preview) {
+  function change(value?: Preview, edited = false) {
+    markDirty(edited);
     set(value);
     confirm(false);
     setSaved(false);
@@ -499,6 +516,7 @@ function Intake({
             value={draft?.source_doc_id || ""}
             onChange={(e) => {
               const id = e.target.value;
+              if (dirty && !window.confirm('Discard unsaved redaction and contact edits?')) return;
               if (!id) change();
               else
                 run("Opening resume", async () =>
@@ -630,7 +648,7 @@ function Intake({
               rows={10}
               value={draft.redacted_text}
               onChange={(e) =>
-                change({ ...draft, redacted_text: e.target.value })
+                change({ ...draft, redacted_text: e.target.value }, true)
               }
             />
           </label>
@@ -663,7 +681,7 @@ function Intake({
                                   ? e.target.value
                                   : e.target.value.split("\n"),
                             },
-                          })
+                          }, true)
                         }
                       />
                     </label>
@@ -932,6 +950,10 @@ function Claims({ data, patch, run, next }: Props) {
     });
   }
   const [editing, edit] = useState<Claim | null>();
+  const editor = useRef<HTMLFormElement>(null);
+  useLayoutEffect(() => {
+    if (editing !== undefined) editor.current?.querySelector('input')?.focus();
+  }, [editing]);
   const [onlyDrafts, filter] = useState(false);
   const [showCopies, toggleCopies] = useState(false);
   const seen = new Set(
@@ -1018,6 +1040,7 @@ function Claims({ data, patch, run, next }: Props) {
       {editing !== undefined && (
         <form
           className="stack inset"
+          ref={editor}
           key={editing?.id ?? "new"}
           onSubmit={(e) => {
             e.preventDefault();
@@ -1155,13 +1178,8 @@ function Claims({ data, patch, run, next }: Props) {
                   </button>
                   <button
                     className="secondary"
-                    disabled={adding}
-                    onClick={() => {
-                      edit(c);
-                      document
-                        .querySelector("#profile-panel")
-                        ?.scrollIntoView?.();
-                    }}
+                    disabled={adding || editing !== undefined}
+                    onClick={() => edit(c)}
                   >
                     Edit
                   </button>
@@ -1211,7 +1229,8 @@ function Claims({ data, patch, run, next }: Props) {
 
 export function ProfilePage(props: Props) {
   const { data, patch, run } = props;
-  const [step, setStep] = useState(
+  const panels = ['preferences', 'import', 'experience'];
+  const [localStep, setStep] = useState(
     data.claims.length
       ? 2
       : data.docs.length || data.profile.version > 1
@@ -1220,7 +1239,9 @@ export function ProfilePage(props: Props) {
   );
   const count = data.claims.filter((c) => c.verified_by_user).length;
   const steps = ["Job Preferences", "Resume Import", "Experience & Skills"];
+  const step = props.panel && panels.includes(props.panel) ? panels.indexOf(props.panel) : localStep;
   const go = (i: number) => {
+    if (props.navigate) return props.navigate('/profile/' + panels[i]);
     setStep(i);
     window.scrollTo(0, 0);
   };

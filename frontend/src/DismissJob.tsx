@@ -6,12 +6,14 @@ export function DismissJob({
   title,
   disabled,
 }: {
-  dismiss: (feedback: Feedback) => void;
+  dismiss: (feedback: Feedback, failed: () => void) => void;
   title: string;
   disabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [visible, show] = useState(false);
+  const [saving, wait] = useState(false);
+  const [error, report] = useState(false);
   useEffect(() => {
     const dialog = ref.current;
     if (!visible || !dialog || dialog.open) return;
@@ -20,7 +22,7 @@ export function DismissJob({
   }, [visible]);
   return (
     <>
-      <button className="ghost" disabled={disabled} onClick={() => show(true)}>
+      <button className="ghost" disabled={disabled} onClick={() => { report(false); show(true); }}>
         Dismiss
       </button>
       {visible && (
@@ -28,20 +30,22 @@ export function DismissJob({
           ref={ref}
           className="card"
           aria-label="Dismiss job"
-          onCancel={() => show(false)}
+          onCancel={(event) => saving ? event.preventDefault() : show(false)}
         >
           <form
             className="stack"
             onSubmit={(event) => {
               event.preventDefault();
               const values = new FormData(event.currentTarget);
-              show(false);
+              wait(true);
+              report(false);
               dismiss({
                 note: String(values.get("note")).trim(),
                 lower: (values.get("lower") || null) as Feedback["lower"],
-              });
+              }, () => { wait(false); report(true); });
             }}
           >
+            <fieldset className="stack" disabled={saving}>
             <h2>Dismiss {title}?</h2>
             <label>
               Why skip this job? (optional)
@@ -73,8 +77,10 @@ export function DismissJob({
               >
                 Cancel
               </button>
-              <button>Confirm dismissal</button>
+              <button>{saving ? 'Dismissing…' : 'Confirm dismissal'}</button>
             </div>
+            {error && <p role="alert">Couldn’t save the dismissal. Try again or cancel.</p>}
+            </fieldset>
           </form>
         </dialog>
       )}
