@@ -1309,7 +1309,6 @@ dialog.provider-dialog-wide {
   }
 }
 
-.section-switch,
 .digest-list {
   padding-top: 12px;
 }
@@ -1321,32 +1320,52 @@ dialog.provider-dialog-wide {
 .digest-match .spread > span {
   margin-left: auto;
 }
-.digest-actions,
 .digest-totals {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
 }
 .section-switch {
-  background: #e8efeb;
-  padding: 4px;
-  border-radius: 14px;
-  width: fit-content;
+  display: flex;
+  flex: 1 1 360px;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
 }
 .section-switch button {
-  flex: 1 0 auto;
-  padding: 8px 14px;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-bottom: -1px;
   border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 6px 6px 0 0;
   background: transparent;
-  color: #45655a;
+  color: var(--muted);
+  line-height: 1.35;
+  text-wrap: balance;
 }
 .section-switch button:hover {
-  background: #f4faf6;
+  background: #e8efeb;
 }
 .section-switch button[aria-pressed="true"] {
-  background: white;
+  border-color: currentColor;
   color: var(--green);
-  box-shadow: 0 1px 4px #19322c24;
+}
+.section-switch span {
+  background: #e1ece5;
+  border-radius: 12px;
+  padding: 2px 7px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+@media (max-width: 540px) {
+  .section-switch {
+    gap: 4px;
+  }
+  .section-switch button {
+    flex: 1 1 auto;
+    padding: 9px 3px;
+    font-size: 13px;
+  }
 }
 button.posting-title,
 button.posting-title:hover {
@@ -1363,11 +1382,8 @@ button.posting-title:hover {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.digest-actions button,
 .digest-totals button {
   flex: 1 1 180px;
-}
-.digest-totals button {
   display: grid;
   grid-template-columns: 1fr auto;
   text-align: left;

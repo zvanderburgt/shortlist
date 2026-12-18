@@ -2,6 +2,22 @@
 
 On 2026-12-17 the offline discovery worker completed a 400-post Dayforce board in two invocations. At 1,944 postings, three successive scans preserved the same group identities, first-seen times, decisions, evaluation dates and first gap observations. The highest measured process RSS was **126.1 MiB**. A deployment check under the actual container limits remains necessary.
 
+## Preview semantic screening on a saved inbox
+
+Run [the screening benchmark](../backend/benchmark_screening.py) from a trusted backend environment with database access and the normal app configuration (including the master key for saved connections). Use the account UUID from `users.id`. No Fast requests, database writes, or changes to automatic ranking. The JSON output includes job titles and role preferences; keep it private.
+
+```sh
+cd backend
+# One-time setup: fetch checksum-pinned Model2Vec files into ~/.shortlist/models.
+uv run --frozen --with tokenizers==0.23.3 python benchmark_screening.py --download
+# Substitute the account UUID. Omit --budget to use the discovery daily request limit.
+uv run --offline --frozen --with tokenizers==0.23.3 python benchmark_screening.py --user YOUR_UUID --budget 50
+```
+
+The preview simulates a full ranking pass, even if Fast is off. It excludes handled and dismissed groups, hard rejects, duplicate extraction inputs and cached facts. It compares the current rules order, weighted title similarity and a hybrid (rules plus 45 × similarity), always putting Watch after Match. Target roles have weight 1 and adjacent roles 0.8. Below 0.5 title similarity, the hybrid takes the better of the title and first 600 description characters. These are experimental settings, not production thresholds.
+
+Compare `saved_retained` at the same budget. `saved_recall` covers only saved uncached examples in this queue, not historical applications or all relevant jobs. It is null without labels. Review `displaced`, `first_deferred` and `saved_outside_budget` for missed opportunities. `deferred` is the number beyond the chosen budget, not measured savings: every method gets the same number of slots, ignoring repairs, provider limits and current usage. `screening_seconds` excludes database reads; peak RSS covers the whole process.
+
 ## Reproduce
 
 From the project root, use a fresh Python process per command with the backend development dependencies installed. The last two commands take roughly 20 and 45 seconds.

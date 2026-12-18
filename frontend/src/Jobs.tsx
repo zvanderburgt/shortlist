@@ -304,7 +304,6 @@ export function Jobs({
           {(["discovered", "in_progress", "archive"] as const).map((key, i) => (
             <button
               key={key}
-              className="secondary"
               aria-pressed={
                 !adding && (key === "discovered" ? inbox : section === key)
               }
@@ -313,7 +312,8 @@ export function Jobs({
                 add(false);
               }}
             >
-              {["Discovered", "In progress · " + count, "Archive"][i]}
+              {["Discovery", "In progress", "Archive"][i]}
+              {key === "in_progress" && <span>{count}</span>}
             </button>
           ))}
         </div>

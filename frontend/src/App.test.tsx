@@ -1188,6 +1188,78 @@ it("assigns a single browser login to either task and keeps its catalog and cred
   });
 });
 
+it("keeps the saved Deep route while Codex verifies and loads after Go", async () => {
+  responses["/connection"] = {
+    ...firstRun,
+    ready: true,
+    problem: null,
+    max_daily_requests: 20,
+    fast_id: "p1",
+    deep_id: "p2",
+    llm_fast_model: "flash",
+    llm_deep_model: "gpt-test",
+    llm_deep_thinking: "high",
+    providers: {
+      p1: {
+        has_key: true,
+        llm_base_url: "https://opencode.ai/inference/go/openai/v1",
+        llm_keyless_local: false,
+      },
+      p2: {
+        registration: "fast",
+        codex_device: true,
+        llm_keyless_local: false,
+      },
+    },
+  };
+  responses["/connection/models"] = { models: [{ id: "flash", modes: [] }] };
+  let verify!: (value: Response) => void;
+  let loadModels!: (value: Response) => void;
+  const original = fetch;
+  vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+    if (url.endsWith("/connection/device/fast"))
+      return new Promise<Response>((resolve) => {
+        verify = resolve;
+      });
+    if (
+      url.endsWith("/connection/models") &&
+      String(init.body).includes("codex_device")
+    )
+      return new Promise<Response>((resolve) => {
+        loadModels = resolve;
+      });
+    return original(url, init);
+  });
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await button("Ops"));
+  expect(screen.getByText("flash")).toBeTruthy();
+  expect(screen.getByText("Thinking · Provider default")).toBeTruthy();
+  expect(screen.getByText("gpt-test")).toBeTruthy();
+  expect(screen.getByText("Thinking · high")).toBeTruthy();
+  await user.click(await button("Model connection"));
+  await screen.findByText("1 model");
+  expect(screen.queryByLabelText("Deep provider")).toBeNull();
+  verify(Response.json({ connected: true }));
+  await waitFor(() => expect(loadModels).toBeDefined());
+  expect(screen.queryByLabelText("Fast model")).toBeNull();
+  expect((await button("Save changes")).disabled).toBe(true);
+  loadModels(Response.json({ models: [{ id: "gpt-test", modes: ["high"] }] }));
+  expect(
+    (await screen.findByLabelText<HTMLSelectElement>("Deep provider")).value,
+  ).toBe("p2");
+  expect(screen.getByLabelText<HTMLSelectElement>("Deep model").value).toBe(
+    "gpt-test",
+  );
+  expect(screen.getByLabelText<HTMLSelectElement>("Deep thinking").value).toBe(
+    "high",
+  );
+  expect(screen.getByLabelText<HTMLSelectElement>("Fast model").value).toBe(
+    "flash",
+  );
+  expect((await button("Save changes")).disabled).toBe(false);
+});
+
 it("restores an existing sign-in without opening a second login", async () => {
   responses["/connection"] = {
     ...firstRun,

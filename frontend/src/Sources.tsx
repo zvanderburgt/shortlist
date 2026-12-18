@@ -163,7 +163,6 @@ export function Sources({ run }: { run: Run }) {
           (name) => (
             <button
               key={name}
-              className="secondary"
               aria-pressed={panel === name}
               onClick={() => setPanel(name)}
             >

@@ -84,6 +84,7 @@ type Entry = {
   registration?: Slot;
   original?: ProviderInfo;
   connected: boolean;
+  restoring: boolean;
   account?: string;
   looking: boolean;
   notice: string;
@@ -105,6 +106,7 @@ function entry(id: string, info?: ProviderInfo): Entry {
     secret: "",
     registration: info?.registration ?? undefined,
     original: info,
+    restoring: !!info?.registration,
     connected: false,
     looking: false,
     notice: "",
@@ -130,6 +132,10 @@ function usable(e: Entry) {
   return e.registration
     ? e.connected
     : Boolean(e.url && (e.local || reusable(e) || e.secret.trim()));
+}
+
+function needsCatalog(e: Entry) {
+  return (e.registration || isGo(e.url)) && !e.catalog.length;
 }
 
 function fields(e: Entry) {
@@ -273,16 +279,22 @@ function ProviderSync({
   allow: (v: boolean) => void;
   lock: () => void;
 }) {
-  const { url, local, secret: key, registration, ready, refresh } = item;
+  const {
+    url,
+    local,
+    secret: key,
+    registration,
+    restoring,
+    ready,
+    refresh,
+  } = item;
   const plan = !!registration;
   const go = isGo(url);
   const canList = usable(item);
-  const checkedRef = useRef(false);
 
-  // Restore saved ChatGPT/Codex sign-in status on mount while the dialog is closed.
+  // The open dialog checks sign-in itself.
   useEffect(() => {
-    if (!registration || dialogOpen || checkedRef.current) return;
-    checkedRef.current = true;
+    if (!registration || dialogOpen || !restoring) return;
     let cancelled = false;
     const path =
       (url === "codex" ? "/connection/device/" : "/connection/chatgpt/") +
@@ -290,21 +302,24 @@ function ProviderSync({
     void api<{ connected: boolean; pending?: boolean; account?: string }>(path)
       .then((res) => {
         if (cancelled) return;
-        if (res.connected && !res.pending) {
-          update({ connected: true, account: res.account });
-        }
+        update({
+          restoring: false,
+          connected: res.connected && !res.pending,
+          account: res.account,
+        });
       })
       .catch((e) => {
         if (cancelled) return;
         if (e instanceof ApiError && e.status === 401) lock();
+        else update({ restoring: false });
       });
     return () => {
       cancelled = true;
     };
-  }, [registration, url, dialogOpen]);
+  }, [registration, url, dialogOpen, restoring]);
 
-  // Only a completed paste, blur, saved connection or explicit refresh starts a lookup.
-  useEffect(() => {
+  // Mark the catalog as loading before the selectors can paint with empty options.
+  useLayoutEffect(() => {
     if (!ready || !canList) return;
     const request = new AbortController();
     update({ looking: true, notice: "" });
@@ -454,6 +469,7 @@ function ProviderConfigDialog({
       ...(nextLocal !== undefined ? { local: nextLocal } : {}),
       secret: "",
       connected: false,
+      restoring: false,
       account: undefined,
       catalog: [],
       looking: false,
@@ -530,9 +546,10 @@ function ProviderConfigDialog({
           slot={registration}
           lock={lock}
           change={(value) => {
-            if (value !== item.connected) {
+            if (item.restoring || value !== item.connected) {
               allow(false);
               update({
+                restoring: false,
                 connected: value,
                 catalog: [],
                 looking: false,
@@ -739,16 +756,20 @@ export function Connection({
       e.registration !== (e.original.registration ?? undefined)
     );
   });
-  const blocked = slots.some((slot) => {
-    const e = selected(slot),
-      value = selection(slot);
-    return (
-      e.looking ||
-      !usable(e) ||
-      (value.mode !== "default" &&
-        !e.catalog.find((m) => m.id === value.id)?.modes.includes(value.mode))
-    );
-  });
+  const loading = entries.some((e) => e.restoring || e.looking);
+  const visibleSlots = loading ? [] : slots;
+  const blocked =
+    loading ||
+    slots.some((slot) => {
+      const e = selected(slot),
+        value = selection(slot);
+      return (
+        !usable(e) ||
+        needsCatalog(e) ||
+        (value.mode !== "default" &&
+          !e.catalog.find((m) => m.id === value.id)?.modes.includes(value.mode))
+      );
+    });
 
   function update(item: Entry, changes: Partial<Entry>) {
     if (
@@ -761,27 +782,21 @@ export function Connection({
         return copy;
       });
     }
-    setEntries((old) => {
-      const next = old.map((e) =>
-        e.id === item.id ? { ...e, ...changes } : e,
-      );
-      const updated = next.find((e) => e.id === item.id);
-      if (updated && usable(updated)) {
-        assign((prev) => {
-          let changed = false;
-          const nextAssign = { ...prev };
-          for (const slot of slots) {
-            const current = next.find((e) => e.id === prev[slot]);
-            if (!current || !usable(current)) {
-              nextAssign[slot] = updated.id;
-              changed = true;
-            }
-          }
-          return changed ? nextAssign : prev;
-        });
+    setEntries((old) =>
+      old.map((e) => (e.id === item.id ? { ...e, ...changes } : e)),
+    );
+    // Only fill empty slots during setup. Background checks never change routes.
+    if (
+      !initial.ready &&
+      editingId === item.id &&
+      !usable(item) &&
+      usable({ ...item, ...changes })
+    ) {
+      for (const slot of slots) {
+        if (!initial.providers?.[assigned[slot]] && !usable(selected(slot)))
+          assign((old) => ({ ...old, [slot]: item.id }));
       }
-      return next;
-    });
+    }
   }
 
   function remove(item: Entry) {
@@ -943,6 +958,7 @@ export function Connection({
                 {entries.map((item) => {
                   const k = presetForUrl(item.url);
                   const isReady = usable(item);
+                  const pending = item.restoring || item.looking;
                   const usedBy: string[] = [];
                   if (assigned.fast === item.id) usedBy.push("Fast");
                   if (assigned.deep === item.id) usedBy.push("Deep");
@@ -959,14 +975,14 @@ export function Connection({
                             <span
                               className={
                                 "status-pill " +
-                                (item.looking
+                                (pending
                                   ? "status-loading"
                                   : isReady
                                     ? "status-ready"
                                     : "status-pending")
                               }
                             >
-                              {item.looking
+                              {pending
                                 ? "Loading…"
                                 : isReady
                                   ? item.catalog.length > 0
@@ -1028,8 +1044,11 @@ export function Connection({
                   tailoring.
                 </small>
               </div>
-              <div className="columns">
-                {slots.map((slot) => {
+              {loading && (
+                <p role="status">Checking connections and loading models…</p>
+              )}
+              <div className="columns" hidden={loading}>
+                {visibleSlots.map((slot) => {
                   const item = selected(slot),
                     value = selection(slot);
                   const found = item.catalog.find((m) => m.id === value.id);
@@ -1100,31 +1119,38 @@ export function Connection({
                           ))}
                         </select>
                       </label>
-                      <ModelField
-                        key={item.id + item.url}
-                        slot={slot}
-                        plan={!!item.registration || isGo(item.url)}
-                        go={isGo(item.url)}
-                        selection={value}
-                        options={item.catalog}
-                        rate={rate}
-                        source={source}
-                        change={(v) => {
-                          allow(false);
-                          choose((old) => ({ ...old, [slot + item.id]: v }));
-                        }}
-                        edit={(v) => {
-                          allow(false);
-                          update(item, {
-                            manual: new Map(item.manual).set(value.id, v),
-                          });
-                        }}
-                      />
+                      {needsCatalog(item) ? (
+                        <p>
+                          Configure {providerTitle(item)} to connect and load
+                          models, or choose another provider.
+                        </p>
+                      ) : (
+                        <ModelField
+                          key={item.id + item.url}
+                          slot={slot}
+                          plan={!!item.registration || isGo(item.url)}
+                          go={isGo(item.url)}
+                          selection={value}
+                          options={item.catalog}
+                          rate={rate}
+                          source={source}
+                          change={(v) => {
+                            allow(false);
+                            choose((old) => ({ ...old, [slot + item.id]: v }));
+                          }}
+                          edit={(v) => {
+                            allow(false);
+                            update(item, {
+                              manual: new Map(item.manual).set(value.id, v),
+                            });
+                          }}
+                        />
+                      )}
                     </div>
                   );
                 })}
               </div>
-              {slots.some(
+              {visibleSlots.some(
                 (slot) =>
                   !selected(slot).registration && !isGo(selected(slot).url),
               ) && (

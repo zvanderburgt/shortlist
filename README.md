@@ -331,6 +331,7 @@ helper=$(mktemp) &&
 For subsequent upgrades run `./upgrade.sh`. The upgrade starts the Codex
 launcher automatically and preserves existing connections and credentials.
 Older installations can leave `COMPOSE_PROFILES=codex` in `.env` unchanged.
+**Ops** shows the saved Fast and Deep models and their thinking levels.
 Choose or switch providers in **Ops → Model connection**.
 
 The helper checks the running
@@ -482,7 +483,7 @@ Existing `AUTH_MODE=passcode` installations can continue using their passcode.
 
 **Digest** opens by default on sign-in once models are connected, preferences
 are saved and at least one experience detail is confirmed. It shows the latest
-scheduled report, a rolling 24-hour preview, applications in progress, details
+scheduled report, a rolling 24-hour preview, details
 awaiting confirmation and recent delivery status. Select a total to open the
 current inbox. Its contents can change after the report was created. The worker creates a daily snapshot at **07:00 America/Toronto**
 by default. Under **Sources → Digest & email**, choose the local time,
@@ -648,7 +649,7 @@ updated estimates.
 
 ### Review discovered jobs
 
-To reset test data, choose **Jobs → Discovered → Clear all discovered jobs**
+To reset test data, choose **Jobs → Discovery → Clear all discovered jobs**
 when no search or ranking run is queued or running. Confirming permanently removes
 all your listings (including saved, dismissed and expired copies), listing feedback,
 skill-gap observations and cached Fast extractions. It keeps applications, drafts,
@@ -656,7 +657,7 @@ external package records, past digests, usage records and source settings. Searc
 can rediscover postings and incur new Fast charges. Pause schedules first if you
 want the inbox to stay empty.
 
-Use **Jobs → Discovered** to review the inbox. Filter by source, work mode,
+Use **Jobs → Discovery** to review the inbox. Filter by source, work mode,
 minimum fit or ranking status. Search matches title, company, location and work
 mode. Sort by fit, newest discovery or company. Filters apply across pages and
 stay in place when you change views. **Clear filters** resets them.
@@ -683,7 +684,7 @@ grades for one profile. No extra model scoring runs during review.
 
 ### Optional Adzuna Canada search
 
-Open **Jobs → Discovered → Search Adzuna Canada**. Enter your own
+Open **Jobs → Discovery → Search Adzuna Canada**. Enter your own
 [Adzuna credentials](https://developer.adzuna.com/), keywords and optional
 location over a private, encrypted connection. Review the
 [account terms and limits](https://developer.adzuna.com/docs/terms_of_service).
@@ -791,7 +792,7 @@ Sources or wait for the next discovery run. The inbox shows a decision and
 its reason alongside estimated fit. Watch stays available for review even
 if automatic Fast scoring fails.
 
-Under **Jobs → Discovered**, use **Discovery decision** to filter by
+Under **Jobs → Discovery**, use **Discovery decision** to filter by
 Match, Watch or Reject within Inbox, Saved or Dismissed. Open **Review match
 and posting** to see core and adjacent skills, gaps at assessment, location
 warnings and the fit breakdown. Saving or dismissing a job leaves its
@@ -833,7 +834,7 @@ missing from verified experience and its aliases. Jobs that clear eligibility
 checks count even with zero core overlap. Repeated scans and copies across
 boards count once per group and skill. Expiry leaves the observation intact.
 
-Open **Jobs → Discovered → Skill gap history**. Both dates include
+Open **Jobs → Discovery → Skill gap history**. Both dates include
 the entire UTC day and filter by the first observation of each gap. Expand
 a skill for up to three examples. **Still missing** checks current verified
 evidence against each original pattern. The normalized skill name identifies
