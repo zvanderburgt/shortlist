@@ -125,7 +125,7 @@ export function App() {
   const { health, refresh } = useHealth();
   const [local, readLocal] = useState(false);
   const [setup, setSetup] = useState<ConnectionInfo>();
-  const [data, setData] = useState<Data>();
+  const [data, setData] = useState<Data & { connection: ConnectionInfo }>();
   const [locked, setLocked] = useState(false),
     [auth, setAuth] = useState("");
   const [busy, setBusy] = useState("Opening workspace"),
@@ -222,6 +222,7 @@ export function App() {
             : "My Profile",
         );
       setData({
+        connection: status,
         highClaimLimits: status.high_claim_limits,
         profile,
         claims,
@@ -308,7 +309,7 @@ export function App() {
         </div>
       </main>
     );
-  const { usage } = data;
+  const { usage, connection } = data;
   const capped =
     usage.daily_requests >= usage.max_daily_requests ||
     usage.daily_tokens >= usage.max_daily_tokens ||
@@ -422,32 +423,6 @@ export function App() {
           </div>
           {view === "Digest" && (
             <div className="stack">
-              <div className="digest-actions">
-                <button onClick={() => browse()}>
-                  <BriefcaseBusiness size={20} />
-                  Review inbox
-                </button>
-                <button
-                  className="secondary"
-                  onClick={() => browse("in_progress")}
-                >
-                  Applications in progress ·{" "}
-                  {
-                    data.jobs.filter(
-                      (j) =>
-                        (j.application_state ?? "in_progress") ===
-                        "in_progress",
-                    ).length
-                  }
-                </button>
-                <button
-                  className="secondary"
-                  onClick={() => navigate("Sources")}
-                >
-                  <Rss size={17} />
-                  Manage sources
-                </button>
-              </div>
               <MorningDigest browse={browse} />
               {data.claims.some((c) => !c.verified_by_user) && (
                 <div className="card spread">
@@ -491,7 +466,11 @@ export function App() {
                     onClick={() =>
                       run("Refreshing", async () => {
                         refresh();
-                        await updateUsage();
+                        const [connection] = await Promise.all([
+                          api<ConnectionInfo>("/connection"),
+                          updateUsage(),
+                        ]);
+                        setData((d) => d && { ...d, connection });
                       })
                     }
                   >
@@ -500,6 +479,21 @@ export function App() {
                 </div>
               </div>
               <div className="columns">
+                {(["fast", "deep"] as const).map((slot) => {
+                  const thinking = connection[`llm_${slot}_thinking`];
+                  return (
+                    <div key={slot} className="card">
+                      <p>{slot === "fast" ? "Fast model" : "Deep model"}</p>
+                      <h3>{connection[`llm_${slot}_model`]}</h3>
+                      <small>
+                        Thinking ·{" "}
+                        {thinking && thinking !== "default"
+                          ? thinking
+                          : "Provider default"}
+                      </small>
+                    </div>
+                  );
+                })}
                 {[
                   [
                     "Daily spend",

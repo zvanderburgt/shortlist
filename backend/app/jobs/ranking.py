@@ -436,6 +436,30 @@ async def score_pending(factory, owner, candidates, ctx, cfg, report, started, t
         report["pending"] -= 1
 
 
+def ranking_rows(owner):
+    dismissed = select(ListingReview.group_id).where(
+        ListingReview.user_id == owner, ListingReview.state == "dismissed"
+    )
+    return (
+        select(
+            Listing.id,
+            Listing.group_id,
+            Listing.posting,
+            Listing.source_metadata,
+            Listing.decision_hash,
+            Listing.decision_detail,
+            Listing.evaluated_at,
+        )
+        .where(
+            Listing.user_id == owner,
+            Listing.available(datetime.now(UTC)),
+            Listing.group_id.not_in(handled.excluded_groups(owner)),
+            Listing.group_id.not_in(dismissed),
+        )
+        .order_by(Listing.misses, Listing.first_seen_at, Listing.id)
+    )
+
+
 async def rank(factory, owner, settings=None, *, unranked_only=False, progress=None):
     started = time.monotonic()
     settings = settings or get_settings()
@@ -448,27 +472,7 @@ async def rank(factory, owner, settings=None, *, unranked_only=False, progress=N
             cfg, problem = resolve(user, settings)
         candidates = []
         lower = await dismissal_preferences(db, owner)
-        dismissed = select(ListingReview.group_id).where(
-            ListingReview.user_id == owner, ListingReview.state == "dismissed"
-        )
-        stmt = (
-            select(
-                Listing.id,
-                Listing.group_id,
-                Listing.posting,
-                Listing.source_metadata,
-                Listing.decision_hash,
-                Listing.decision_detail,
-                Listing.evaluated_at,
-            )
-            .where(
-                Listing.user_id == owner,
-                Listing.available(datetime.now(UTC)),
-                Listing.group_id.not_in(handled.excluded_groups(owner)),
-                Listing.group_id.not_in(dismissed),
-            )
-            .order_by(Listing.misses, Listing.first_seen_at, Listing.id)
-        )
+        stmt = ranking_rows(owner)
         if unranked_only:
             stmt = stmt.where(Listing.fit.is_(None))
         rows = await db.stream(stmt.execution_options(yield_per=64))

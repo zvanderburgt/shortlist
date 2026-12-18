@@ -26,7 +26,6 @@ type Report = {
   top: Recommendation[];
   watch?: Recommendation[];
   watch_count?: number;
-  warnings: string[];
   tokens: number;
   usd: number;
 };
@@ -196,11 +195,6 @@ export function MorningDigest({
         {report.fetched} listings checked · Workspace usage{" "}
         {report.tokens.toLocaleString()} tokens · {cost(String(report.usd))} USD
       </small>
-      {report.warnings.length > 0 && (
-        <div className="warning">
-          Check Sources and Ops · {report.warnings.map(readable).join(" · ")}
-        </div>
-      )}
       {!!report.gaps?.length && (
         <p>
           New skill gaps ·{" "}

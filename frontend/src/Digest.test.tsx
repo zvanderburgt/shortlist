@@ -121,7 +121,9 @@ it("keeps the scheduled report separate from current inbox results", async () =>
   const browse = vi.fn();
   render(<MorningDigest browse={browse} />);
   await screen.findByText(/Top matches/);
-  expect(screen.getByText(/budget cap reached/)).toBeTruthy();
+  expect(
+    screen.queryByText(/Check Sources and Ops|budget cap reached/),
+  ).toBeNull();
   await user.click(screen.getByText("Review discovered jobs"));
   expect(browse).toHaveBeenCalledWith(undefined, 50);
   await user.click(screen.getByText("Preview last 24 hours"));
