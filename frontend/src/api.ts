@@ -214,6 +214,7 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public passwordRequired = false,
+    public gatewayFailure = false,
   ) {
     super(message);
   }
@@ -275,6 +276,7 @@ export async function api<T>(
               ? "Enter your workspace passcode."
               : detail || "Unable to load workspace. Check the API connection.",
       res.headers.get("WWW-Authenticate") === "ShortlistPassword",
+      !detail && [502, 503, 504, 522, 524].includes(res.status),
     );
   }
   return value;

@@ -322,7 +322,13 @@ async def extract_claims_from_confirmed_document(
                 "Your preview is saved. No partial claims were added. Try lower thinking effort "
                 "or another Fast model in Ops → Model connection.",
             ) from None
-        if exc.error_code in {"timeout", "http_408", "http_504"}:
+        if exc.error_code == "connect_timeout":
+            raise HTTPException(
+                504,
+                "Shortlist timed out connecting to the Fast model provider. Your preview is saved. "
+                "Test the Fast connection in Ops → Model connection before retrying.",
+            ) from None
+        if exc.error_code in {"timeout", "http_408", "http_504", "http_522", "http_524"}:
             provider = "OpenCode Go" if is_go(settings.llm_base_url) else "the Fast provider"
             if exc.error_code == "timeout":
                 reason = f"The Fast model timed out while Shortlist waited for {provider}."

@@ -439,6 +439,11 @@ class OpenAICompatClient:
                     "Incomplete response or missing usage.", error_code="incomplete_stream"
                 ) from None
             except (httpx.TimeoutException, TimeoutError) as exc:
+                connect_timeout = (
+                    isinstance(exc, httpx.ConnectTimeout)
+                    and task_type.removesuffix(":repair") == "extract_claims"
+                )
+                error_code = "connect_timeout" if connect_timeout else "timeout"
                 latency_ms = int((time.monotonic() - started) * 1000)
                 await self._ledger.finalize_attempt(
                     run_id,
@@ -447,7 +452,7 @@ class OpenAICompatClient:
                     output_tokens=0,
                     cost_usd=Decimal("0"),
                     latency_ms=latency_ms,
-                    error_code="timeout",
+                    error_code=error_code,
                 )
                 finalized = True
                 logger.warning(
@@ -457,13 +462,14 @@ class OpenAICompatClient:
                     model_id=model_id,
                     attempt=attempts_made,
                 )
-                # Do not repeat a long extraction that the provider may already have billed.
-                if timeout_seconds is None and attempt < max_attempts - 1:
+                # Only connection setup is safe to retry: no resume was sent yet.
+                retry_connect = connect_timeout and attempt == 0
+                if (timeout_seconds is None or retry_connect) and attempt < max_attempts - 1:
                     await self._sleep(_compute_backoff_seconds(attempt, None))
                     continue
                 raise LLMRequestError(
                     "Upstream LLM request timed out.",
-                    error_code="timeout",
+                    error_code=error_code,
                 ) from exc
 
             except httpx.TransportError as exc:

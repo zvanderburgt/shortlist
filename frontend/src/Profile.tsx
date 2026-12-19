@@ -932,8 +932,12 @@ function Intake({
                         if (!result.pending) break;
                         failures = 0;
                       } catch (error) {
-                        if (error instanceof ApiError || ++failures >= 3)
+                        if (error instanceof ApiError && !error.gatewayFailure)
                           throw error;
+                        if (++failures >= 3)
+                          throw new Error(
+                            "Lost connection while checking progress. Extraction may still be running. Check Experience before trying again.",
+                          );
                       }
                       await new Promise((resolve) =>
                         window.setTimeout(resolve, 1500),
