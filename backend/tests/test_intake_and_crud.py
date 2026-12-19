@@ -167,7 +167,8 @@ async def test_paste_scrub_confirm_extract_and_claim_review_flow(
 
         assert extract_resp.status_code == 201
         outbound_body = llm_route.calls[0].request.content.decode("utf-8")
-        assert json.loads(outbound_body)["reasoning_effort"] == "low"
+        assert json.loads(outbound_body)["reasoning_effort"] == "high"
+        assert json.loads(outbound_body)["model"] == settings.llm_deep_model
         for secret_pii in (
             "Taylor Chen",
             "taylor.chen@example.test",
@@ -324,8 +325,8 @@ async def test_extract_claims_budget_exceeded_returns_429(
 async def test_polled_extraction_slow_success_duplicate_and_stale_preview(test_env):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
-    settings.llm_fast_model = "deepseek-v4.1-flash"
-    settings.llm_fast_thinking = "low"
+    settings.llm_deep_model = "deepseek-v4.1-flash"
+    settings.llm_deep_thinking = "low"
     settings.llm_timeout_seconds = 0.01
     settings.claim_extraction_timeout_seconds = 5
     started = asyncio.Event()
@@ -388,9 +389,11 @@ async def test_polled_extraction_slow_success_duplicate_and_stale_preview(test_e
 
         status = await begin()
         assert (await client.get(status)).json() == {"pending": True}
+        assert (await client.get("/api/me")).json()["active_extraction_id"] == status.split("/")[-1]
         assert await begin() == status
         await finish()
         assert route.call_count == 1
+        assert "active_extraction_id" not in (await client.get("/api/me")).json()
         assert (await client.get(status)).json() == {"pending": False}
         claims = (await client.get("/api/claims")).json()
         assert len(claims) == 1 and not claims[0]["verified_by_user"]
@@ -429,14 +432,37 @@ async def test_extraction_timeout_is_actionable_and_does_not_repeat(test_env):
             "confirm_redaction_reviewed": True,
         }
         result = await asyncio.wait_for(client.post("/api/intake/extract-claims", json=body), 2)
-        assert result.status_code == 504 and "Fast model timed out" in result.text
+        assert result.status_code == 504 and "Deep model timed out" in result.text
         assert (await client.get(doc)).json()["redacted_text"] == preview["redacted_text"]
         assert not (await client.get("/api/claims")).json()
         usage = (await client.get("/api/ops/llm-usage")).json()
         assert usage["daily_requests"] == 1 and usage["recent_runs"][0]["status"] == "timeout"
 
 
-@pytest.mark.parametrize("code", [408, 504])
+async def test_extraction_retries_only_one_connection_timeout(test_env):
+    factory, user, _, settings = test_env
+    settings.llm_max_retries = 3
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(settings.llm_base_url + "/chat/completions").mock(
+            side_effect=httpx.ConnectTimeout("connection timed out")
+        )
+        preview = (
+            await client.post("/api/intake/scrub-preview", json={"raw_text": SYNTHETIC_RESUME_RAW})
+        ).json()
+        result = await client.post(
+            "/api/intake/extract-claims",
+            json={
+                "source_doc_id": preview["source_doc_id"],
+                "redacted_sha256": preview["redacted_sha256"],
+                "confirm_redaction_reviewed": True,
+            },
+        )
+        assert result.status_code == 504 and route.call_count == 2
+        assert "timed out connecting" in result.text
+        assert not (await client.get("/api/claims")).json()
+
+
+@pytest.mark.parametrize("code", [408, 504, 522, 524])
 async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
@@ -483,8 +509,8 @@ async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code
 async def test_go_claim_output_limit_and_saved_thinking(test_env, reason, content, tokens):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
-    settings.llm_fast_model = "deepseek-v4.1-flash"
-    settings.llm_fast_thinking = "low"
+    settings.llm_deep_model = "deepseek-v4.1-flash"
+    settings.llm_deep_thinking = "low"
     if reason is None:
         settings.llm_extract_claims_tokens = 12000
     async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
@@ -517,7 +543,7 @@ async def test_go_claim_output_limit_and_saved_thinking(test_env, reason, conten
             assert payload["max_tokens"] == 12000
         else:
             assert "max_tokens" not in payload and "max_completion_tokens" not in payload
-        assert settings.llm_fast_thinking == "low"
+        assert settings.llm_deep_thinking == "low"
         (run,) = (await client.get("/api/ops/llm-usage")).json()["recent_runs"]
         assert run["output_tokens"] == tokens
         if reason == "stop":
@@ -532,7 +558,7 @@ async def test_go_claim_output_limit_and_saved_thinking(test_env, reason, conten
 async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
-    settings.llm_fast_model = "deepseek-v4.1-flash"
+    settings.llm_deep_model = "deepseek-v4.1-flash"
     settings.llm_extract_claims_tokens = 12000
     claim = {
         "claim_text": "Built async FastAPI microservices backed by PostgreSQL 16 "
@@ -601,8 +627,8 @@ async def test_streamed_go_diagnostics_and_private_prompt(test_env, finish):
 async def test_go_flash_extra_reasoning_space_and_budget(test_env, mode, blocked):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
-    settings.llm_fast_model = "deepseek-v4.1-flash"
-    settings.llm_fast_thinking = mode
+    settings.llm_deep_model = "deepseek-v4.1-flash"
+    settings.llm_deep_thinking = mode
     settings.max_daily_tokens = 30000 if blocked else 100000
     async with (
         _make_client_for_user(factory, user, settings) as client,
@@ -674,8 +700,8 @@ def test_go_high_respects_custom_limits_and_route():
     cfg = Settings(
         _env_file=None,
         llm_base_url=GO_URL,
-        llm_fast_model="deepseek-v4.1-flash",
-        llm_fast_thinking="high",
+        llm_deep_model="deepseek-v4.1-flash",
+        llm_deep_thinking="high",
         llm_extract_claims_tokens=12000,
         claim_extraction_timeout_seconds=180,
     )
@@ -683,8 +709,8 @@ def test_go_high_respects_custom_limits_and_route():
     cfg.llm_go_high_claims_tokens = 25000
     cfg.go_high_claims_timeout_seconds = 330
     assert high_claim_limits(cfg) == (25000, 330)
-    cfg.llm_fast_thinking = "low"
+    cfg.llm_deep_thinking = "low"
     assert high_claim_limits(cfg) is None
-    cfg.llm_fast_thinking = "high"
+    cfg.llm_deep_thinking = "high"
     cfg.llm_base_url = "https://other.example/v1"
     assert high_claim_limits(cfg) is None

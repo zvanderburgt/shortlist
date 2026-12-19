@@ -57,8 +57,8 @@ In setup or **Ops → Model connection**, use **Connect your providers** to
 sign in or paste a key. Select **Add provider** for each additional account.
 Each connection has a number so you can tell two keys for the same service apart.
 
-Under **Choose your models**, select a **Fast provider** for extraction and a
-**Deep provider** for tailoring. Both can use the same connection. For example,
+Under **Choose your models**, select a **Fast provider** for job postings and a
+**Deep provider** for resume extraction and tailoring. Both can use the same connection. For example,
 choose OpenCode Go and DeepSeek V4.1 Flash for Fast, then your existing ChatGPT
 connection and Astra for Deep if available. Changing assignments preserves
 sign-ins. Each selection has its own model and thinking level.
@@ -207,8 +207,8 @@ secret or third-party client ID is needed.
    provider key or finish typing and leave the key field. Shortlist lists
    models automatically. **Ops → Model connection** reopens the list using
    the saved key on the server. **Refresh models** retries discovery.
-2. Search **Fast model** for resume claims and job extraction. Choose **Deep
-   model** for tailoring. Each has its own **Thinking** selector. For example,
+2. Search **Fast model** for job extraction. Choose **Deep
+   model** for resume extraction and tailoring. Each has its own **Thinking** selector. For example,
    you can use the same model with low effort for extraction and high effort
    for writing when it supports both. **Provider default** omits the thinking
    parameter. If no levels are verified, only the default is offered.
@@ -1047,11 +1047,12 @@ the cap, Ops shows `output_limit`. Shortlist keeps the preview and skips the
 automatic repair. Review the text and retry with thinking off or another Fast model.
 
 
-The UI starts extraction with a confirmed preview and checks the status
-every 1.5 seconds. Repeated starts for the same in-flight request share the
-run. The single API worker keeps progress in memory. Restarting the API
-interrupts pending work. Saved previews and completed drafts survive.
-If you lose the page, check **Experience & Skills** before retrying from **Saved resumes and entries**.
+Once the API accepts the confirmed preview, extraction continues on the server
+even if you switch pages, put the tab to sleep, or close the browser. Reopening
+Shortlist reconnects to your active run or loads the completed drafts in
+**Experience & Skills**. Checking progress never resubmits the resume. The single
+API worker keeps progress in memory. Restarting the API interrupts pending work.
+Saved previews and completed drafts survive.
 
 The standard extraction deadline is 240 seconds per attempt, including a separate
 deadline for any JSON repair. OpenCode Go DeepSeek V4.1 Flash with an explicit

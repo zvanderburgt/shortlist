@@ -38,10 +38,11 @@ def is_go_deepseek_flash(url: str, model: str) -> bool:
 
 def high_claim_limits(cfg: Settings) -> tuple[int, float] | None:
     """Go Flash shares the output allowance between thinking and the claims JSON."""
+    cfg = cfg.for_slot("deep")
     if (
         cfg.plan_slot
-        or cfg.llm_fast_thinking not in {"high", "max"}
-        or not is_go_deepseek_flash(cfg.llm_base_url, cfg.llm_fast_model)
+        or cfg.llm_deep_thinking not in {"high", "max"}
+        or not is_go_deepseek_flash(cfg.llm_base_url, cfg.llm_deep_model)
     ):
         return None
     # Existing Compose installations often have the original defaults in .env.

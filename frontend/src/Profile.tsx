@@ -13,6 +13,7 @@ import {
 import {
   api,
   ApiError,
+  waitForExtraction,
   Claim,
   Contact,
   DocumentInfo,
@@ -37,6 +38,7 @@ type Props = {
   next: () => void;
   panel?: string;
   active?: boolean;
+  onExtracted?: () => void;
   navigate?: (path: string) => void;
 };
 const lines = (value: string) =>
@@ -874,12 +876,14 @@ function Intake({
               checked={confirmed}
               onChange={(e) => confirm(e.target.checked)}
             />
-            I reviewed the redacted text and approve sending it to the model.
+            I reviewed the redacted text and approve sending it to the Deep
+            model.
           </label>
           {elapsed !== undefined && (
             <p role="status">
-              Waiting for the Fast model · {elapsed}s. Your preview is saved. A
-              full resume can take several minutes.
+              Extracting experience with Deep · {elapsed}s. You can leave this
+              page or close the tab. Your drafts will appear in Experience &
+              Skills.
             </p>
           )}
           <div className="end">
@@ -920,27 +924,9 @@ function Intake({
                       source_doc_id: latest.source_doc_id,
                     },
                   );
-                  const started = Date.now();
                   setElapsed(0);
                   try {
-                    let failures = 0;
-                    while (true) {
-                      try {
-                        const result = await api<{ pending: boolean }>(
-                          "/intake/extractions/" + id,
-                        );
-                        if (!result.pending) break;
-                        failures = 0;
-                      } catch (error) {
-                        if (error instanceof ApiError || ++failures >= 3)
-                          throw error;
-                      }
-                      await new Promise((resolve) =>
-                        window.setTimeout(resolve, 1500),
-                      );
-                      setElapsed(Math.floor((Date.now() - started) / 1000));
-                    }
-                    patch({ claims: await api<Claim[]>("/claims") });
+                    patch({ claims: await waitForExtraction(id, setElapsed) });
                     change();
                     done();
                     playExtractionChime(chime);
@@ -1640,7 +1626,15 @@ export function ProfilePage(props: Props) {
           />
         </div>
         <div hidden={step !== 1}>
-          <Intake data={data} patch={patch} run={run} done={() => go(2)} />
+          <Intake
+            data={data}
+            patch={patch}
+            run={run}
+            done={() => {
+              props.onExtracted?.();
+              go(2);
+            }}
+          />
         </div>
         <div hidden={step !== 2}>
           <Claims

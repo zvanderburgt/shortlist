@@ -45,6 +45,41 @@ async def extract(client, text):
     return response.json()["claims"]
 
 
+async def test_plain_resume_keeps_all_projects_and_stacks(test_env):
+    factory, user, _, settings = test_env
+    text = """TECHNICAL SKILLS
+- Languages: Python, SQL
+EXPERIENCE
+Developer — Elm
+Toronto · 2023 – Present
+Maps · co-designed · 2024 – Present
+- Built a dashboard
+- Stack: Python, SQL
+Additional project work at Elm
+- Calendar: built the API
+- Receipts: added reporting
+Analyst — Elm
+Toronto · 2020 – 2023
+- Automated reports
+KEY ACHIEVEMENTS
+- Presented at a conference"""
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        claims = await extract(client, text)
+        assert not router.calls
+        skill, role, project, fact, stack, calendar, api, receipts, report, analyst, task, win = (
+            claims
+        )
+        assert skill["claim_text"] == "Languages: Python, SQL"
+        assert project["claim_text"] == "Maps · co-designed"
+        assert project["date_range"] == stack["date_range"] == "2024 – Present"
+        assert fact["parent_id"] == stack["parent_id"] == project["id"]
+        assert calendar["parent_id"] == receipts["parent_id"] == role["id"]
+        assert api["parent_id"] == calendar["id"] and report["parent_id"] == receipts["id"]
+        assert task["parent_id"] == analyst["id"]
+        assert win["parent_id"] is None
+        assert not await extract(client, text)
+
+
 async def test_master_record_and_corrections(test_env):
     factory, user, other, settings = test_env
     async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:

@@ -25,6 +25,7 @@ import {
   readable,
   Run,
   unlock,
+  waitForExtraction,
   Usage,
 } from "./api";
 import { useHealth } from "./hooks/useHealth";
@@ -164,6 +165,10 @@ export function App() {
   const [pending, setPending] = useState<Record<string, string>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
   const working = pending[page];
+  const [experienceReady, setExperienceReady] = useState(false);
+  useEffect(() => {
+    if (base === "/profile/experience") setExperienceReady(false);
+  }, [base, experienceReady]);
   function browse(decision?: "watch", minimum?: number) {
     const filters = new URLSearchParams();
     if (decision) filters.set("decision", decision);
@@ -183,6 +188,7 @@ export function App() {
     reset();
     setFailures({});
     setPending({});
+    setExperienceReady(false);
     setJob("");
     setDraftJobs([]);
     setError("");
@@ -196,10 +202,11 @@ export function App() {
     label: string,
     fn: () => Promise<void>,
     global = true,
+    scope = page,
   ) {
     if (global) setBusy(label);
-    else setPending((old) => ({ ...old, [page]: label }));
-    setFailures((old) => ({ ...old, [page]: "" }));
+    else setPending((old) => ({ ...old, [scope]: label }));
+    setFailures((old) => ({ ...old, [scope]: "" }));
     setError("");
     try {
       await fn();
@@ -225,17 +232,20 @@ export function App() {
           : "Connection interrupted. Check the API and try again.";
       if (global || (e instanceof ApiError && [401, 428].includes(e.status)))
         setError(message);
-      else setFailures((old) => ({ ...old, [page]: message }));
+      else setFailures((old) => ({ ...old, [scope]: message }));
     } finally {
       if (global) setBusy("");
-      else setPending((old) => ({ ...old, [page]: "" }));
+      else setPending((old) => ({ ...old, [scope]: "" }));
       if (data) void updateUsage().catch(() => {});
     }
   }
   function load(password?: string) {
     execute("Opening workspace", async () => {
       if (password !== undefined) await api("/auth/login", { password });
-      const me = await api<{ auth_mode: string }>("/me");
+      const me = await api<{
+        auth_mode: string;
+        active_extraction_id?: string;
+      }>("/me");
       setAuth(me.auth_mode);
       setLocked(false);
       const status = await api<ConnectionInfo>("/connection");
@@ -273,6 +283,20 @@ export function App() {
         locations,
       });
       setLocked(false);
+      const id = me.active_extraction_id;
+      if (id) {
+        void execute(
+          "Extracting experience and skills",
+          async () => {
+            const claims = await waitForExtraction(id);
+            setData((d) => d && { ...d, claims });
+            setExperienceReady(true);
+            void updateUsage().catch(() => {});
+          },
+          false,
+          "Experience",
+        );
+      }
     });
   }
   const initialized = useRef(false);
@@ -439,6 +463,17 @@ export function App() {
               )}
             </div>
           </header>
+          {experienceReady && base !== "/profile/experience" && (
+            <div className="notice" role="status">
+              Experience extraction finished.
+              <button
+                className="secondary"
+                onClick={() => navigate("/profile/experience")}
+              >
+                Review experience
+              </button>
+            </div>
+          )}
           {!busy && !working && anyPending && (
             <p className="info mb-4" role="status">
               {Object.values(pending).filter(Boolean).join(" · ")}… Lock and
@@ -484,6 +519,7 @@ export function App() {
               {(page === "Experience" || last.profile) && (
                 <ProfilePage
                   active={page === "Experience" && !setup}
+                  onExtracted={() => setExperienceReady(true)}
                   panel={
                     page === "Experience" ? panel : last.profile?.split("/")[2]
                   }

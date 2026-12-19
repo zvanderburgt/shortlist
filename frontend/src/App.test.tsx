@@ -315,6 +315,60 @@ describe("Experience", () => {
       expect(startNote).toHaveBeenCalledTimes(notes);
     },
   );
+  it("reconnects to an active extraction from Ops and refreshes drafts without redirecting", async () => {
+    const user = userEvent.setup();
+    history.replaceState(null, "", "/ops");
+    responses["/me"] = {
+      auth_mode: "trusted_network",
+      active_extraction_id: "run",
+    };
+    responses["/intake/extractions/run"] = { pending: true };
+    render(<App />);
+    await waitFor(() =>
+      expect(calls.some((c) => c.path === "/intake/extractions/run")).toBe(
+        true,
+      ),
+    );
+    responses["/claims"] = [{ ...claim, verified_by_user: false }];
+    responses["/intake/extractions/run"] = { pending: false };
+    fireEvent(window, new Event("online"));
+    const review = await screen.findByRole(
+      "button",
+      { name: "Review experience" },
+      { timeout: 3500 },
+    );
+    expect(location.pathname).toBe("/ops");
+    expect(calls.some((c) => c.path === "/intake/extractions")).toBe(false);
+    await user.click(review);
+    await screen.findByText("Built APIs");
+  });
+  it("retries a gateway timeout on progress without submitting the resume again", async () => {
+    const user = userEvent.setup();
+    let polls = 0;
+    Object.defineProperty(responses, "/intake/extractions/run", {
+      get: () =>
+        ++polls === 1
+          ? new Response("Gateway timeout", { status: 504 })
+          : { pending: false },
+    });
+    render(<App />);
+    await user.click(await button(/Save & continue/));
+    await user.type(screen.getByLabelText("Full name"), "Alex");
+    await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
+    await user.click(await button("Preview redactions"));
+    await user.type(await screen.findByLabelText("Redacted text"), ".");
+    await user.click(screen.getByLabelText(/I reviewed/));
+    await user.click(await button("Extract experience & skills"));
+    await screen.findByRole(
+      "button",
+      { name: "Add detail" },
+      { timeout: 3500 },
+    );
+    expect(polls).toBe(2);
+    expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
+      1,
+    );
+  });
   it("keeps the saved preview editable after a timed-out extraction", async () => {
     const user = userEvent.setup();
     responses["/connection"] = {
