@@ -89,6 +89,14 @@ async def test_import_text_only(test_env):
         stream = b"BT /F1 12 Tf 340 700 Td (Right) Tj ET BT /F1 12 Tf 50 700 Td (Left) Tj ET"
         result = await client.post(url, content=pdf(stream))
         assert result.json() == {"text": "Left\nRight"}
+        wrapped = pdf(
+            b"BT /F1 10 Tf 45 700 Td (- Built a) Tj ET "
+            b"BT /F1 9 Tf 55 689 Td (dashboard) Tj ET "
+            b"BT /F1 10 Tf 45 676 Td (-) Tj ET "
+            b"BT /F1 9 Tf 55 676 Td (Added reporting) Tj ET"
+        )
+        result = await client.post(url, content=wrapped)
+        assert result.json() == {"text": "- Built a dashboard\n- Added reporting"}
         for bad in (
             pdf(b""),
             b"PK\x03\x04broken",

@@ -60,6 +60,7 @@ class CurrentUserResponse(BaseModel):
     id: str
     email: str
     auth_mode: str
+    active_extraction_id: str | None = None
 
 
 @asynccontextmanager
@@ -135,12 +136,19 @@ def create_app() -> FastAPI:
                 content=payload.model_dump(mode="json"),
             )
 
-    @application.get("/api/me", response_model=CurrentUserResponse, tags=["auth"])
+    @application.get(
+        "/api/me",
+        response_model=CurrentUserResponse,
+        response_model_exclude_none=True,
+        tags=["auth"],
+    )
     async def me(
         user: User = Depends(get_current_user),
         cfg: Settings = Depends(get_settings),
     ) -> CurrentUserResponse:
+        run = application.state.extractions.runs.get(user.id)
         return CurrentUserResponse(
+            active_extraction_id=str(run.id) if run and not run.task.done() else None,
             id=str(user.id),
             email=user.email,
             auth_mode=cfg.auth_mode,

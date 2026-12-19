@@ -282,11 +282,11 @@ async def extract_claims_from_confirmed_document(
         completion = (
             await llm_client.complete_structured(
                 user_id=user.id,
-                slot="fast",
+                slot="deep",
                 task_type=prompt.task_type,
                 messages=messages,
                 response_schema=ExtractedClaimsPayload,
-                model=settings.llm_fast_model,
+                model=settings.llm_deep_model,
                 prompt_version=prompt.version,
                 prompt_hash=prompt.prompt_hash,
                 timeout_seconds=settings.claim_extraction_timeout_seconds,
@@ -313,32 +313,36 @@ async def extract_claims_from_confirmed_document(
             raise HTTPException(
                 502,
                 "OpenCode Go ended the stream without a complete answer and token count. "
-                "Your preview is saved. Try another Fast model or set LLM_GO_STREAM_CLAIMS=false.",
+                "Your preview is saved. Try another Deep model or set LLM_GO_STREAM_CLAIMS=false.",
             ) from None
         if exc.error_code == "output_limit":
             raise HTTPException(
                 502,
-                "The Fast model reached its output limit before returning complete claims. "
+                "The Deep model reached its output limit before returning complete claims. "
                 "Your preview is saved. No partial claims were added. Try lower thinking effort "
-                "or another Fast model in Ops → Model connection.",
+                "or another Deep model in Ops → Model connection.",
             ) from None
         if exc.error_code == "connect_timeout":
             raise HTTPException(
                 504,
-                "Shortlist timed out connecting to the Fast model provider. Your preview is saved. "
-                "Test the Fast connection in Ops → Model connection before retrying.",
+                "Shortlist timed out connecting to the Deep model provider. Your preview is saved. "
+                "Test the Deep connection in Ops → Model connection before retrying.",
             ) from None
         if exc.error_code in {"timeout", "http_408", "http_504", "http_522", "http_524"}:
-            provider = "OpenCode Go" if is_go(settings.llm_base_url) else "the Fast provider"
+            provider = (
+                "OpenCode Go"
+                if is_go(settings.for_slot("deep").llm_base_url)
+                else "the Deep provider"
+            )
             if exc.error_code == "timeout":
-                reason = f"The Fast model timed out while Shortlist waited for {provider}."
+                reason = f"The Deep model timed out while Shortlist waited for {provider}."
             else:
                 code = exc.error_code.removeprefix("http_")
                 reason = f"The request to {provider} returned HTTP {code} from upstream."
             raise HTTPException(
                 504,
                 f"{reason} Your reviewed resume is saved. "
-                "Try a lower thinking level or another Fast model in Ops → Model connection, "
+                "Try a lower thinking level or another Deep model in Ops → Model connection, "
                 "then review and retry.",
             ) from None
         raise HTTPException(
@@ -381,6 +385,7 @@ async def extract_claims_from_confirmed_document(
             known[c.parent_id, c.kind == "heading", c.original_key] = c
     created_claims: list[ProfileClaim] = []
     excluded = {key(line) for values in limits.values() for line in values}
+    source_words = " ".join(prose.split())
     for batch in (master, completion.parsed.claims):
         resolved = {}
         for position, extracted in enumerate(batch):
@@ -393,7 +398,11 @@ async def extract_claims_from_confirmed_document(
                 continue
             if key(extracted.claim_text) in excluded:
                 continue
-            if batch is not master and extracted.evidence and extracted.evidence not in prose:
+            if (
+                batch is not master
+                and extracted.evidence
+                and " ".join(extracted.evidence.split()) not in source_words
+            ):
                 continue
             item = (
                 extracted if parent or extracted.kind == "heading" else index.normalize(extracted)

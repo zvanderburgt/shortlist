@@ -56,10 +56,45 @@ def pdf(data):
     ):
         if index >= 30:
             raise ValueError()
-        for block in page:
-            if isinstance(block, LTTextContainer):
-                yield block.get_text()
-                yield "\n"
+        lines = [line for block in page if isinstance(block, LTTextContainer) for line in block]
+        # PDFMiner can put a bullet in a separate box before the preceding line's wrap.
+        markers = [line for line in lines if line.get_text().strip() in {"-", "•", "*"}]
+        prefixes = {}
+        for marker in markers:
+            target = next(
+                (
+                    line
+                    for line in lines
+                    if 0 <= line.x0 - marker.x1 <= 18 and abs(line.y0 - marker.y0) < 2
+                ),
+                None,
+            )
+            if target is not None:
+                prefixes[target] = marker
+        attached = set(prefixes.values())
+        previous = indent = None
+        for line in lines:
+            if line in attached:
+                continue
+            text = line.get_text().strip()
+            if not text:
+                continue
+            if line in prefixes:
+                text = prefixes[line].get_text().strip() + " " + text
+            if re.match(r"^[-•*]\s", text):
+                indent = prefixes.get(line, line).x0
+            elif (
+                indent is not None
+                and 4 <= line.x0 - indent <= 24
+                and 0 < previous.y0 - line.y0 < 1.6 * line.height
+            ):
+                yield " " + text
+                previous = line
+                continue
+            else:
+                indent = None
+            yield "\n" + text
+            previous = line
 
 
 def parse(data):

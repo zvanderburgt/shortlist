@@ -567,7 +567,7 @@ class OpenAICompatClient:
         )
         if (
             task_type == "extract_claims"
-            and slot == "fast"
+            and slot == "deep"
             and model_id == configured_model
             and (limits := high_claim_limits(self._settings))
         ):

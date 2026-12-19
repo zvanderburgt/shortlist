@@ -68,15 +68,83 @@ def valid_parent(child, parent) -> bool:
     )
 
 
+def resume_sections(text: str) -> str:
+    """Restore heading levels only for unambiguous plain-text master resumes."""
+    lines = text.splitlines()
+    section = ""
+    additional = False
+    found_role = False
+    output = []
+    for i, raw in enumerate(lines):
+        line = raw.strip()
+        if line.casefold() in SECTIONS:
+            section = line.casefold()
+            output.append("## " + line)
+            continue
+        if section not in EXPERIENCE or not line:
+            output.append(raw)
+            continue
+        following = lines[i + 1] if i + 1 < len(lines) else ""
+        if " — " in line and " · " not in line and re.search(r" · .*\d{4} *[–-]", following):
+            output.append("### " + line)
+            found_role = True
+            additional = False
+        elif output and output[-1].startswith("### "):
+            output.append(raw)
+        elif re.fullmatch(r"additional project(?:s| work)(?: at .+)?", line, re.I):
+            if not found_role or not re.match(r"^[-*•] +", following):
+                return text
+            additional = True
+        elif re.match(r"^[-*•] +", line):
+            if additional:
+                title, colon, detail = clean(line).partition(": ")
+                if not colon or not detail or len(title) > 120:
+                    return text
+                output.append("#### " + title)
+            output.append(raw)
+        elif line.count(" · ") == 2 and re.search(r"\d{4} *[–-]", line):
+            output.append("#### " + line)
+        else:
+            # Don't consume ambiguous prose or sever a wrapped bullet from its role.
+            return text
+    return "\n".join(output) if found_role else text
+
+
 def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
     """Consume only unambiguous master-resume role blocks; leave other prose for extraction."""
     items: list[ExtractedClaimItem] = []
     remaining = []
     experience = False
-    for block in re.split(r"(?m)(?=^#{1,3} )", text):
+    structured = resume_sections(text)
+    for block in re.split(r"(?m)(?=^#{1,3} )", structured):
         lines = [clean(line) for line in block.splitlines() if line.strip()]
         if lines and lines[0].startswith(("## ", "# ")):
-            experience = key(lines[0].lstrip("# ")) in EXPERIENCE
+            section = key(lines[0].lstrip("# "))
+            experience = section in EXPERIENCE
+            if (
+                structured != text
+                and section in SKILLS | {"achievements", "key achievements"}
+                and len(lines) > 1
+            ):
+                entries = [s.strip() for s in block.splitlines() if s.strip()][1:]
+                if all(re.match(r"^[-*•] +", s) for s in entries) and all(
+                    section not in SKILLS or ":" in s for s in entries
+                ):
+                    for entry in lines[1:]:
+                        items.append(
+                            ExtractedClaimItem(
+                                category="skill" if section in SKILLS else "role",
+                                kind="bullet",
+                                employer_or_context=(
+                                    "Skills — " + entry.split(":", 1)[0]
+                                    if section in SKILLS
+                                    else lines[0].lstrip("# ")
+                                ),
+                                claim_text=entry,
+                                evidence=entry,
+                            )
+                        )
+                    continue
         if not (
             experience
             and len(lines) >= 2
@@ -106,6 +174,8 @@ def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
             if line.startswith("#### "):
                 project, _, details = line[5:].partition(" · ")
                 period, _, ownership = details.partition(" · ")
+                if re.search(r"\d{4} *[–-]", ownership) and not re.search(r"\d{4}", period):
+                    period, ownership = ownership, period
                 parent = len(items)
                 items.append(
                     ExtractedClaimItem(

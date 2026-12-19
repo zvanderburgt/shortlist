@@ -219,6 +219,59 @@ export class ApiError extends Error {
     super(message);
   }
 }
+// Poll only the accepted run. A suspended tab never needs to resubmit the document.
+export async function waitForExtraction(
+  id: string,
+  elapsed?: (seconds: number) => void,
+) {
+  const started = Date.now();
+  let failures = 0;
+  let complete = false;
+  while (true) {
+    try {
+      if (!complete) {
+        const result = await api<{ pending: boolean }>(
+          "/intake/extractions/" + id,
+          undefined,
+          "GET",
+          AbortSignal.timeout(15000),
+        );
+        complete = !result.pending;
+      }
+      if (complete)
+        return await api<Claim[]>(
+          "/claims",
+          undefined,
+          "GET",
+          AbortSignal.timeout(15000),
+        );
+      failures = 0;
+    } catch (error) {
+      if (error instanceof ApiError && !error.gatewayFailure) throw error;
+      if (document.hidden || !navigator.onLine) failures = 0;
+      else if (++failures >= 3)
+        throw new ApiError(
+          503,
+          "Lost connection while checking extraction. Reopen Shortlist to reconnect without resubmitting your resume.",
+        );
+    }
+    await new Promise<void>((resolve) => {
+      const timer = navigator.onLine
+        ? window.setTimeout(wake, 1500)
+        : undefined;
+      function wake() {
+        window.clearTimeout(timer);
+        document.removeEventListener("visibilitychange", wake);
+        window.removeEventListener("online", wake);
+        resolve();
+      }
+      document.addEventListener("visibilitychange", wake);
+      window.addEventListener("online", wake);
+    });
+    elapsed?.(Math.floor((Date.now() - started) / 1000));
+  }
+}
+
 let passcode = "";
 export function unlock(value: string) {
   passcode = value;

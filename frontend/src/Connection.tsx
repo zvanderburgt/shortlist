@@ -1050,8 +1050,8 @@ export function Connection({
               <div>
                 <h2>Models</h2>
                 <small>
-                  Assign a Fast model for extraction and a Deep model for
-                  tailoring.
+                  Assign a Fast model for job postings and a Deep model for
+                  resume extraction and tailoring.
                 </small>
               </div>
               {loading && (
@@ -1103,8 +1103,8 @@ export function Connection({
                           </strong>
                           <small>
                             {slot === "fast"
-                              ? "Experience and job extraction"
-                              : "Resume tailoring and writing"}
+                              ? "Job extraction and discovery"
+                              : "Experience extraction and resume tailoring"}
                           </small>
                         </div>
                       </div>

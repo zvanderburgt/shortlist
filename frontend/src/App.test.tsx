@@ -315,6 +315,33 @@ describe("Experience", () => {
       expect(startNote).toHaveBeenCalledTimes(notes);
     },
   );
+  it("reconnects to an active extraction from Ops and refreshes drafts without redirecting", async () => {
+    const user = userEvent.setup();
+    history.replaceState(null, "", "/ops");
+    responses["/me"] = {
+      auth_mode: "trusted_network",
+      active_extraction_id: "run",
+    };
+    responses["/intake/extractions/run"] = { pending: true };
+    render(<App />);
+    await waitFor(() =>
+      expect(calls.some((c) => c.path === "/intake/extractions/run")).toBe(
+        true,
+      ),
+    );
+    responses["/claims"] = [{ ...claim, verified_by_user: false }];
+    responses["/intake/extractions/run"] = { pending: false };
+    fireEvent(window, new Event("online"));
+    const review = await screen.findByRole(
+      "button",
+      { name: "Review experience" },
+      { timeout: 3500 },
+    );
+    expect(location.pathname).toBe("/ops");
+    expect(calls.some((c) => c.path === "/intake/extractions")).toBe(false);
+    await user.click(review);
+    await screen.findByText("Built APIs");
+  });
   it("retries a gateway timeout on progress without submitting the resume again", async () => {
     const user = userEvent.setup();
     let polls = 0;
