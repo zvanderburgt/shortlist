@@ -315,6 +315,33 @@ describe("Experience", () => {
       expect(startNote).toHaveBeenCalledTimes(notes);
     },
   );
+  it("retries a gateway timeout on progress without submitting the resume again", async () => {
+    const user = userEvent.setup();
+    let polls = 0;
+    Object.defineProperty(responses, "/intake/extractions/run", {
+      get: () =>
+        ++polls === 1
+          ? new Response("Gateway timeout", { status: 504 })
+          : { pending: false },
+    });
+    render(<App />);
+    await user.click(await button(/Save & continue/));
+    await user.type(screen.getByLabelText("Full name"), "Alex");
+    await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
+    await user.click(await button("Preview redactions"));
+    await user.type(await screen.findByLabelText("Redacted text"), ".");
+    await user.click(screen.getByLabelText(/I reviewed/));
+    await user.click(await button("Extract experience & skills"));
+    await screen.findByRole(
+      "button",
+      { name: "Add detail" },
+      { timeout: 3500 },
+    );
+    expect(polls).toBe(2);
+    expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
+      1,
+    );
+  });
   it("keeps the saved preview editable after a timed-out extraction", async () => {
     const user = userEvent.setup();
     responses["/connection"] = {

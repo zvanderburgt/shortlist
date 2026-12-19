@@ -436,7 +436,30 @@ async def test_extraction_timeout_is_actionable_and_does_not_repeat(test_env):
         assert usage["daily_requests"] == 1 and usage["recent_runs"][0]["status"] == "timeout"
 
 
-@pytest.mark.parametrize("code", [408, 504])
+async def test_extraction_retries_only_one_connection_timeout(test_env):
+    factory, user, _, settings = test_env
+    settings.llm_max_retries = 3
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(settings.llm_base_url + "/chat/completions").mock(
+            side_effect=httpx.ConnectTimeout("connection timed out")
+        )
+        preview = (
+            await client.post("/api/intake/scrub-preview", json={"raw_text": SYNTHETIC_RESUME_RAW})
+        ).json()
+        result = await client.post(
+            "/api/intake/extract-claims",
+            json={
+                "source_doc_id": preview["source_doc_id"],
+                "redacted_sha256": preview["redacted_sha256"],
+                "confirm_redaction_reviewed": True,
+            },
+        )
+        assert result.status_code == 504 and route.call_count == 2
+        assert "timed out connecting" in result.text
+        assert not (await client.get("/api/claims")).json()
+
+
+@pytest.mark.parametrize("code", [408, 504, 522, 524])
 async def test_go_upstream_timeout_is_distinct_and_does_not_retry(test_env, code):
     factory, user, _, settings = test_env
     settings.llm_base_url = GO_URL
