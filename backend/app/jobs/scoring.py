@@ -50,7 +50,8 @@ def _months(span: str | None) -> range:
 NEGATED = re.compile(r"\b(?:no|never|without|not|cannot|\w+n['’]t)\b(?:[^.;]|\.(?=\w))*", re.I)
 _YEARS = re.compile(
     r"(?:at least |minimum (?:of )?)?(\d+)(?:\+|\s*[-–]\s*\d+)?\s*(?:years?|yrs?)\b['’]?\s*"
-    r"(?:of )?(?:experience\b\s*)?(?:(?:in|with|using) )?"
+    r"(?:of )?(?:experience\b\s*)?(?:(?:in|with|using) )?",
+    re.I,
 )
 
 
@@ -61,14 +62,18 @@ def _normalize(text: str) -> str:
     return re.sub(r"\bm\.?sc\b\.?|\bmaster of science\b", "master degree", text)
 
 
-def requirement(item: str) -> tuple[frozenset[str], int]:
-    text = _normalize(item)
+def split_duration(text: str) -> tuple[str, int]:
     duration = _YEARS.search(text)
     years = int(duration[1]) if duration else 0
     if duration and duration.start() == 0:
         text = text[duration.end() :]
     elif duration and not text[duration.end() :].strip(" ).,"):
-        text = re.sub(r"(?:\s+for)?[\s,(–-]*$", "", text[: duration.start()])
+        text = re.sub(r"(?:\s+for)?[\s,(–-]*$", "", text[: duration.start()], flags=re.I)
+    return text, years
+
+
+def requirement(item: str) -> tuple[frozenset[str], int]:
+    text, years = split_duration(_normalize(item))
     text = re.sub(r"^(?:experience (?:in|with)|proficiency in|knowledge of) ", "", text)
     if years:
         text = text.removesuffix(" experience")

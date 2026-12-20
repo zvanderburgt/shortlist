@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.models import DiscoveryExtraction
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
-from app.jobs.scoring import requirement
+from app.jobs.scoring import requirement, split_duration
 from app.llm.openai_compat import OpenAICompatClient
 from app.prompts.loader import load_prompt
 
@@ -73,13 +73,23 @@ def merge(facts, posting):
             required.append(item)
             continue
         core, extra = match[1].strip(), match[2].strip()
-        if re.search(r"\bor$", core, re.I):
-            core += " " + extra
-        elif re.search(r"\band$", core, re.I):
-            core = core[:-3].strip()
+        if conjunction := re.search(r"[\s,;(]+(or|and)$", core, re.I):
+            core = core[: conjunction.start()].strip()
+            if conjunction[1].lower() == "or":
+                core += " or " + extra
+        # "React (2 years minimum, 5 years preferred)" has two separate thresholds.
+        if minimum := re.fullmatch(
+            r"(?:minimum\s+(?:of\s+)?)?(\d+\+?\s*(?:years?|yrs?))(?:\s+minimum)?[,;]\s*(.+)",
+            extra,
+            re.I,
+        ):
+            core, extra = f"{minimum[1]} of {core}", minimum[2]
         keys, years = requirement(extra)
+        if years and keys == {""}:
+            base, _ = split_duration(core)
+            extra = f"{years} years of {base}" if base else f"{years} years"
         required.append(core)
-        preferred.append(f"{years} years of {core}" if years and keys == {""} else extra)
+        preferred.append(extra)
     return facts.model_copy(
         update=dict(
             overrides, required_skills=required, preferred_skills=list(dict.fromkeys(preferred))

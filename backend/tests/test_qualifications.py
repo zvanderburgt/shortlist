@@ -191,6 +191,9 @@ def test_trailing_years_and_negated_claims_cannot_supply_full_credit():
         assert result["required"]["gaps"] == [skill]
         related.apply(result, {"python": dict(level="covered", claim_id="z")})
         assert result["qualification"] == 50
+
+
+def test_claim_body_allows_shared_words_but_excludes_full_name():
     assert related.safe("Google Cloud", {"John Cloud"}, [])
     assert not related.safe("John Cloud used this", {"John Cloud"}, [])
 
@@ -199,7 +202,7 @@ def test_preferred_alternative_and_duration_preserve_required_skills():
     posting = merge(
         job(
             [
-                "SQL Server or preferably PostgreSQL",
+                "SQL Server, or preferably PostgreSQL",
                 "React, preferably 3+ years",
                 "Cloud infrastructure, preferably with Azure",
             ]
@@ -210,7 +213,7 @@ def test_preferred_alternative_and_duration_preserve_required_skills():
         posting,
         CandidateProfileUpdateRequest(),
         [
-            claim("a", "SQL Server, Azure"),
+            claim("a", "Azure and SQL Server"),
             claim("b", "React"),
             claim("c", "Unrelated work", "2010-2020"),
         ],
@@ -219,3 +222,21 @@ def test_preferred_alternative_and_duration_preserve_required_skills():
     assert result["preferred"]["matches"] == {"Azure": ["a"]}
     assert result["preferred"]["partial"] == {"3 years of React": ["b"]}
     assert result["preferred"]["gaps"] == ["PostgreSQL"]
+
+
+def test_preferred_years_preserve_the_minimum_and_share_the_skill():
+    for skill in [
+        "React (2 years minimum, 5 years preferred)",
+        "React (minimum 2 years, 5 years preferred)",
+        "2+ years of React, preferably 5+ years",
+        "React (2 years), preferably 5 years",
+    ]:
+        posting = merge(
+            job([skill]), ManualJob(title="Engineer", company="Example", description="Build")
+        )
+        assert posting.preferred_skills == ["5 years of React"]
+        for dates, expected in [(None, (0.5, 0.5)), ("2019-2022", (1, 0.5)), ("2015-2021", (1, 1))]:
+            result = baseline(
+                posting, CandidateProfileUpdateRequest(), [claim("a", "React", dates)]
+            )
+            assert (result["required"]["ratio"], result["preferred"]["ratio"]) == expected

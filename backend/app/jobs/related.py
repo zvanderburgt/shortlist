@@ -82,7 +82,7 @@ async def inputs(db, owner):
         select(SourceDocument.contact_header_json).where(SourceDocument.user_id == owner)
     )
     names = {h["full_name"] for h in headers if h and h.get("full_name")}
-    banned = await banned_facts(db, owner)
+    banned = sorted(await banned_facts(db, owner))
     rows = await db.execute(
         select(ProfileClaim.id, ProfileClaim.claim_text)
         .where(
@@ -127,7 +127,7 @@ async def resolve(db, owner, assessments, client, model, *, deadline=None, repor
     if not claims:
         return {}
     prompt = load_prompt("match_skills")
-    signature = fingerprint(model, prompt.prompt_hash, claims, sorted(banned))
+    signature = fingerprint(model, prompt.prompt_hash, claims, banned)
     hashes = {k: fingerprint(signature, k) for k in keys if safe(k, names, banned)}
     stored = {}
     ids = list(hashes.values())
@@ -180,7 +180,7 @@ async def resolve(db, owner, assessments, client, model, *, deadline=None, repor
                         report.update(fallback="budget", cap=exc.cap_type)
                 elif status == 429:
                     report["fallback"] = "rate_limited"
-                elif status in {401, 403, 404, 428}:
+                elif status in {401, 403, 404, 422, 428}:
                     report["fallback"] = "fast_unavailable"
             break
         counts = Counter(d.requirement for d in answer.parsed.decisions)

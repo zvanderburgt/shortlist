@@ -862,7 +862,7 @@ async def enrich_completed(factory, owner, candidates, ctx, cfg, report, started
             report,
             max(started + SLICE_SECONDS, time.monotonic() + 20),
         )
-        if not changed or report.get("fallback") == "stopped":
+        if report.get("fallback") == "stopped":
             return
         if not await current(db, owner, ctx):
             report["fallback"] = "profile_changed"
