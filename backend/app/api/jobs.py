@@ -16,8 +16,17 @@ from app.api.deps import get_llm_client
 from app.api.profile import _get_or_create_profile
 from app.auth.deps import get_current_user
 from app.config import Settings
-from app.db.models import CandidateProfile, Job, JobScore, Listing, ProfileClaim, User
+from app.db.models import (
+    CandidateProfile,
+    Job,
+    JobScore,
+    Listing,
+    ProfileClaim,
+    SkillEvidence,
+    User,
+)
 from app.db.session import get_db
+from app.jobs import related
 from app.jobs.decisions import evaluate, fingerprint
 from app.jobs.extraction import cached as cached_extraction
 from app.jobs.extraction import extract, merge
@@ -161,6 +170,18 @@ def conflicts(job, prefs, today, metadata):
     return reasons
 
 
+@router.post("/related/{key}/dismiss")
+async def dismiss_related(
+    key: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    row = await db.get(SkillEvidence, (user.id, key), with_for_update=True)
+    if not row:
+        raise HTTPException(404, "Evidence not found.")
+    row.dismissed = True
+    await db.commit()
+    return {"dismissed": True}
+
+
 @router.post("/manual", status_code=201)
 async def manual_job(
     body: ManualSubmission,
@@ -230,15 +251,6 @@ async def manual_job(
                             502, f"Job extraction failed ({exc.error_code})."
                         ) from exc
                 facts = merge(extracted, body)
-            latest = await db.scalar(
-                select(CandidateProfile.version)
-                .where(CandidateProfile.user_id == uid)
-                .order_by(CandidateProfile.version.desc())
-                .limit(1)
-                .with_for_update(read=True)
-            )
-            if latest != version:
-                raise HTTPException(409, "Profile changed while scoring. Start again.")
             if prefs.criteria:
                 merged = body.model_copy(update=facts.model_dump(include=set(Facts.model_fields)))
                 after = conflicts(merged, prefs, datetime.now(UTC).date(), metadata)
@@ -248,12 +260,24 @@ async def manual_job(
             else:
                 reasons = hard_rules(body, facts, prefs, today)
             if not reasons:
-                claims = await db.scalars(
-                    select(ProfileClaim).where(
-                        ProfileClaim.user_id == uid, ProfileClaim.verified_by_user.is_(True)
-                    )
+                claims_query = (
+                    select(ProfileClaim)
+                    .where(ProfileClaim.user_id == uid, ProfileClaim.verified_by_user.is_(True))
+                    .execution_options(populate_existing=True)
                 )
-                breakdown = baseline(facts, profile, list(claims), posting=body)
+                claims = list(await db.scalars(claims_query))
+                breakdown = baseline(facts, profile, claims, posting=body)
+                if (await db.scalar(select(User.matching).where(User.id == uid)) or {}).get(
+                    "related_experience"
+                ) is True:
+                    original_claims = {c.id: c.claim_text for c in claims}
+                    evidence = await related.resolve(
+                        db, uid, [breakdown], client, settings.llm_fast_model
+                    )
+                    claims = list(await db.scalars(claims_query.with_for_update(read=True)))
+                    breakdown = baseline(facts, profile, claims, posting=body)
+                    if original_claims == {c.id: c.claim_text for c in claims}:
+                        related.apply(breakdown, evidence)
                 total = breakdown["qualification"]
                 if prefs.criteria:
                     breakdown["preflight"] = dict(
@@ -261,6 +285,15 @@ async def manual_job(
                         acknowledged=acknowledged,
                         outcome="overridden" if acknowledged else "passed",
                     )
+            latest = await db.scalar(
+                select(CandidateProfile.version)
+                .where(CandidateProfile.user_id == uid)
+                .order_by(CandidateProfile.version.desc())
+                .limit(1)
+                .with_for_update(read=True)
+            )
+            if latest != version:
+                raise HTTPException(409, "Profile changed while scoring. Start again.")
         breakdown["filter_reasons"] = reasons
         breakdown["unknowns"] = [k for k, v in facts.model_dump().items() if v is None]
         data = facts.model_dump(mode="json")

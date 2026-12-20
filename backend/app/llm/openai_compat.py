@@ -245,7 +245,8 @@ class OpenAICompatClient:
             mode == "default"
             and not cfg.plan_slot
             and is_go_deepseek_flash(cfg.llm_base_url, model_id)
-            and task_type.removesuffix(":repair") in {"connection_test", "extract_jd"}
+            and task_type.removesuffix(":repair")
+            in {"connection_test", "extract_jd", "match_skills"}
         ):
             mode = "disabled"
         grant = None

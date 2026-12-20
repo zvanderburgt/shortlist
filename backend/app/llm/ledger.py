@@ -187,7 +187,14 @@ class LlmBudgetLedger:
             await session.execute(
                 select(func.count(LlmRun.id), func.coalesce(func.sum(LlmRun.cost_usd), 0)).where(
                     LlmRun.user_id == user_id,
-                    LlmRun.task_type.in_(["discovery_jd", "discovery_jd:repair"]),
+                    LlmRun.task_type.in_(
+                        [
+                            "discovery_jd",
+                            "discovery_jd:repair",
+                            "discovery_skills",
+                            "discovery_skills:repair",
+                        ]
+                    ),
                     LlmRun.created_at >= start,
                     LlmRun.status.notin_(_NON_CONSUMED_STATUSES),
                 )
@@ -248,7 +255,9 @@ class LlmBudgetLedger:
         asyncio.Lock plus PostgreSQL row-level `SELECT ... FOR UPDATE` on `users`.
         """
         if self._discovery:
-            task_type = task_type.replace("extract_jd", "discovery_jd")
+            task_type = task_type.replace("extract_jd", "discovery_jd").replace(
+                "match_skills", "discovery_skills"
+            )
         route = self._settings.for_slot(slot)
         route_id = provider_id(
             user_id, slot, bool(route.plan_slot), route.codex_device, is_go(route.llm_base_url)
@@ -293,10 +302,15 @@ class LlmBudgetLedger:
 
                 # Check the live opt-in under the owner lock, including on repairs.
                 config = {}
-                if self._discovery:
+                if self._discovery or task_type.startswith("match_skills"):
                     config = (
                         await session.scalar(select(User.matching).where(User.id == user_id)) or {}
                     )
+                if task_type.split(":")[0] in {"match_skills", "discovery_skills"} and (
+                    config.get("related_experience") is not True
+                    or (self._discovery and config.get("mode") != "fast")
+                ):
+                    raise BudgetExceededError("consent", "Related experience matching disabled.")
                 skip_daily = (
                     self._can_skip_daily
                     and slot == "fast"

@@ -47,9 +47,11 @@ def _months(span: str | None) -> range:
     return range(bounds[0], min(bounds[1], now))
 
 
+NEGATED = re.compile(r"\b(?:no|never|without|not|cannot|\w+n['’]t)\b(?:[^.;]|\.(?=\w))*", re.I)
 _YEARS = re.compile(
     r"(?:at least |minimum (?:of )?)?(\d+)(?:\+|\s*[-–]\s*\d+)?\s*(?:years?|yrs?)\b['’]?\s*"
-    r"(?:of )?(?:experience\b\s*)?(?:(?:in|with|using) )?"
+    r"(?:of )?(?:experience\b\s*)?(?:(?:in|with|using) )?",
+    re.I,
 )
 
 
@@ -58,6 +60,25 @@ def _normalize(text: str) -> str:
     text = re.sub(r"\b(bachelor|master)(?:'?s(?: degree)?| degree)\b", r"\1 degree", text)
     text = re.sub(r"\bb\.?sc\b\.?|\bbachelor of science\b", "bachelor degree", text)
     return re.sub(r"\bm\.?sc\b\.?|\bmaster of science\b", "master degree", text)
+
+
+def split_duration(text: str) -> tuple[str, int]:
+    duration = _YEARS.search(text)
+    years = int(duration[1]) if duration else 0
+    if duration and duration.start() == 0:
+        text = text[duration.end() :]
+    elif duration and not text[duration.end() :].strip(" ).,"):
+        text = re.sub(r"(?:\s+for)?[\s,(–-]*$", "", text[: duration.start()], flags=re.I)
+    return text, years
+
+
+def requirement(item: str) -> tuple[frozenset[str], int]:
+    text, years = split_duration(_normalize(item))
+    text = re.sub(r"^(?:experience (?:in|with)|proficiency in|knowledge of) ", "", text)
+    if years:
+        text = text.removesuffix(" experience")
+    options = frozenset(re.split(r"\s+or\s+", text))
+    return options, years
 
 
 def _coverage(job, profile, claims):
@@ -73,7 +94,7 @@ def _coverage(job, profile, claims):
         if not claim.verified_by_user:
             continue
         text = _normalize(claim.claim_text)
-        text = re.sub(r"\b(?:no|never|without|not)\b[^.;]*", "", text)
+        text = NEGATED.sub("", text)
         contextual = claim.category in {"role", "project", "metric"}
         if contextual or claim.category == "education":
             text += " | " + _normalize(claim.employer_or_context or "")
@@ -96,26 +117,19 @@ def _coverage(job, profile, claims):
                 months.update(span)
         return bool(ids) and len(months) >= years * 12, ids
 
-    seen = set()
+    seen = {}
 
     def skills(items):
         matches, partial, gaps = {}, {}, []
         requirements = {}
         for item in items:
-            text = _normalize(item)
-            duration = _YEARS.match(text)
-            years = int(duration[1]) if duration else 0
-            if duration:
-                text = text[duration.end() :]
-            text = re.sub(r"^(?:experience (?:in|with)|proficiency in|knowledge of) ", "", text)
-            if years:
-                text = text.removesuffix(" experience")
-            options = frozenset(aliases.get(t, t) for t in re.split(r"\s+or\s+", text))
-            if options not in seen and (
+            keys, years = requirement(item)
+            options = frozenset(aliases.get(t, t) for t in keys)
+            if years > seen.get(options, -1) and (
                 options not in requirements or years > requirements[options][0]
             ):
                 requirements[options] = (years, item)
-        seen.update(requirements)
+        seen.update({k: v[0] for k, v in requirements.items()})
         for options, (years, item) in requirements.items():
             met, some = set(), set()
             for option in options:

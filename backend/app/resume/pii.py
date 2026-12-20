@@ -158,7 +158,7 @@ def _scrub_phones(text: str, captured: list[str]) -> tuple[str, int]:
     return text, count
 
 
-def _scrub_name(text: str, full_name: str) -> tuple[str, int]:
+def _scrub_name(text: str, full_name: str, header_lines: int = 6) -> tuple[str, int]:
     clean_name = " ".join(full_name.split()).strip()
     if not clean_name:
         return text, 0
@@ -176,12 +176,8 @@ def _scrub_name(text: str, full_name: str) -> tuple[str, int]:
     if len(parts) >= 2:
         first, last = parts[0], parts[-1]
         if len(parts) > 2:
-            patterns.append(
-                re.compile(rf"(?i)(?<!\w){re.escape(first)}\s+{re.escape(last)}(?!\w)")
-            )
-        patterns.append(
-            re.compile(rf"(?i)(?<!\w){re.escape(last)}\s*,\s*{re.escape(first)}(?!\w)")
-        )
+            patterns.append(re.compile(rf"(?i)(?<!\w){re.escape(first)}\s+{re.escape(last)}(?!\w)"))
+        patterns.append(re.compile(rf"(?i)(?<!\w){re.escape(last)}\s*,\s*{re.escape(first)}(?!\w)"))
 
     def _replace(_match: re.Match[str]) -> str:
         nonlocal count
@@ -195,7 +191,7 @@ def _scrub_name(text: str, full_name: str) -> tuple[str, int]:
     header_parts = [p for p in parts if len(p) >= 3]
     if header_parts:
         lines = text.splitlines(keepends=True)
-        header_limit = min(6, len(lines))
+        header_limit = min(header_lines, len(lines))
         for idx in range(header_limit):
             line = lines[idx]
             for part in header_parts:
@@ -207,7 +203,9 @@ def _scrub_name(text: str, full_name: str) -> tuple[str, int]:
     return text, count
 
 
-def scrub_resume_pii(raw_text: str, full_name: str | None = None) -> ScrubResult:
+def scrub_resume_pii(
+    raw_text: str, full_name: str | None = None, *, header_lines: int = 6
+) -> ScrubResult:
     """Deterministically scrub contact PII from resume text before any cloud LLM call.
 
     Extracts contact fields into a local-only ContactHeader and replaces matches in
@@ -256,7 +254,7 @@ def scrub_resume_pii(raw_text: str, full_name: str | None = None) -> ScrubResult
     cleaned_name = " ".join(full_name.split()).strip() if full_name else None
     name_count = 0
     if cleaned_name:
-        text, name_count = _scrub_name(text, cleaned_name)
+        text, name_count = _scrub_name(text, cleaned_name, header_lines)
     else:
         warnings.append(
             "No full_name was provided; review the top lines and redact your name if present."

@@ -1,6 +1,7 @@
 """Qualification coverage is independent of soft preferences and preferred skills."""
 
 from app.db.models import ProfileClaim
+from app.jobs import related
 from app.jobs.extraction import merge
 from app.jobs.schemas import ExtractedJob, ManualJob
 from app.jobs.scoring import baseline
@@ -120,3 +121,122 @@ def test_merge_keeps_extracted_sites_and_one_salary_source():
     assert facts.locations == ["Toronto"]
     assert facts.salary_min == 90000
     assert facts.salary_max is facts.salary_currency is facts.salary_period is None
+
+
+def test_broader_skills_transfer_and_duration_are_scoring_only():
+    review = "Reviewing code written by others"
+    duration = "3 years of technical writing"
+    posting = job(
+        [
+            "TypeScript ecosystem",
+            review,
+            "Frontend development",
+            duration,
+            "Security code reviews",
+            "SQL",
+        ]
+    )
+    evidence = [
+        claim("a", "Maintained legacy .NET code bases", "2014-2024"),
+        claim("b", "Built Angular apps with TypeScript and wrote manuals"),
+        claim("c", "SQL"),
+        claim("d", "Never used .NET or Python"),
+    ]
+    result = baseline(posting, CandidateProfileUpdateRequest(), evidence)
+    related.apply(
+        result,
+        {
+            review.lower(): dict(level="related", claim_id="a"),
+            "typescript ecosystem": dict(level="covered", claim_id="b"),
+            "frontend development": dict(level="transferable", claim_id="b"),
+            "technical writing": dict(level="covered", claim_id="b"),
+            "sql": dict(level="related", claim_id="a"),
+        },
+    )
+    skills = result["required"]
+    assert skills["matches"] == {"SQL": ["c"]}
+    assert skills["gaps"] == ["Security code reviews"]
+    assert skills["related"][duration]["credit"] == 0.5
+    assert skills["related"][review]["credit"] == 0.5
+    assert result["qualification"] == 62.5
+    assert (
+        baseline(job(["Python"]), CandidateProfileUpdateRequest(), evidence)["qualification"] == 0
+    )
+
+
+def test_inline_preference_never_reduces_required_credit():
+    posting = merge(
+        job(["Experience with cloud infrastructure concepts, preferably Azure"]),
+        ManualJob(title="Engineer", company="Example", description="Cloud"),
+    )
+    assert posting.preferred_skills == ["Azure"]
+    for provider, preferred in [("Google Cloud", 0), ("Azure", 1)]:
+        result = baseline(
+            posting,
+            CandidateProfileUpdateRequest(),
+            [claim("a", f"Provisioned {provider} networks")],
+        )
+        related.apply(
+            result, {"cloud infrastructure concepts": dict(level="covered", claim_id="a")}
+        )
+        assert result["qualification"] == 100
+        assert result["preferred"]["ratio"] == preferred
+
+
+def test_trailing_years_and_negated_claims_cannot_supply_full_credit():
+    profile = CandidateProfileUpdateRequest()
+    claims = [claim("x", "I haven’t used Python", "2011-2022"), claim("y", "I didn't use Python")]
+    for skill in ["Python (3+ years)", "Experience with Python for 3 years"]:
+        result = baseline(job([skill]), profile, claims)
+        assert result["required"]["gaps"] == [skill]
+        related.apply(result, {"python": dict(level="covered", claim_id="z")})
+        assert result["qualification"] == 50
+
+
+def test_claim_body_allows_shared_words_but_excludes_full_name():
+    assert related.safe("Google Cloud", {"John Cloud"}, [])
+    assert not related.safe("John Cloud used this", {"John Cloud"}, [])
+
+
+def test_preferred_alternative_and_duration_preserve_required_skills():
+    posting = merge(
+        job(
+            [
+                "SQL Server, or preferably PostgreSQL",
+                "React, preferably 3+ years",
+                "Cloud infrastructure, preferably with Azure",
+            ]
+        ),
+        ManualJob(title="Engineer", company="Example", description="Build"),
+    )
+    result = baseline(
+        posting,
+        CandidateProfileUpdateRequest(),
+        [
+            claim("a", "Azure and SQL Server"),
+            claim("b", "React"),
+            claim("c", "Unrelated work", "2010-2020"),
+        ],
+    )
+    assert result["required"]["gaps"] == ["Cloud infrastructure"]
+    assert result["preferred"]["matches"] == {"Azure": ["a"]}
+    assert result["preferred"]["partial"] == {"3 years of React": ["b"]}
+    assert result["preferred"]["gaps"] == ["PostgreSQL"]
+
+
+def test_preferred_years_preserve_the_minimum_and_share_the_skill():
+    for skill in [
+        "React (2 years minimum, 5 years preferred)",
+        "React (minimum 2 years, 5 years preferred)",
+        "2+ years of React, preferably 5+ years",
+        "React (2 years), preferably 5 years",
+    ]:
+        posting = merge(
+            job([skill]), ManualJob(title="Engineer", company="Example", description="Build")
+        )
+        assert posting.preferred_skills == ["5 years of React"]
+        for dates, expected in [(None, (0.5, 0.5)), ("2019-2022", (1, 0.5)), ("2015-2021", (1, 1))]:
+            result = baseline(
+                posting, CandidateProfileUpdateRequest(), [claim("a", "React", dates)]
+            )
+            assert (result["required"]["ratio"], result["preferred"]["ratio"]) == expected
