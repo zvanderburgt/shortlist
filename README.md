@@ -459,19 +459,18 @@ Existing `AUTH_MODE=passcode` installations can continue using their passcode.
    Choose **Guide me through setup** for six questions, or edit everything on one page.
    Paste a resume or import a PDF or DOCX under **Resume Import**
    and check the local contact header. Edit the preview and confirm the exact
-   text before extraction. Every edit clears consent.
+   text before extraction. Editing that text clears consent.
 2. Confirm individual details under **Experience & Skills**. Edits need another review. Use **Add detail**
    to enter facts locally without a model call.
 3. **Jobs** opens on untouched discoveries. Select a title to read the posting,
-   save it, dismiss it or choose **Build application package**. This runs Fast
-   scoring and opens tailoring. **Score with Fast** stops at the assessment.
+   save it, dismiss it or choose **Build resume**. This runs Fast
+   scoring and builds a resume with the Deep model. **Score with Fast** stops at the assessment.
    Use **Add job** to paste a job manually. The optional URL is never fetched.
 4. **Jobs → In progress** includes all scored jobs, including those saved before
-   the upgrade. Select a job and choose **Review & tailor** to generate a draft
-   or reopen one from history. Compare originals and proposals and approve each
-   desired item. Blocked items stay excluded. If supporting evidence changes,
-   generate a new draft. Optionally select a local header, create the export and
-   download Markdown or print to PDF. Return to the application to **Mark complete**
+   the upgrade. Choose **Build resume** for a finished preview or **Resume history**
+   for saved versions. **Review selection** lets you check sources, change the
+   contact header and adjust the selection locally. Download Markdown or print
+   to PDF. Return to the application to **Mark complete**
    or **Dismiss** it. Both move it into **Archive**, where you can reopen it.
 5. **Sources → Boards & feeds** lists employer platforms, feeds and followed
    companies. Follow from the catalog or add a supported board URL. Under
@@ -938,8 +937,8 @@ Use public posting links without private access tokens.
 - A company or title phrase gives a case-insensitive substring warning.
   The job remains visible with its original assessment.
 
-Scoring moves a job out of the discovery inbox. The first saved tailoring
-draft adds **Package built** to ranked jobs. Exporting retains this label.
+Scoring moves a job out of the discovery inbox. The first saved resume
+export adds **Package built** to ranked jobs.
 Shortlist does not infer that an application was submitted.
 
 ### Roles, location and salary scoring
@@ -1206,56 +1205,61 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
   the requested minimum. Unknown factors and empty skill lists get half credit.
   Inspect `score.breakdown_json` for evidence IDs, gaps, unknowns and points.
 
-## Review and export a tailored resume (Session 4)
+## Build a tailored resume
 
-Run `cd backend && uv run --offline pytest -q tests/test_variants.py` with the
-dev environment installed for a synthetic demo. The live example below uses
-the previous job's `$api` and `$id`. Tailoring can incur provider charges through
-`LLM_DEEP_MODEL`. Reviewing and rendering are local.
+Confirm the master resume and any skill uploads, then verify the details in
+**Experience & Skills**. Under **Job Preferences → Resume sources and contact
+details**, you can limit builds to specific uploads. The default includes
+verified entries you wrote or corrected and verified records that match
+confirmed uploads. When limiting sources, select **Verified manual entries
+without a document** to keep those entries available too.
 
-1. Verify claims and remove personal information from their text and context.
-   The server omits claims with detected contact details, scrubs the job and
-   sends only the posting and eligible verified claims to `tailor_resume/v1`.
-   The scrubber is heuristic. Check unusual identifiers yourself.
-2. Request a draft and inspect every proposed change alongside its evidence.
+Put private notes at the end of plain-text uploads. After a private section
+such as `## Confidential`, use a Markdown heading at the same or higher level
+such as `## Experience` to resume public content. A plain label like `Skills`
+inside the private section stays private.
 
-```bash
-draft=$(curl -fsS -X POST "$api/jobs/$id/tailor")
-variant=$(printf '%s' "$draft" | jq -r .id)
-printf '%s' "$draft" | jq '{profile_version, prompt_hash, gap_flags_json,
-  suggestions: .validation_report_json.bullets}'
+To include contact details, open **Add Experience → Local contact header**.
+Remove private details, check **Use these reviewed contact details on resumes**
+and save locally. The latest approved header from a confirmed source is used by
+default. You can override it in Job Preferences. Existing uploads need this
+one-time approval. Editing only the header preserves text confirmation.
+
+**Build resume** uses the Deep model and can incur provider charges. It receives
+the scrubbed posting and a bounded set of relevant verified experience and skill
+records. Check unusual identifiers before confirming uploads. The model selects
+IDs only. The server copies the original wording and preserves role and project
+relationships. It prioritizes a verified degree, relevant skills and experience
+across roles before adding supporting stacks when space permits. Private coverage
+notes compare the posting’s extracted requirements with current eligible evidence
+and the saved selection. They are recalculated on revision. A missing phrase
+can reflect a wording difference. Review compound requirements yourself.
+
+The initial selection targets one page on US Letter and A4 at 100% scale with
+16 mm margins. Check pagination in the print dialog, especially after manual edits.
+To run the optional print checks, install Playwright and PyMuPDF in the backend
+environment, run `playwright install chromium` and run `pytest tests/test_resume_print.py`
+from the backend directory.
+
+The tailoring endpoint now returns an export directly. For a scored job, use
+the previous example's API address and job ID. Keep the files private.
+
+~~~bash
+resume=$(curl -fsS -X POST "$api/jobs/$id/tailor")
+variant=$(printf '%s' "$resume" | jq -r .id)
+printf '%s' "$resume" | jq -er .rendered_markdown > resume.md
+printf '%s' "$resume" | jq -er .rendered_html > resume.html
 curl -fsS "$api/jobs/$id/variants" | jq .
-curl -fsS "$api/variants/$variant" | jq .
-```
+curl -fsS "$api/variants/$variant" | jq .validation_report_json.choices
+~~~
 
-3. Compare `originals` with `proposed_text`. Check responsibility, scope and
-   the meaning of each metric. An eligible suggestion still needs your approval.
-   The optional summary has ID `summary` and follows the same rules. Choose
-   IDs in the desired order. The renderer groups bullets by employer or context.
-4. To include contact details, select your own document ID from
-   `GET /api/intake/documents` and add `contact_source_doc_id` to the JSON.
-   Omitting it produces a contact-free export. Replace the example selection
-   with the specific IDs you reviewed. Keep the output files private.
-
-```bash
-exported=$(curl -fsS -X POST "$api/variants/$variant/render" \
-  -H 'Content-Type: application/json' -d '{"approved_bullet_ids":["b1"]}')
-printf '%s' "$exported" | jq -er .rendered_markdown > resume.md
-printf '%s' "$exported" | jq -er .rendered_html > resume.html
-```
-
-Open the HTML locally and use Print → Save as PDF. Each successful render adds
-a new immutable version with the chosen IDs and rendered content, including any
-selected contact details. The draft and previous exports stay unchanged.
-
-Missing, unverified or cross-context citations block a proposal. The guard
-compares numbers and units, checks for new terms, and honors explicit skill
-aliases. Derived percentages or multipliers require math review. A flagged
-suggestion cannot be forced through with an approval ID. Correct and verify the
-underlying evidence, then generate a new draft. Empty, duplicate, unknown or
-blocked selections return 422. Changed or revoked evidence returns 409.
-Conservative text matching can reject valid paraphrases and miss changes in
-meaning. The full skill gazetteer remains planned for Phase 3.
+To revise a v4 export locally, POST a JSON object containing an ordered
+`selected_claim_ids` array and optional `contact_source_doc_id` to
+`/api/variants/{variant_id}/render`. Omitting the header produces a contact-free
+copy. Use the IDs from the saved choices. Include an experience bullet for each
+selected stack. A successful revision saves a new version. Historical drafts
+are read-only. Changed or unavailable evidence blocks saving. Correct and
+verify the relevant entry or re-import an ambiguous source, then rebuild.
 
 ## Local Development (Without Docker)
 
@@ -1316,11 +1320,10 @@ to verify saved settings persist. Run `python3 tests/test_upgrade.py` from
 the repository root for isolated Git upgrade tests with simulated Docker.
 
 Enter Alex Maple and paste `Alex Maple alex@example.test` followed by
-`Lake Labs — Built Python APIs serving 1,500 users.` Review, extract and verify.
+`Lake Labs` and `Built Python APIs serving 1,500 users.` on separate lines. Review and approve the local contact header, extract and verify.
 Paste a Toronto hybrid backend developer job requiring Python and preferring
-Rust. Generate a draft. The 1.5k-user proposal should be selectable, while
-the invented Rust and 9,000-user proposal stays blocked. Approve only the
-supported change, select the synthetic header and check both exports.
+Rust. Build a resume. Check that the original 1,500-user statement and local
+header appear in both formats. Rust should appear only in the private gaps.
 
 ## License
 

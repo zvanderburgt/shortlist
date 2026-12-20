@@ -24,6 +24,24 @@ class ContactHeaderSchema(BaseModel):
     postal_codes: list[str] = Field(default_factory=list)
     urls: list[str] = Field(default_factory=list)
 
+    @classmethod
+    def approved(cls, header):
+        return bool(
+            header
+            and header.get("approved_for_export")
+            and any(cls.model_validate(header).model_dump().values())
+        )
+
+    @field_validator("full_name")
+    @classmethod
+    def normalize_name(cls, value):
+        return (value or "").strip() or None
+
+    @field_validator("emails", "phones", "postal_codes", "urls")
+    @classmethod
+    def drop_blank_lines(cls, values):
+        return [v.strip() for v in values if v.strip()]
+
 
 class ScrubPreviewRequest(BaseModel):
     """Request body for POST /api/intake/scrub-preview."""
@@ -49,6 +67,7 @@ class ScrubPreviewResponse(BaseModel):
     redacted_text: str
     redacted_sha256: str
     contact_header: ContactHeaderSchema
+    has_contact: bool = False
     redaction_counts: dict[str, int]
     warnings: list[str]
     confirmed_at: datetime | None = None
@@ -61,6 +80,7 @@ class SourceDocumentSummary(BaseModel):
     source_doc_id: uuid.UUID
     filename: str
     mime_type: str
+    has_contact: bool = False
     redacted_sha256: str
     confirmed_at: datetime | None
     uploaded_at: datetime
@@ -71,6 +91,7 @@ class UpdateRedactionRequest(BaseModel):
 
     redacted_text: str = Field(min_length=1, max_length=200_000)
     contact_header: ContactHeaderSchema | None = None
+    approve_contact: bool = False
 
     @field_validator("redacted_text")
     @classmethod
@@ -280,6 +301,8 @@ class ProfilePreferencesSchema(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    resume_sources: list[str] | None = None
+    resume_contact: str | None = None
     criteria: Criteria | None = None
     target_roles: list[str] = Field(default_factory=list)
     min_seniority: Seniority | None = None

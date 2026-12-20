@@ -110,19 +110,65 @@ def resume_sections(text: str) -> str:
     return "\n".join(output) if found_role else text
 
 
+DEGREE = re.compile(
+    r"^(?:bachelor|master|doctor|associate|diploma|certificate|ph\.?d|[bm]\.?s(?:c)?|[bm]\.?a|mba|[bm]\.?eng)\b",
+    re.I,
+)
+
+
+def education_line(line):
+    """Only split a complete dated row with an unambiguous degree side."""
+    separator = r" [—–] " if re.search(r" [—–] ", line) else ", "
+    match = re.fullmatch(rf"(.+?){separator}(.+?)(?: · |, )((?:[A-Za-z]+ )?\d{{4}})", line)
+    if not match:
+        return None
+    degree, school, date = match.groups()
+    if separator == ", " and ", " in school:
+        return None
+    if bool(DEGREE.match(degree)) == bool(DEGREE.match(school)):
+        return None
+    if DEGREE.match(school):
+        degree, school = school, degree
+    return ExtractedClaimItem(
+        category="education",
+        kind="bullet",
+        employer_or_context=school,
+        claim_text=degree,
+        date_range=date,
+        evidence=line,
+    )
+
+
 def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
     """Consume only unambiguous master-resume role blocks; leave other prose for extraction."""
     items: list[ExtractedClaimItem] = []
     remaining = []
     experience = False
     structured = resume_sections(text)
+    plain_roles = structured != text
+    if not plain_roles:
+        structured = re.sub(r"(?im)^education:?[ \t]*$", "## Education", text)
     for block in re.split(r"(?m)(?=^#{1,3} )", structured):
         lines = [clean(line) for line in block.splitlines() if line.strip()]
         if lines and lines[0].startswith(("## ", "# ")):
             section = key(lines[0].lstrip("# "))
             experience = section in EXPERIENCE
+            if section == "education":
+                other = []
+                in_education = True
+                for raw in block.splitlines(keepends=True)[1:]:
+                    if raw.strip().strip("*").casefold().rstrip(":") in SECTIONS:
+                        in_education = False
+                    item = education_line(clean(raw)) if in_education else None
+                    if item:
+                        items.append(item)
+                    else:
+                        other.append(raw)
+                if any(line.strip() for line in other):
+                    remaining.extend([block.splitlines(keepends=True)[0], *other])
+                continue
             if (
-                structured != text
+                plain_roles
                 and section in SKILLS | {"achievements", "key achievements"}
                 and len(lines) > 1
             ):

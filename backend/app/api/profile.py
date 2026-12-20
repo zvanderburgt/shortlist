@@ -99,8 +99,9 @@ async def update_profile(
         profile = existing
         profile.version += 1
         preferences = body.preferences.model_dump()
-        if "criteria" not in body.preferences.model_fields_set:
-            preferences["criteria"] = profile.preferences_json.get("criteria")
+        for key in ("criteria", "resume_sources", "resume_contact"):
+            if key not in body.preferences.model_fields_set:
+                preferences[key] = profile.preferences_json.get(key)
         profile.preferences_json = preferences
         profile.expanded_roles_json = body.expanded_roles
         profile.skill_aliases_json = body.skill_aliases

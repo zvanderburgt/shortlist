@@ -41,43 +41,57 @@ def title(heading: dict) -> str:
     return " · ".join(filter(None, parts))
 
 
-def render(rows: list[dict], header: ContactHeaderSchema) -> tuple[str, str]:
+def layout(rows: list[dict], header: ContactHeaderSchema):
     contacts = [*header.emails, *header.phones, *header.postal_codes, *header.urls]
     name = header.full_name or "Resume"
-    summary = None
-    legacy = {}
+    skills, education = [], []
     roles = {}
-    for row in rows:
-        text = row["proposed_text"]
-        if row["id"] == "summary":
-            summary = text
-        elif row["originals"][0].get("kind") or row["originals"][0].get("parent_id"):
+    for row in sorted(rows, key=lambda r: r["originals"][0].get("kind") == "stack"):
+        item = row["originals"][0]
+        text = item["claim_text"]
+        if item.get("category") == "skill":
+            skills.append(text)
+        elif item.get("category") == "education":
+            education.append(
+                " · ".join(
+                    dict.fromkeys(
+                        filter(None, [item["employer_or_context"], text, item.get("date_range")])
+                    )
+                )
+            )
+        else:
             source, *parents = row["originals"]
             role = parents[-1] if parents else source
-            key = role["id"] if parents else (role["employer_or_context"], role.get("date_range"))
+            key = role["id"] if parents else row["group"]
             _, bullets, projects = roles.setdefault(key, (role, [], {}))
             if len(parents) == 2:
                 project = parents[0]
                 _, bullets = projects.setdefault(project["id"], (project, []))
             bullets.append(text)
-        else:
-            legacy.setdefault(row["employer_or_context"], []).append(text)
     sections = []
+    if skills:
+        sections.append((2, "Technical Skills", skills))
+    if roles:
+        sections.append((2, "Experience", []))
     for role, bullets, projects in sorted(
         roles.values(), key=lambda r: chronology(r[0]), reverse=True
     ):
-        sections.append((2, title(role), bullets))
+        sections.append((3, title(role), bullets))
         for project, items in sorted(
             projects.values(), key=lambda p: chronology(p[0]), reverse=True
         ):
-            sections.append((3, title(project), items))
-    sections.extend((2, context, items) for context, items in legacy.items())
-    html = HTML.render(name=name, contacts=contacts, summary=summary, sections=sections)
+            sections.append((4, title(project), items))
+    if education:
+        sections.append((2, "Education", education))
+    return name, contacts, sections
+
+
+def render(rows: list[dict], header: ContactHeaderSchema) -> tuple[str, str]:
+    name, contacts, sections = layout(rows, header)
+    html = HTML.render(name=name, contacts=contacts, sections=sections)
     lines = ["# " + markdown(name)]
     if contacts:
         lines.append(" · ".join(map(markdown, contacts)))
-    if summary:
-        lines.append(markdown(summary))
     for level, context, bullets in sections:
         lines.append("#" * level + " " + markdown(context))
         if bullets:

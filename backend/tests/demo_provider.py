@@ -46,21 +46,10 @@ async def complete(body: dict):
             "canada_eligible": True,
         }
     else:
-        assert task == "TailoringPlan"
+        assert task == "Selection"
         source = json.loads(text.split("<verified_claims>")[1].split("</verified_claims>")[0])[0]
         result = {
-            "bullet_suggestions": [
-                {
-                    "source_claim_ids": [source["id"]],
-                    "employer_or_context": source["employer_or_context"],
-                    "proposed_text": bullet,
-                }
-                for bullet in (
-                    "Built Python APIs for 1.5k users.",
-                    "Built Rust APIs for 9000 users.",
-                )
-            ],
-            "gap_flags": ["No verified Rust experience."],
+            "selected_claim_ids": [source["id"]],
         }
     return {
         "choices": [{"message": {"content": json.dumps(result)}}],

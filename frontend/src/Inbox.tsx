@@ -973,7 +973,7 @@ export function Inbox({
                             </button>
                             {build && (
                               <button onClick={() => build(p)}>
-                                Build application package
+                                Build resume
                               </button>
                             )}
                           </>

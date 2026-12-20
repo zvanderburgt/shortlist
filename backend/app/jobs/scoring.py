@@ -81,10 +81,10 @@ def requirement(item: str) -> tuple[frozenset[str], int]:
     return options, years
 
 
-def _coverage(job, profile, claims):
+def qualification_coverage(required, preferred, skill_aliases, claims, *, components=False):
     aliases = {}
     names = {}
-    for name, alternatives in profile.skill_aliases.items():
+    for name, alternatives in skill_aliases.items():
         key = _normalize(name)
         names[key] = {_normalize(t) for t in [name, *alternatives] if t.strip()}
         for term in names[key]:
@@ -135,6 +135,13 @@ def _coverage(job, profile, claims):
             for option in options:
                 full, ids = match(option, years)
                 (met if full else some).update(ids)
+            if components and not (met or some):
+                # A part of a compound requirement can flag evidence for review,
+                # but can never establish the complete qualification.
+                for option in options:
+                    for part in re.split(r",\s*|\s+and\s+|:\s+", option):
+                        if part != option and len(part) >= 2:
+                            some.update(match(aliases.get(part, part), years)[1])
             if met:
                 matches[item] = sorted(met)
             elif some:
@@ -145,7 +152,7 @@ def _coverage(job, profile, claims):
         ratio = (len(matches) + len(partial) / 2) / count if count else None
         return {"matches": matches, "partial": partial, "gaps": gaps, "ratio": ratio}
 
-    return skills(job.required_skills), skills(job.preferred_skills)
+    return skills(required), skills(preferred)
 
 
 def _salary_fit(job, prefs):
@@ -183,7 +190,9 @@ def baseline(
     posting: ManualJob | None = None,
 ) -> dict:
     prefs = profile.preferences
-    required, preferred = _coverage(job, profile, claims)
+    required, preferred = qualification_coverage(
+        job.required_skills, job.preferred_skills, profile.skill_aliases, claims
+    )
     adjacent = profile.expanded_roles.get("adjacent", [])
     adjacent = [r for r in adjacent if isinstance(r, str)] if isinstance(adjacent, list) else []
     family = role_key(job.role_family or "")

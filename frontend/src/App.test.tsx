@@ -26,25 +26,25 @@ const preview = {
   warnings: [],
   contact_header: { full_name: "Alex", emails: [] },
 };
-const bullet = {
-  id: "b1",
-  eligible: true,
-  originals: [claim],
-  proposed_text: "Built APIs",
-  employer_or_context: "Lake",
-  issues: [],
-};
-const draft = {
+const resume = {
   id: "variant",
   version_num: 1,
-  kind: "draft",
+  kind: "export",
   job_id: "j",
   profile_version: 1,
+  rendered_html: "<h1>Resume</h1>",
+  rendered_markdown: "# Resume",
   gap_flags_json: ["Rust unavailable"],
+  tailoring_plan_json: { selected_claim_ids: ["C1"] },
   validation_report_json: {
-    bullets: [
-      bullet,
-      { ...bullet, id: "b2", eligible: false, issues: ["unverified_metric"] },
+    choices: [
+      { id: "C1", originals: [claim], group: "lake", supports: ["lake"] },
+      {
+        id: "C2",
+        group: "lake",
+        supports: ["lake"],
+        originals: [{ ...claim, id: "C2", claim_text: "Tested APIs" }],
+      },
     ],
   },
 };
@@ -93,9 +93,9 @@ const data: Record<string, unknown> = {
   "/intake/extractions/run": { pending: false },
   "/claims/C1/verify": claim,
   "/jobs/j/variants": [],
-  "/jobs/j/tailor": draft,
+  "/jobs/j/tailor": resume,
   "/variants/variant/render": {
-    ...draft,
+    ...resume,
     id: "export",
     kind: "export",
     rendered_html: "<h1>Resume</h1>",
@@ -595,8 +595,8 @@ describe("Experience", () => {
     expect(screen.queryByText("Search preferences")).toBeNull();
   });
 });
-describe("Draft approval", () => {
-  async function start() {
+describe("Resume assembly", () => {
+  async function start(action = "Build resume") {
     responses["/claims"] = [claim];
     responses["/jobs"] = [
       {
@@ -622,37 +622,86 @@ describe("Draft approval", () => {
     await user.click(await link("Shortlist"));
     await user.click(await button(/In progress/));
     await user.click(await button(/Developer/));
-    await user.click(await button("Review & tailor"));
-    const generate = await button("Generate draft");
-    await waitFor(() => expect(generate.matches(":disabled")).toBe(false));
-    await user.click(generate);
+    await user.click(await button(action));
     return user;
   }
-  it("locks blocked items and renders only selected IDs in a sandboxed print frame", async () => {
+  it("opens the latest version locally and removes orphaned stack entries", async () => {
+    responses["/jobs/j/variants"] = [resume];
+    responses["/variants/variant"] = {
+      ...resume,
+      tailoring_plan_json: { selected_claim_ids: ["C1", "stack"] },
+      validation_report_json: {
+        choices: [
+          ...resume.validation_report_json.choices,
+          {
+            id: "stack",
+            group: "lake",
+            supports: [],
+            originals: [
+              { ...claim, kind: "stack", claim_text: "Stack: Python" },
+            ],
+          },
+        ],
+      },
+    };
+    const user = await start("Resume history");
+    await screen.findByTitle("ATS resume preview");
+    await user.click(screen.getByText(/Review selection ·/));
+    await user.click(screen.getByRole("checkbox", { name: "Built APIs" }));
+    const stack = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: "Stack: Python",
+    });
+    expect(stack.checked).toBe(false);
+    expect(stack.disabled).toBe(true);
+    expect((await button("Save new version")).disabled).toBe(true);
+    expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(0);
+    expect(calls.filter((c) => c.path.endsWith("/variants"))).toHaveLength(1);
+  });
+  it("can save a revoked header removal without changing any bullets", async () => {
+    responses["/jobs/j/variants"] = [resume];
+    responses["/variants/variant"] = {
+      ...resume,
+      validation_report_json: {
+        ...resume.validation_report_json,
+        contact_source_doc_id: "revoked",
+      },
+    };
+    const user = await start("Resume history");
+    await screen.findByText(/saved contact header is no longer available/);
+    await user.click(screen.getByText(/Review selection ·/));
+    expect((await button("Reset selection")).disabled).toBe(true);
+    await user.click(await button("Save new version"));
+    expect(calls.find((c) => c.path.endsWith("/render"))?.body).toEqual({
+      selected_claim_ids: ["C1"],
+      contact_source_doc_id: null,
+    });
+  });
+  it("opens the finished preview and saves optional changes without another model call", async () => {
     const user = await start();
-    const create = await button("Create export");
-    expect(create.disabled).toBe(true);
-    expect(
-      screen.getByRole<HTMLInputElement>("checkbox", { name: /Approve b2/ })
-        .disabled,
-    ).toBe(true);
-    await user.click(screen.getByRole("checkbox", { name: /Approve b1/ }));
-    await user.click(create);
     const frame = await screen.findByTitle("ATS resume preview");
     expect(frame.getAttribute("sandbox")).toBe(
       "allow-same-origin allow-modals",
     );
     expect(frame.getAttribute("srcdoc")).toContain("default-src 'none'");
+    expect(screen.getByText("Rust unavailable")).toBeTruthy();
+    await user.click(screen.getByText(/Review selection ·/));
+    expect(
+      screen.getByRole<HTMLInputElement>("checkbox", { name: "Built APIs" })
+        .checked,
+    ).toBe(true);
+    await user.click(screen.getByRole("checkbox", { name: "Tested APIs" }));
+    await user.click(await button("Move up Tested APIs"));
+    await user.click(await button("Save new version"));
     expect(calls.find((c) => c.path.endsWith("/render"))?.body).toEqual({
-      approved_bullet_ids: ["b1"],
+      selected_claim_ids: ["C2", "C1"],
       contact_source_doc_id: null,
     });
+    expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(1);
   });
-  it("keeps approvals when visiting another job not in the original list", async () => {
+  it("retains unsaved changes across navigation without generating on page load", async () => {
     const user = await start();
-    await user.click(
-      await screen.findByRole("checkbox", { name: /Approve b1/ }),
-    );
+    await user.click(await screen.findByText(/Review selection ·/));
+    await user.click(screen.getByRole("checkbox", { name: "Tested APIs" }));
     responses["/jobs/other"] = {
       ...(responses["/jobs/j"] as object),
       id: "other",
@@ -663,23 +712,26 @@ describe("Draft approval", () => {
     fireEvent(window, new PopStateEvent("popstate"));
     await screen.findByText("Designer · Lab");
     history.back();
-    const checkbox = await screen.findByRole<HTMLInputElement>("checkbox", {
-      name: /Approve b1/,
-    });
-    expect(checkbox.checked).toBe(true);
+    expect(
+      (
+        await screen.findByRole<HTMLInputElement>("checkbox", {
+          name: "Tested APIs",
+        })
+      ).checked,
+    ).toBe(true);
+    expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(1);
   });
-  it("requires a new review after evidence changes", async () => {
+  it("preserves the saved preview if evidence changes", async () => {
     responses["/variants/variant/render"] = Response.json(
-      { detail: "Changed" },
+      { detail: "Evidence changed" },
       { status: 409 },
     );
     const user = await start();
-    await user.click(
-      await screen.findByRole("checkbox", { name: /Approve b1/ }),
-    );
-    await user.click(await button("Create export"));
-    expect(await screen.findByText(/Evidence has changed/)).toBeTruthy();
-    expect(screen.queryByTitle("ATS resume preview")).toBeNull();
+    await user.click(await screen.findByText(/Review selection ·/));
+    await user.click(screen.getByRole("checkbox", { name: "Tested APIs" }));
+    await user.click(await button("Save new version"));
+    expect(await screen.findByText(/Evidence changed/)).toBeTruthy();
+    expect(screen.getByTitle("ATS resume preview")).toBeTruthy();
   });
   it("explains a blocked budget without creating a draft", async () => {
     responses["/jobs/j/tailor"] = Response.json(
@@ -688,7 +740,7 @@ describe("Draft approval", () => {
     );
     await start();
     expect((await screen.findByRole("alert")).textContent).toContain("budget");
-    expect(screen.queryByText("Create export")).toBeNull();
+    expect(screen.queryByTitle("ATS resume preview")).toBeNull();
   });
 });
 
@@ -1675,9 +1727,9 @@ it("opens Shortlist after setup and starts, archives and reopens a discovered ap
   await user.click(await link("Digest"));
   await user.click(await button(/1 Watch for review/));
   await user.click(await button("Engineer"));
-  await user.click(await button("Build application package"));
-  await screen.findByRole("button", { name: "Generate draft" });
-  expect(calls.some((c) => c.path.endsWith("/tailor"))).toBe(false);
+  await user.click(await button("Build resume"));
+  await screen.findByTitle("ATS resume preview");
+  expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(1);
   await user.click(await button("Back to application"));
   const archived = { ...detail, application_state: "completed" };
   responses["/jobs/j/application"] = archived;

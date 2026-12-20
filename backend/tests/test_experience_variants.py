@@ -1,13 +1,13 @@
 import json
 
+import pytest
 from sqlalchemy import select
 
 from app.db.models import JobScore, ProfileClaim, SourceDocument
+from app.resume.assembly import eligible, fit
 from app.resume.export import render
 from app.resume.schemas import ContactHeaderSchema
-from app.resume.tailoring import TailoringPlan, select_evidence
-from app.resume.validator import review
-from tests.test_variants import completion, suggestion
+from tests.test_variants import completion
 from tests.test_variants import setup as variant_setup
 
 setup = variant_setup
@@ -38,36 +38,40 @@ def record(prefix, employer, dates):
 def test_bound_project_evidence_and_chronology():
     claims = record("a", "Old", "2020 – March 2024") | record("b", "New", "2024 – Present")
     claims.update(record("c", "Middle", "2020 – September 2024"))
-    plan = TailoringPlan(
-        bullet_suggestions=[
-            suggestion(claims[key]["claim_text"], key, context=claims[key]["employer_or_context"])
-            for key in ("a", "bstack", "b", "c")
-        ]
-        + [
-            suggestion("Designed APIs", "a", context="Old · Portal"),
-            suggestion("Co-designed APIs", "a", "b", context="Old · Portal"),
-            suggestion("Co-designed APIs", "a", "astack", context="Old · Portal"),
-        ]
-    )
-    report, _ = review(plan, claims, {"Co-designed": ["Designed"]})
-    rows = report["bullets"]
-    assert [r["eligible"] for r in rows] == [True] * 4 + [False] * 3
-    for output in render(rows[:4], ContactHeaderSchema()):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    def library():
+        return eligible(
+            [
+                SimpleNamespace(
+                    **c, source_doc_id=None, provenance="owner", updated_at=datetime.now()
+                )
+                for c in claims.values()
+            ],
+            {},
+            {},
+            [],
+            set(),
+        )
+
+    rows = library()
+    ids = fit(["a", "b", "c"], rows)
+    for output in render([rows[k] for k in ids], ContactHeaderSchema()):
         assert output.index("New") < output.index("Middle") < output.index("Old")
         assert output.count("Portal · core developer") == 3
-        assert "2024 – Present" in output and output.count("Stack: Python") == 1
+        assert "2024 – Present" in output and output.count("Stack: Python") == 3
     del claims["arole"]
-    assert "a" not in select_evidence(claims, {}, "")
-    assert not review(plan, claims, {})[0]["bullets"][0]["eligible"]
+    assert "a" not in library()
 
 
-async def test_only_matches_plus_parents_sent_and_rechecked(setup, test_env):
+async def test_candidates_beyond_matches_and_parent_recheck(setup, test_env):
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
     claims = record("a", "Forest", "2024 – Present")
     async with factory() as db:
         for c in claims.values():
-            db.add(ProfileClaim(**c, user_id=user.id, verified_by_user=True))
+            db.add(ProfileClaim(**c, provenance="owner", user_id=user.id, verified_by_user=True))
             await db.flush()
         score = await db.scalar(select(JobScore))
         score.breakdown_json = {
@@ -77,19 +81,15 @@ async def test_only_matches_plus_parents_sent_and_rechecked(setup, test_env):
         doc = await db.scalar(select(SourceDocument))
         doc.constraints_json = {"banned_facts": ["Rust"]}
         await db.commit()
-    route.mock(
-        return_value=completion(
-            bullet_suggestions=[suggestion("Co-designed APIs", "a", context="Forest · Portal")]
-        )
-    )
+    route.mock(return_value=completion(selected_claim_ids=["a"]))
     response = await client.post(job + "/tailor")
     assert response.status_code == 201, response.text
     message = json.loads(route.calls[0].request.content)["messages"][1]["content"]
     outbound = json.loads(message.split("<verified_claims>")[1].split("</verified_claims>")[0])
-    assert {c["id"] for c in outbound} == claims.keys()
+    assert {c["id"] for c in outbound} == {"a", "real"}
     assert "Rust" not in message
     url = "/api/variants/" + response.json()["id"] + "/render"
-    body = {"approved_bullet_ids": ["b1"]}
+    body = {"selected_claim_ids": ["a"]}
     assert (await client.post(url, json=body)).status_code == 201
     async with factory() as db:
         doc = await db.scalar(select(SourceDocument))
@@ -101,3 +101,360 @@ async def test_only_matches_plus_parents_sent_and_rechecked(setup, test_env):
         role.verified_by_user = False
         await db.commit()
     assert (await client.post(url, json=body)).status_code == 409
+
+
+async def test_master_and_separate_skills_only_verified_source_lines(setup):
+    from tests.test_career_record import MASTER, extract
+
+    client, _, job, route, _ = setup
+    master = await extract(client, MASTER)
+    route.mock(
+        return_value=completion(
+            claims=[
+                dict(category="skill", employer_or_context="General Skills", claim_text=text)
+                for text in ("Python, SQLite", "Invented AWS")
+            ]
+            + [dict(category="education", employer_or_context="Lake College", claim_text="Diploma")]
+        )
+    )
+    skills = await extract(
+        client, "Technical Skills\nPython, SQLite\nEducation\nLake College\nDiploma"
+    )
+    for c in master + skills:
+        assert (await client.post("/api/claims/" + c["id"] + "/verify", json={})).is_success
+    prefs = {
+        "resume_sources": [master[0]["source_doc_id"], skills[0]["source_doc_id"]],
+        "resume_contact": "",
+    }
+    assert (await client.put("/api/profile", json={"preferences": prefs})).is_success
+    route.mock(return_value=completion(selected_claim_ids=[master[2]["id"], skills[0]["id"]]))
+    result = await client.post(job + "/tailor")
+    assert result.status_code == 201, result.text
+    sent = json.loads(route.calls[-1].request.content)["messages"][1]["content"]
+    for phrase in ("Invented AWS", "Used Rust", "Private server", "Private application"):
+        assert phrase not in sent
+    assert "Stack: Python" in sent
+    for key in ("rendered_html", "rendered_markdown"):
+        text = result.json()[key]
+        for phrase in (
+            "Technical Skills",
+            "Python, SQLite",
+            "Pine",
+            "Calendar · co-designed",
+            "Stack: Python",
+            "Education",
+            "Diploma",
+        ):
+            assert phrase in text
+        assert "AWS" not in text and "Alex Maple" not in text
+    route.mock(return_value=completion(selected_claim_ids=[master[2]["id"], skills[1]["id"]]))
+    assert (await client.post(job + "/tailor")).status_code == 409
+    assert len((await client.get(job + "/variants")).json()) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Engineer at Lake\n- Built APIs\nSales at Elm\n- Sold widgets",
+        "- Engineer at Lake\n  - Built APIs\n- Sales at Elm\n  - Sold widgets",
+        "• Engineer at Lake\n\t• Built APIs\n• Sales at Elm\n\t• Sold widgets",
+    ],
+)
+def test_prose_evidence_cannot_cross_employers(text):
+    from types import SimpleNamespace as Obj
+
+    from app.resume.assembly import Source
+
+    source = Source(Obj(redacted_text=text))
+    heading = Obj(
+        kind="heading",
+        category="role",
+        employer_or_context="Lake",
+        claim_text="Engineer",
+        date_range=None,
+        parent_id=None,
+    )
+    claims = {"lake": heading}
+    item = Obj(
+        kind="bullet",
+        category="role",
+        employer_or_context="Lake",
+        claim_text="Built APIs",
+        date_range=None,
+        parent_id="lake",
+    )
+    assert source.supports(item, claims)
+    item.claim_text = "Sold widgets"
+    assert not source.supports(item, claims)
+    item.parent_id = None
+    item.employer_or_context = "Engineer at Lake"
+    assert not source.supports(item, claims)
+
+
+def test_required_skills_survive_candidate_cap():
+    from app.resume.assembly import candidates
+
+    rows = {
+        str(i): {
+            "id": str(i),
+            "supports": [],
+            "group": "skill",
+            "originals": [
+                dict(
+                    category="skill",
+                    kind="bullet",
+                    claim_text="SQL" if i == 30 else f"Preferred {i}",
+                    employer_or_context="Skills",
+                    id=str(i),
+                    parent_id=None,
+                )
+            ],
+        }
+        for i in range(31)
+    }
+    score = {
+        "required": {"matches": {"SQL": ["30"]}},
+        "preferred": {"matches": {"Preferred": [str(i) for i in range(30)]}},
+    }
+    assert candidates(rows, score, "Preferred")[0]["text"] == "SQL"
+
+
+async def test_manual_project_stack_follows_bullets_and_needs_same_entry(setup):
+    client, _, job, route, _ = setup
+    result = await client.post(
+        "/api/claims/experience",
+        json={
+            "kind": "project",
+            "title": "Calendar",
+            "details": "Built filters\nMaintained search\nStack: Python",
+        },
+    )
+    assert result.is_success, result.text
+    ids = [c["id"] for c in result.json()["claims"]]
+    for cid in ids:
+        await client.post("/api/claims/" + cid + "/verify", json={})
+    route.mock(return_value=completion(selected_claim_ids=ids[:2]))
+    result = await client.post(job + "/tailor")
+    assert result.is_success, result.text
+    for key in ("rendered_html", "rendered_markdown"):
+        output = result.json()[key]
+        assert (
+            output.index("Built filters")
+            < output.index("Maintained search")
+            < output.index("Stack: Python")
+        )
+    url = "/api/variants/" + result.json()["id"] + "/render"
+    assert (
+        await client.post(url, json={"selected_claim_ids": ["real", ids[-1]]})
+    ).status_code == 409
+
+
+async def test_contact_approval_and_stale_preference_before_provider(setup):
+    client, _, job, route, _ = setup
+    doc = (
+        await client.post(
+            "/api/intake/scrub-preview",
+            json={"raw_text": "Notes\n## Private notes\nhttps://internal.example.test"},
+        )
+    ).json()
+    key = doc["source_doc_id"]
+    await client.post(
+        "/api/intake/documents/" + key + "/confirm",
+        json={"redacted_sha256": doc["redacted_sha256"], "confirm_redaction_reviewed": True},
+    )
+    response = await client.post(job + "/tailor")
+    assert response.is_success
+    assert "internal.example.test" not in response.json()["rendered_html"]
+    await client.put("/api/profile", json={"preferences": {"resume_contact": key}})
+    assert (await client.post(job + "/tailor")).status_code == 409
+    assert route.call_count == 1
+
+
+async def test_explicit_manual_source_allows_verified_legacy_entries(setup, test_env):
+    client, _, job, _, _ = setup
+    async with test_env[0]() as db:
+        (await db.get(ProfileClaim, "real")).provenance = None
+        await db.commit()
+    await client.put("/api/profile", json={"preferences": {"resume_sources": ["manual"]}})
+    assert (await client.post(job + "/tailor")).is_success
+
+
+async def test_private_descendants_and_local_degree(setup):
+    from tests.test_career_record import MASTER, extract
+
+    client, _, job, route, _ = setup
+    route.mock(return_value=completion(claims=[]))
+    source = (
+        MASTER
+        + """
+## Project library (code-level detail)
+### Projects
+Private prototype
+## Do not claim (draft)
+- Unverified release
+## Projects
+Public prototype
+## Education
+**Bachelor of Science** — Lake College · May 2020"""
+    )
+    claims = await extract(client, source)
+    prompt = json.loads(route.calls[-1].request.content)["messages"][-1]["content"]
+    assert "Public prototype" in prompt
+    for phrase in ["Private prototype", "Unverified release", "Lake College"]:
+        assert phrase not in prompt
+    degree = claims[-1]
+    assert degree["date_range"] == "May 2020"
+    for c in claims:
+        assert (await client.post("/api/claims/" + c["id"] + "/verify", json={})).is_success
+    route.mock(return_value=completion(selected_claim_ids=[claims[2]["id"]]))
+    result = (await client.post(job + "/tailor")).json()
+    for field in ("rendered_markdown", "rendered_html"):
+        for part in ("Bachelor of Science", "Lake College", "May 2020"):
+            assert result[field].count(part) == 1
+
+
+def test_education_and_private_evidence_require_exact_public_source():
+    from types import SimpleNamespace as Obj
+
+    from app.resume.assembly import Source
+
+    text = """## Education
+Lake College — Bachelor of Science, May 2020
+## Project library (code-level detail)
+### Skills
+- Secret tool"""
+    source = Source(Obj(redacted_text=text))
+    fact = dict(
+        kind="bullet",
+        category="education",
+        employer_or_context="Lake College",
+        claim_text="Bachelor of Science",
+        date_range="May 2020",
+        parent_id=None,
+    )
+    assert source.supports(Obj(**fact), {})
+    for field in ("claim_text", "date_range", "employer_or_context"):
+        assert not source.supports(Obj(**(fact | {field: "different"})), {})
+    assert not source.supports(
+        Obj(**(fact | {"category": "skill", "claim_text": "Secret tool"})), {}
+    )
+
+
+async def test_private_coverage_tracks_revision_and_library(setup, test_env):
+    from app.db.models import Job
+
+    client, _, job, route, _ = setup
+    async with test_env[0]() as db:
+        posting = await db.scalar(select(Job))
+        posting.extracted_json = {
+            "required_skills": ["PostgreSQL", "SQL and data modeling"],
+            "preferred_skills": ["GitLab CI/CD", "Snowflake"],
+        }
+        fact = await db.get(ProfileClaim, "different")
+        fact.claim_text = "Used SQL and GitLab CI/CD"
+        await db.commit()
+    result = (await client.post(job + "/tailor")).json()
+    assert result["gap_flags_json"] == [
+        "Required · partial, not shown · SQL and data modeling",
+        "Preferred · no direct match · Snowflake",
+        "Preferred · not shown · GitLab CI/CD",
+    ]
+    assert "Snowflake" not in route.calls[-1].request.content.decode()
+    url = "/api/variants/" + result["id"] + "/render"
+    revision = (await client.post(url, json={"selected_claim_ids": ["real", "different"]})).json()
+    assert revision["gap_flags_json"] == [
+        "Required · partial · SQL and data modeling",
+        "Preferred · no direct match · Snowflake",
+    ]
+    assert "Snowflake" not in revision["rendered_html"] + revision["rendered_markdown"]
+    async with test_env[0]() as db:
+        (await db.get(ProfileClaim, "different")).verified_by_user = False
+        await db.commit()
+    revised = (await client.post(url, json={"selected_claim_ids": ["real"]})).json()
+    assert "Preferred · no direct match · GitLab CI/CD" in revised["gap_flags_json"]
+    assert route.call_count == 1
+
+
+def test_mixed_private_boundaries_and_nested_constraints():
+    from app.resume.constraints import separate_notes
+
+    for heading in (
+        "Private notes",
+        "**Confidential:**",
+        "## Confidential",
+        "## Private notes (draft) v2",
+        "## Private notes for Acme",
+    ):
+        public, limits = separate_notes(f"""{heading}
+Skills
+- Secret tool
+### Do not claim
+- Sole ownership
+**Safe to claim:**
+Still private
+#### Detail
+Skills
+Hidden
+## Experience
+Public
+## Gaps
+- Unknown
+Safe to claim:
+- Python APIs""")
+        assert public.splitlines() == ["## Experience", "Public", "- Python APIs"]
+        assert limits == {"banned_facts": ["Sole ownership"], "open_questions": ["Unknown"]}
+
+
+def test_plain_education_stops_before_experience():
+    from app.resume.grouping import master_experience
+
+    prose, items = master_experience(
+        "Education\nBachelor of Science — Lake College, 2010\nExperience\n"
+        "MBA Summer Associate — Example, 2012"
+    )
+    assert [item.claim_text for item in items] == ["Bachelor of Science"]
+    assert "MBA Summer Associate — Example, 2012" in prose
+
+
+async def test_required_education_and_skill_survive_model_omissions(setup, test_env):
+    from app.db.models import Job
+
+    client, _, job, route, _ = setup
+    async with test_env[0]() as db:
+        posting = await db.scalar(select(Job))
+        posting.extracted_json = {"required_skills": ["Bachelor degree", "SQL"]}
+        for key, date in [
+            ("Bachelor of Science", "2010"),
+            ("Certificate", "2025"),
+            ("SQL", None),
+            ("Java", None),
+            ("Go", None),
+            ("Ruby", None),
+        ]:
+            db.add(
+                ProfileClaim(
+                    id=key,
+                    user_id=posting.user_id,
+                    verified_by_user=True,
+                    provenance="owner",
+                    category="education" if date else "skill",
+                    employer_or_context="School" if date else "Skills",
+                    date_range=date,
+                    claim_text=key,
+                )
+            )
+        await db.commit()
+    route.mock(return_value=completion(selected_claim_ids=["real", "Java", "Go", "Ruby"]))
+    result = (await client.post(job + "/tailor")).json()
+    ids = result["tailoring_plan_json"]["selected_claim_ids"]
+    assert "Bachelor of Science" in ids and "Certificate" not in ids and "SQL" in ids
+    assert not result["gap_flags_json"]
+
+
+def test_blank_contact_lines_cannot_be_approved_or_printed():
+    blank = {"full_name": "  ", "phones": [" "], "urls": [""], "approved_for_export": True}
+    assert not ContactHeaderSchema.approved(blank)
+    header = ContactHeaderSchema(**blank, emails=[" test@example.test ", ""])
+    markdown, html = render([], header)
+    assert markdown == "# Resume\n\ntest@example.test\n"
+    assert "<p>test@example.test</p>" in html

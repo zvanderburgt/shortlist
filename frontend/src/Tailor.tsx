@@ -1,9 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
-import { ArrowRight, Download, Printer, ShieldAlert } from "lucide-react";
+import { ArrowRight, Download, Printer } from "lucide-react";
 import {
   api,
-  ApiError,
   Data,
   date,
   docName,
@@ -44,7 +43,7 @@ function Export({ variant }: { variant: Variant }) {
         </button>
       </div>
       <p>
-        Choose Save as PDF in the browser print dialog. Only the approved resume
+        Choose Save as PDF in the browser print dialog. Only the saved resume
         will print.
       </p>
       <iframe
@@ -66,7 +65,13 @@ export function Tailor({
   jobs,
   markBuilt,
   retainDraft,
+  building,
+  built,
+  consume,
 }: {
+  building: boolean;
+  built?: Variant;
+  consume: () => void;
   retainDraft: (id: string, dirty: boolean) => void;
   markBuilt: (id: string) => void;
   data: Data;
@@ -79,38 +84,77 @@ export function Tailor({
     "loading" | "ready" | "failed"
   >("loading");
   const [attempt, retry] = useState(0);
-  const approvals = useRef<HTMLDivElement>(null);
+
   const [history, setHistory] = useState<Summary[]>([]),
     [variant, setVariant] = useState<Variant>();
   const [ids, select] = useState<string[]>([]),
-    [contact, setContact] = useState(""),
-    [stale, setStale] = useState(false);
-  const dirty = !!ids.length || !!contact;
+    [contact, setContact] = useState("");
+  const report = variant?.validation_report_json;
+  const choices = report?.choices ?? [];
+  const saved = variant?.tailoring_plan_json?.selected_claim_ids ?? [];
+  const contacts = data.docs.filter((d) => d.confirmed_at && d.has_contact);
+  const availableContact = (id?: string | null) =>
+    contacts.some((d) => d.source_doc_id === id) ? id! : "";
+  const activeContact = availableContact(contact);
+  const contactRemoved = Boolean(
+    report?.contact_source_doc_id &&
+    !availableContact(report.contact_source_doc_id),
+  );
+  const dirty =
+    ids.join() !== saved.join() ||
+    activeContact !== availableContact(report?.contact_source_doc_id);
+  const byId = new Map(choices.map((c) => [c.id, c]));
+  const selected = ids.map((id) => byId.get(id)!);
+  const supported = new Set(selected.flatMap((c) => c.supports));
+  const ordered = [...selected, ...choices.filter((c) => !ids.includes(c.id))];
+  function toggle(id: string, checked: boolean) {
+    const next = checked ? [...ids, id] : ids.filter((k) => k !== id);
+    const groups = new Set(next.flatMap((k) => byId.get(k)!.supports));
+    select(
+      next.filter((k) => {
+        const row = byId.get(k)!;
+        return row.originals[0].kind !== "stack" || groups.has(row.group);
+      }),
+    );
+  }
+  function move(i: number, other: number) {
+    const next = [...ids];
+    [next[i], next[other]] = [next[other], next[i]];
+    select(next);
+  }
   useUnsaved(dirty);
   useEffect(() => retainDraft(job, dirty), [retainDraft, job, dirty]);
   function open(v?: Variant) {
     setVariant(v);
-    select([]);
-    setStale(false);
-    setContact("");
+    select(v?.tailoring_plan_json?.selected_claim_ids ?? []);
+    setContact(v?.validation_report_json.contact_source_doc_id ?? "");
   }
   useEffect(() => {
-    if (!active || !job) return;
+    if (!active || !job || building) return;
     const controller = new AbortController();
     setHistoryState("loading");
-    if (job !== variant?.job_id) {
-      open();
-      setHistory([]);
-    }
+
     api<Summary[]>(
       "/jobs/" + job + "/variants",
       undefined,
       "GET",
       controller.signal,
     )
-      .then((list) => {
+      .then(async (list) => {
         if (!controller.signal.aborted) {
-          setHistory(list);
+          if (!built && !variant && list.length) {
+            const latest = await api<Variant>(
+              "/variants/" + list[0].id,
+              undefined,
+              "GET",
+              controller.signal,
+            );
+            if (controller.signal.aborted) return;
+            open(latest);
+          }
+          setHistory(
+            built ? [built, ...list.filter((v) => v.id !== built.id)] : list,
+          );
           setHistoryState("ready");
         }
       })
@@ -118,21 +162,30 @@ export function Tailor({
         if (!controller.signal.aborted) setHistoryState("failed");
       });
     return () => controller.abort();
-  }, [active, job, attempt]);
+  }, [active, job, attempt, building]);
+  useEffect(() => {
+    if (built) {
+      store(built);
+      consume();
+    }
+  }, [built]);
   function canReplace() {
-    return (
-      (!ids.length && !contact) ||
-      window.confirm("Discard the current export selections?")
-    );
+    return !dirty || window.confirm("Discard the current export selections?");
   }
   function store(v: Variant) {
     markBuilt(v.job_id);
     open(v);
-    setHistory((list) => [v, ...list]);
+    setHistory((list) => [v, ...list.filter((x) => x.id !== v.id)]);
     if (window.location.pathname === `/jobs/${job}/tailor`)
       window.scrollTo(0, 0);
   }
-  const verified = data.claims.filter((c) => c.verified_by_user).length;
+  const verified = data.claims.some(
+    (c) =>
+      c.verified_by_user &&
+      c.kind !== "heading" &&
+      c.kind !== "stack" &&
+      !["skill", "education"].includes(c.category),
+  );
   return (
     <div className="stack">
       <div className="spread">
@@ -149,8 +202,8 @@ export function Tailor({
           <>
             <p>
               {verified
-                ? "Send the posting and confirmed profile details without contact information to the deep model for a new draft. Review each change before exporting."
-                : "Confirm a detail in Experience before generating a draft."}
+                ? "The deep model ranks verified experience and skills against the posting. Your wording stays intact. Contact details stay local."
+                : "Confirm an experience bullet in Experience to build a resume."}
             </p>
             <div className="spread">
               <button
@@ -162,7 +215,7 @@ export function Tailor({
                   )
                 }
               >
-                Generate draft <ArrowRight size={16} />
+                Build resume <ArrowRight size={16} />
               </button>
               <label>
                 Variant history
@@ -219,154 +272,196 @@ export function Tailor({
           <p>
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
-          {variant.kind === "export" ? (
-            <Export key={variant.id} variant={variant} />
+          {variant.gap_flags_json.length > 0 && (
+            <details className="warning">
+              <summary>
+                Qualification review ({variant.gap_flags_json.length}) · private
+              </summary>
+              <p>
+                Matches use verified evidence and skill aliases. Check wording
+                for requirements with no direct match. “Not shown” means the
+                evidence is available but omitted from this version.
+              </p>
+              {variant.gap_flags_json.map((g, i) => (
+                <p key={i}>{readable(g)}</p>
+              ))}
+            </details>
+          )}
+          {variant.kind === "draft" ? (
+            <section className="card stack">
+              <p>
+                Historical draft · Build a new resume to use current verified
+                sources.
+              </p>
+              {report?.bullets?.map((b) => (
+                <p key={b.id}>
+                  {b.proposed_text} {!b.eligible && "(blocked)"}
+                </p>
+              ))}
+            </section>
           ) : (
             <>
-              {variant.gap_flags_json.length > 0 && (
-                <div className="warning">
-                  <strong>Gaps to review</strong>
-                  {variant.gap_flags_json.map((g, i) => (
-                    <div key={i}>{readable(g)}</div>
-                  ))}
-                </div>
-              )}
-              {!stale && (
-                <div className="info spread approval-bar">
-                  <span role="status">
-                    {ids.length} approved ·{" "}
-                    {
-                      variant.validation_report_json.bullets.filter(
-                        (b) => b.eligible,
-                      ).length
-                    }{" "}
-                    eligible
-                  </span>
-                  <button
-                    className="secondary"
-                    onClick={() =>
-                      approvals.current
-                        ?.querySelector<HTMLInputElement>(
-                          "input:enabled:not(:checked)",
-                        )
-                        ?.focus()
-                    }
-                    disabled={
-                      !variant.validation_report_json.bullets.some(
-                        (b) => b.eligible && !ids.includes(b.id),
-                      )
-                    }
-                  >
-                    First unapproved
-                  </button>
-                </div>
-              )}
-              <div className="stack" ref={approvals}>
-                {variant.validation_report_json.bullets.map((b) => (
-                  <article className="card stack" key={b.id}>
-                    <div className="spread">
-                      <h3>
-                        {b.id === "summary" ? "Summary · " : ""}
-                        {b.employer_or_context}
-                      </h3>
-                      <span className="tag">{b.id}</span>
-                    </div>
-                    <div className="columns">
-                      <div>
-                        <span className="eyebrow">Original evidence</span>
-                        {b.originals.map((c, i) => (
-                          <div key={i}>
-                            {c.claim_text}
-                            <small className="block">
-                              {c.employer_or_context} · {c.id}
-                            </small>
-                          </div>
-                        ))}
-                        {!b.originals.length && <p>No confirmed source</p>}
-                      </div>
-                      <div>
-                        <span className="eyebrow">Proposed</span>
-                        <div>{b.proposed_text}</div>
-                      </div>
-                    </div>
-                    {!b.eligible && (
-                      <div className="row warning">
-                        <ShieldAlert size={18} />
-                        Blocked · {b.issues.map(readable).join(", ")}
-                      </div>
-                    )}
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        disabled={!b.eligible || stale}
-                        checked={ids.includes(b.id)}
-                        onChange={(e) =>
-                          select(
-                            e.target.checked
-                              ? [...ids, b.id]
-                              : ids.filter((id) => id !== b.id),
-                          )
-                        }
-                      />
-                      Approve {b.id} for export
-                    </label>
-                  </article>
-                ))}
-              </div>
-              {stale ? (
-                <div className="warning">
-                  Evidence has changed. Review your experience and generate a
-                  new draft.
-                </div>
-              ) : (
-                <div className="card stack">
-                  <label>
-                    Local contact header
-                    <select
-                      value={contact}
-                      onChange={(e) => setContact(e.target.value)}
-                    >
-                      <option value="">No contact details</option>
-                      {data.docs.map((d) => (
-                        <option key={d.source_doc_id} value={d.source_doc_id}>
-                          {docName(d)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <div className="spread">
-                    <p>
-                      {ids.length} selected · Only approved text will appear.
+              {report?.choices && (
+                <>
+                  {contactRemoved && (
+                    <p className="warning">
+                      The saved contact header is no longer available. New
+                      versions will omit it unless you choose another header.
                     </p>
-                    <button
-                      disabled={!ids.length}
-                      onClick={() =>
-                        run("Checking evidence", async () => {
-                          try {
-                            store(
-                              await api<Variant>(
-                                "/variants/" + variant.id + "/render",
-                                {
-                                  approved_bullet_ids: ids,
-                                  contact_source_doc_id: contact || null,
-                                },
-                              ),
-                            );
-                          } catch (e) {
-                            if (e instanceof ApiError && e.status === 409) {
-                              select([]);
-                              setStale(true);
-                            }
-                            throw e;
+                  )}
+                  {!report.contact_source_doc_id &&
+                    data.profile.preferences.resume_contact !== "" && (
+                      <p className="warning">
+                        This version has no contact details.{" "}
+                        {contacts.length
+                          ? "Choose an approved header in Review selection."
+                          : "Review the local contact header in Add Experience and save it for export."}
+                      </p>
+                    )}
+                  <details className="card" key={variant.id}>
+                    <summary>Review selection · {ids.length} included</summary>
+                    <div className="stack">
+                      <p>
+                        Choose verified details and move bullets within a role.
+                        Saving creates a new version without using AI.
+                      </p>
+                      {!!report.skipped && (
+                        <p>
+                          {report.skipped} verified entries excluded by source,
+                          privacy or evidence checks.
+                        </p>
+                      )}
+                      <label>
+                        Local contact details
+                        <select
+                          value={activeContact}
+                          onChange={(e) => setContact(e.target.value)}
+                        >
+                          <option value="">No contact details</option>
+                          {contacts.map((d) => (
+                            <option
+                              key={d.source_doc_id}
+                              value={d.source_doc_id}
+                            >
+                              {docName(d)}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {ordered.map(({ id, originals, reason, group }, i) => {
+                        const [c, ...parents] = originals;
+                        const doc = data.docs.find(
+                          (d) => d.source_doc_id === c.source_doc_id,
+                        );
+                        const checked = i < ids.length;
+                        const stack = c.kind === "stack";
+                        const siblings = selected.flatMap((row, index) =>
+                          row.group === group &&
+                          row.originals[0].kind !== "stack"
+                            ? [index]
+                            : [],
+                        );
+                        const position = siblings.indexOf(i);
+                        return (
+                          <div key={id} className="stack">
+                            <label className="check">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                disabled={stack && !supported.has(group)}
+                                onChange={(e) => toggle(id, e.target.checked)}
+                              />
+                              {c.claim_text}
+                            </label>
+                            <small>
+                              {[
+                                c.employer_or_context,
+                                ...parents.map((p) => p.claim_text),
+                                c.date_range,
+                                doc ? docName(doc) : "Verified entry",
+                                reason,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </small>
+                            {checked && !stack && siblings.length > 1 && (
+                              <div className="row">
+                                <button
+                                  className="secondary"
+                                  disabled={position === 0}
+                                  aria-label={"Move up " + c.claim_text}
+                                  onClick={() =>
+                                    move(i, siblings[position - 1])
+                                  }
+                                >
+                                  ↑
+                                </button>
+                                <button
+                                  className="secondary"
+                                  disabled={position === siblings.length - 1}
+                                  aria-label={"Move down " + c.claim_text}
+                                  onClick={() =>
+                                    move(i, siblings[position + 1])
+                                  }
+                                >
+                                  ↓
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {!supported.size && (
+                        <p role="status">
+                          Choose at least one experience bullet.
+                        </p>
+                      )}
+                      {ids.length > 50 && (
+                        <p role="status">Choose up to 50 entries.</p>
+                      )}
+                      <div className="row">
+                        <button
+                          disabled={
+                            (!dirty && !contactRemoved) ||
+                            !supported.size ||
+                            ids.length > 50
                           }
-                        })
-                      }
-                    >
-                      Create export <ArrowRight size={16} />
-                    </button>
-                  </div>
-                </div>
+                          onClick={() =>
+                            run("Checking evidence", async () =>
+                              store(
+                                await api<Variant>(
+                                  "/variants/" + variant.id + "/render",
+                                  {
+                                    selected_claim_ids: ids,
+                                    contact_source_doc_id:
+                                      activeContact || null,
+                                  },
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          Save new version
+                        </button>
+                        <button
+                          className="secondary"
+                          disabled={!dirty}
+                          onClick={() => open(variant)}
+                        >
+                          Reset selection
+                        </button>
+                      </div>
+                    </div>
+                  </details>
+                </>
               )}
+              {dirty && (
+                <p className="warning">
+                  Preview and downloads show the saved version until you save
+                  your changes.
+                </p>
+              )}
+              <Export key={variant.id} variant={variant} />
             </>
           )}
         </>

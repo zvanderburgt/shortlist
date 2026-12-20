@@ -37,7 +37,7 @@ export function Jobs({
   navigate: Navigate;
   patch: (p: Partial<Data>) => void;
   run: Run;
-  tailor: (id: string) => void;
+  tailor: (id: string, build?: boolean) => Promise<void>;
 }) {
   const section = path.split("#")[0].split("/")[2] || "discovered";
   const adding = section === "add";
@@ -123,7 +123,7 @@ export function Jobs({
     confirmation?: string,
     build = false,
   ) {
-    run("Scoring job", async () => {
+    run(build ? "Scoring job and building resume" : "Scoring job", async () => {
       confirm(undefined);
       const result = await api<JobDetail | Warning>("/jobs/manual", {
         ...posting,
@@ -140,7 +140,7 @@ export function Jobs({
         build &&
         (result.application_state ?? "in_progress") === "in_progress"
       )
-        tailor(result.id);
+        await tailor(result.id, true);
       else navigate("/jobs/" + result.id);
     });
   }
@@ -194,8 +194,15 @@ export function Jobs({
                 >
                   Mark complete
                 </button>
-                <button onClick={() => tailor(job.id)}>
-                  Review & tailor <ArrowRight size={16} />
+                <button className="secondary" onClick={() => tailor(job.id)}>
+                  Resume history
+                </button>
+                <button
+                  onClick={() =>
+                    run("Building resume", () => tailor(job.id, true))
+                  }
+                >
+                  Build resume <ArrowRight size={16} />
                 </button>
               </div>
             )}

@@ -1,0 +1,396 @@
+"""Build a bounded resume from verified source records. No model text is rendered."""
+
+import json
+import re
+import uuid
+from types import SimpleNamespace
+
+from pydantic import Field, ValidationError
+
+from app.jobs.scoring import contains, qualification_coverage
+from app.resume.constraints import separate_notes
+from app.resume.export import chronology, layout, title
+from app.resume.grouping import clean, master_experience
+from app.resume.pii import scrub_resume_pii
+from app.resume.schemas import ContactHeaderSchema
+from app.resume.tailoring import ClaimId, Contract, lineage
+from app.resume.validator import prohibited
+
+
+class Selection(Contract):
+    selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=12)
+
+
+class Revision(Contract):
+    selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=50)
+    contact_source_doc_id: uuid.UUID | None = None
+
+
+def scrub(text, names):
+    text = scrub_resume_pii(text).redacted_text
+    for name in sorted(names):
+        text = scrub_resume_pii(text, full_name=name).redacted_text
+    return text
+
+
+def signature(c):
+    return (c.category, c.kind, c.employer_or_context, c.date_range, c.claim_text)
+
+
+BULLET = re.compile(r"^[-*•]\s+")
+
+
+def indent(line):
+    return len(line) - len(line.lstrip())
+
+
+class Source:
+    """Reconstruct locally parsed headings and compare extracted prose to whole lines."""
+
+    def __init__(self, document):
+        public, _ = separate_notes(document.redacted_text)
+        try:
+            prose, master = master_experience(public)
+            if not master:
+                # The extractor trims outer whitespace, including leading indentation.
+                prose = public
+        except ValidationError:
+            prose, master = "", []
+        self.master = {signature(item): item.parent_index is not None for item in master}
+        self.lines = [line.expandtabs().rstrip() for line in prose.splitlines() if line.strip()]
+
+    def supports(self, c, claims):
+        if signature(c) in self.master:
+            return bool(c.parent_id) == self.master[signature(c)]
+        if c.category == "skill":
+            return any(clean(line) == c.claim_text for line in self.lines)
+        # Only accept contiguous, unambiguous blocks. Never combine a heading,
+        # dates and a bullet found independently elsewhere in the same upload.
+        heading = claims.get(c.parent_id) if c.parent_id else c
+        if not heading or heading.parent_id:
+            return False
+        context = heading.employer_or_context
+        labels = {context}
+        if heading.kind == "heading":
+            labels = {
+                f"{heading.claim_text} — {context}",
+                f"{context} — {heading.claim_text}",
+                f"{heading.claim_text} at {context}",
+            }
+        for i, line in enumerate(self.lines):
+            if clean(line).lstrip("# ") not in labels:
+                continue
+            # A list heading owns only its indented children. Stop at the
+            # first indentation change, even when the next employer is a bullet.
+            minimum = indent(line) + int(bool(BULLET.match(line.lstrip())))
+            start = i + 1
+            if heading.date_range:
+                if (
+                    start >= len(self.lines)
+                    or indent(self.lines[start]) < minimum
+                    or clean(self.lines[start]) != heading.date_range
+                ):
+                    continue
+                start += 1
+            if c.kind == "heading":
+                return True
+            if start >= len(self.lines) or indent(self.lines[start]) < minimum:
+                continue
+            depth = indent(self.lines[start])
+            for j in range(start, len(self.lines)):
+                if indent(self.lines[j]) != depth:
+                    break
+                raw = self.lines[j].lstrip()
+                if not BULLET.match(raw):
+                    if j == start and raw == c.claim_text:
+                        return True
+                    break
+                if clean(raw) == c.claim_text:
+                    return True
+        return False
+
+
+def scope(c):
+    return c["parent_id"] or json.dumps(
+        [c["source_doc_id"], c["employer_or_context"], c["date_range"]]
+    )
+
+
+def eligible(claims, documents, preferences, banned, names):
+    allowed = preferences.get("resume_sources")
+    sources = {}
+    facts = {}
+    by_id = {c.id: c for c in claims}
+    for c in claims:
+        doc_id = str(c.source_doc_id) if c.source_doc_id else None
+        if allowed is not None and (doc_id or "manual") not in allowed:
+            continue
+        legacy_manual = not c.provenance and not doc_id and not c.kind and not c.parent_id
+        if not legacy_manual and c.provenance not in ("owner", "owner_correction"):
+            doc = documents.get(doc_id)
+            if not doc or not doc.confirmed_at:
+                continue
+            if doc_id not in sources:
+                sources[doc_id] = Source(doc)
+            if not sources[doc_id].supports(c, by_id):
+                continue
+        values = [c.claim_text, c.employer_or_context, c.date_range or ""]
+        if any(
+            scrub(v, names) != v
+            or prohibited(v, banned)
+            or re.search(r"\[REDACTED_|[\x00-\x1f]", v, re.I)
+            for v in values
+        ):
+            continue
+        facts[c.id] = {
+            "id": c.id,
+            "kind": c.kind,
+            "parent_id": c.parent_id,
+            "category": c.category,
+            "claim_text": c.claim_text,
+            "employer_or_context": c.employer_or_context,
+            "date_range": c.date_range,
+            "updated_at": c.updated_at.isoformat(),
+            "source_doc_id": doc_id,
+            "provenance": c.provenance,
+        }
+    rows = {}
+    for cid, c in facts.items():
+        if c["kind"] == "heading":
+            continue
+        try:
+            parents = lineage(c, facts)
+        except ValueError:
+            continue
+        if any(p["source_doc_id"] != c["source_doc_id"] for p in parents):
+            continue
+        if c["kind"] == "stack" and not parents and not c["source_doc_id"]:
+            continue
+        rows[cid] = {
+            "id": cid,
+            "originals": [c, *parents],
+        }
+        row = rows[cid]
+        kind = section(row)
+        row["group"] = kind if kind in ("skill", "education") else scope(c)
+        row["supports"] = ([p["id"] for p in parents] or [scope(c)]) if kind == "experience" else []
+    groups = {key for row in rows.values() for key in row["supports"]}
+    return {k: r for k, r in rows.items() if section(r) != "stack" or r["group"] in groups}
+
+
+def section(row):
+    c = row["originals"][0]
+    if c["kind"] == "stack":
+        return "stack"
+    return c["category"] if c["category"] in ("skill", "education") else "experience"
+
+
+def assessment(requirements, aliases, rows):
+    facts = {c["id"]: c for row in rows for c in row["originals"]}
+    required, preferred = qualification_coverage(
+        requirements.get("required_skills") or [],
+        requirements.get("preferred_skills") or [],
+        aliases,
+        [SimpleNamespace(**c, verified_by_user=True) for c in facts.values()],
+        components=True,
+    )
+    return {"required": required, "preferred": preferred}
+
+
+def gap_flags(requirements, aliases, rows, selected):
+    available = assessment(requirements, aliases, rows.values())
+    shown = assessment(requirements, aliases, (rows[k] for k in selected))
+    flags = []
+    for tier, source in available.items():
+        visible = shown[tier]
+        for item in source["gaps"]:
+            flags.append(f"{tier.title()} · no direct match · {item}")
+        for item in source["partial"]:
+            status = "partial" if item in visible["partial"] else "partial, not shown"
+            flags.append(f"{tier.title()} · {status} · {item}")
+        for item in source["matches"]:
+            if item not in visible["matches"]:
+                status = "partially shown" if item in visible["partial"] else "not shown"
+                flags.append(f"{tier.title()} · {status} · {item}")
+    return flags
+
+
+def candidates(rows, score, job):
+    priorities = {}
+    for index, group in enumerate(("required", "preferred")):
+        for level in ("matches", "partial"):
+            label = "partial match" if level == "partial" else "match"
+            for ids in score.get(group, {}).get(level, {}).values():
+                for cid in ids:
+                    priorities.setdefault(
+                        cid,
+                        (2 * index + int(level == "partial"), f"{group.title()} skill · {label}"),
+                    )
+    words = set(re.findall(r"[\w+#.]+", job.casefold()))
+    stacks = {}
+    for row in rows.values():
+        row["rank"], row["reason"] = priorities.get(row["id"], (4, None))
+        if section(row) == "stack":
+            fact = row["originals"][0]
+            stacks.setdefault(row["group"], []).append(fact["claim_text"])
+        if section(row) == "stack" and row["id"] in priorities:
+            priorities[row["group"]] = min(
+                priorities.get(row["group"], (4, "")), priorities[row["id"]]
+            )
+    pool = []
+    for row in rows.values():
+        if section(row) not in ("experience", "skill"):
+            continue
+        c, *parents = row["originals"]
+        rank, reason = min(
+            priorities.get(k, (4, "Role relevance")) for k in [c["id"], *row["supports"]]
+        )
+        row["reason"] = reason
+        overlap = len(words.intersection(re.findall(r"[\w+#.]+", c["claim_text"].casefold())))
+        pool.append((rank, -overlap, row))
+    pool.sort(key=lambda x: x[:2])
+    # Reserve capacity for each section even when the other has many matches.
+    result = []
+    counts = {"skill": 0, "experience": 0}
+    remaining = {"skill": 12000, "experience": 36000}
+    for _, _, row in pool:
+        kind = section(row)
+        c, *parents = row["originals"]
+        candidate = {
+            "id": c["id"],
+            "section": kind,
+            "text": c["claim_text"],
+            "context": [title(p) for p in reversed(parents)] or [title(c)],
+        }
+        if row["group"] in stacks:
+            candidate["stack"] = stacks[row["group"]][0]
+        size = len(str(candidate))
+        if counts[kind] >= (30 if kind == "skill" else 90) or size > remaining[kind]:
+            continue
+        remaining[kind] -= size
+        counts[kind] += 1
+        result.append(candidate)
+    return result
+
+
+def validate(ids, rows):
+    if len(ids) != len(set(ids)) or any(cid not in rows for cid in ids):
+        raise ValueError("Invalid or duplicate selection. Build the resume again.")
+    if not any(section(rows[cid]) == "experience" for cid in ids):
+        raise ValueError("Select at least one verified experience bullet.")
+    parents = {group for cid in ids for group in rows[cid]["supports"]}
+    if any(section(rows[cid]) == "stack" and rows[cid]["group"] not in parents for cid in ids):
+        raise ValueError("Include an experience bullet for each selected stack.")
+
+
+ADVANCES = {
+    **dict.fromkeys("ilI.,:;!'|", 0.25),
+    **dict.fromkeys("frt()/-", 0.32),
+    **dict.fromkeys("mwMW@", 0.86),
+}
+
+
+def wrapped(text, width, size, bold=False):
+    """Approximate Arial advances in ems, wrapping at word boundaries."""
+    limit = width / size / (1.07 if bold else 1)
+    lines, used = 1, 0
+    for word in text.split():
+        length = sum(
+            ADVANCES.get(ch, 1.0 if ord(ch) > 0x2FFF else 0.68 if ch.isupper() else 0.54)
+            for ch in word
+        )
+        if used and used + 0.28 + length > limit:
+            lines += 1
+            used = 0
+        used += length + (0.28 if used else 0)
+        while used > limit:
+            used -= limit
+            lines += 1
+    return lines
+
+
+def print_height(rows, header):
+    """Points at A4 width. Match the section structure and print CSS in resume.html."""
+    name, contacts, sections = layout(rows, header)
+    width = 178 * 72 / 25.4
+    height = wrapped(name, width, 21, True) * 28.14
+    if contacts:
+        height += 2 + wrapped(" · ".join(contacts), width, 10.5) * 14.07
+    for level, label, bullets in sections:
+        height += 29 if level == 2 else 7 + wrapped(label, width, 11, True) * 14.74
+        for bullet in bullets:
+            height += 2.5 + wrapped(bullet, width - 15, 10.5) * 14.07
+    return height
+
+
+def fit(ids, rows, header=None):
+    """Reserve coverage before filling in model order. Stacks use remaining space."""
+    validate(ids, rows)
+    header = header or ContactHeaderSchema()
+    first = next(k for k in ids if section(rows[k]) == "experience")
+    root = rows[first]["supports"][-1]
+    education = sorted(
+        (k for k, r in rows.items() if section(r) == "education"),
+        key=lambda k: (-rows[k].get("rank", 4), chronology(rows[k]["originals"][0])),
+        reverse=True,
+    )
+    # Only supplement model choices with direct matches, never arbitrary fillers.
+    matches = sorted(
+        (k for k, r in rows.items() if r.get("rank") in (0, 2) and k not in ids),
+        key=lambda k: rows[k]["rank"],
+    )
+    ranked = [*ids, *matches]
+    skills = [k for k in ranked if section(rows[k]) == "skill"]
+    skills.sort(key=lambda k: rows[k].get("rank", 4) != 0)
+    prior = [
+        k for k in ranked if section(rows[k]) == "experience" and rows[k]["supports"][-1] != root
+    ]
+    selected = []
+
+    def add(key, reason=None):
+        if key in selected or len(selected) >= 50:
+            return False
+        trial = [rows[k] for k in [*selected, key]]
+        # Letter height minus 16 mm margins, allowing for font substitution.
+        if selected and print_height(trial, header) > 0.96 * 247.4 * 72 / 25.4:
+            return False
+        selected.append(key)
+        if reason and rows[key].get("reason") in (None, "Role relevance"):
+            rows[key]["reason"] = reason
+        return True
+
+    add(first)
+    for k in education:
+        if add(k, "Verified education"):
+            break
+    reserved = 0
+    for k in skills:
+        if reserved >= 3:
+            break
+        if add(k, "Relevant skill"):
+            reserved += 1
+    for k in prior:
+        if add(k, "Additional relevant role"):
+            break
+    # Allow one more required skill row without letting a large skills library
+    # consume all remaining space ahead of the model's accomplishments.
+    for k in skills:
+        if rows[k].get("rank") == 0 and add(k, "Required skill"):
+            break
+    for k in ids:
+        add(k)
+    groups = {g for k in selected for g in rows[k]["supports"]}
+    stacks = [k for k, r in rows.items() if section(r) == "stack" and r["group"] in groups]
+    for k in sorted(stacks, key=lambda key: rows[key].get("rank", 4)):
+        group = rows[k]["group"]
+        shown = " ".join(
+            rows[i]["originals"][0]["claim_text"]
+            for i in selected
+            if group in rows[i]["supports"] or rows[i]["group"] == group
+        )
+        stack = rows[k]["originals"][0]["claim_text"]
+        tools = re.split(r"[,·;]", stack.removeprefix("Stack:"))
+        if any(t.strip() and not contains(shown, t) for t in tools):
+            add(k, "Supporting project stack")
+    # Retain the original priority within each section, including reserved IDs.
+    return [k for k in ids if k in selected] + [k for k in selected if k not in ids]

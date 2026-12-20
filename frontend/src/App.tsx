@@ -27,6 +27,7 @@ import {
   unlock,
   waitForExtraction,
   Usage,
+  Variant,
 } from "./api";
 import { useHealth } from "./hooks/useHealth";
 import { ProfilePage } from "./Profile";
@@ -147,6 +148,8 @@ export function App() {
   const selectedJob =
     root === "jobs" ? data?.jobs.find((j) => j.id === panel)?.id : undefined;
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
+  const [building, setBuilding] = useState("");
+  const [built, setBuilt] = useState<Variant>();
   const [job, setJob] = useState("");
   const [draftJobs, setDraftJobs] = useState<string[]>([]);
   const retainDraft = useCallback((id: string, dirty: boolean) => {
@@ -189,6 +192,7 @@ export function App() {
     setFailures({});
     setPending({});
     setExperienceReady(false);
+    setBuilt(undefined);
     setJob("");
     setDraftJobs([]);
     setError("");
@@ -507,7 +511,7 @@ export function App() {
           {capped && !message && (
             <div className="warning mb-4" role="status">
               Workspace limit reached. Check limits in Ops. You can still edit
-              profile details and export reviewed drafts.
+              profile details and revise saved resumes.
             </div>
           )}
           <fieldset
@@ -543,9 +547,28 @@ export function App() {
                   data={data}
                   patch={patch}
                   run={run}
-                  tailor={(id) => {
+                  tailor={async (id, build) => {
+                    if (
+                      build &&
+                      draftJobs.includes(id) &&
+                      !window.confirm("Discard your unsaved resume selection?")
+                    )
+                      return;
+
                     setJob(id);
                     navigate("/jobs/" + id + "/tailor");
+                    if (build) {
+                      setBuilding(id);
+                      try {
+                        const result = await api<Variant>(
+                          "/jobs/" + id + "/tailor",
+                          {},
+                        );
+                        setBuilt(result);
+                      } finally {
+                        setBuilding("");
+                      }
+                    }
                   }}
                 />
               )}
@@ -556,6 +579,9 @@ export function App() {
               ).map((id) => (
                 <div key={id} hidden={id !== selectedJob}>
                   <Tailor
+                    building={building === id}
+                    built={built?.job_id === id ? built : undefined}
+                    consume={() => setBuilt(undefined)}
                     retainDraft={retainDraft}
                     markBuilt={(id) =>
                       patch({

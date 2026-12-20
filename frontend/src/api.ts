@@ -15,6 +15,7 @@ export interface Claim {
   verified_by_user: boolean;
 }
 export interface DocumentInfo {
+  has_contact?: boolean;
   source_doc_id: string;
   filename: string;
   uploaded_at: string;
@@ -57,6 +58,8 @@ export type CriteriaPreset = {
 export interface Profile {
   version: number;
   preferences: {
+    resume_sources?: string[] | null;
+    resume_contact?: string | null;
     criteria?: Criteria | null;
     target_roles: string[];
     target_locations: string[];
@@ -166,7 +169,19 @@ export interface Bullet {
   originals: Claim[];
 }
 export interface Variant extends Summary {
-  validation_report_json: { bullets: Bullet[]; approved_bullet_ids: string[] };
+  tailoring_plan_json?: { selected_claim_ids?: string[] };
+  validation_report_json: {
+    bullets?: Bullet[];
+    choices?: {
+      id: string;
+      originals: Claim[];
+      reason?: string;
+      group: string;
+      supports: string[];
+    }[];
+    contact_source_doc_id?: string | null;
+    skipped?: number;
+  };
   rendered_html: string | null;
   rendered_markdown: string | null;
 }

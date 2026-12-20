@@ -8,13 +8,20 @@ body { max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #171717;
        font: 11pt/1.45 Arial, sans-serif; overflow-wrap: anywhere; }
 h1 { font-size: 21pt; margin: 0; }
 h2 { font-size: 13pt; border-bottom: 1px solid #777; margin-bottom: .4rem; }
+h3, h4 { margin: .6rem 0 .2rem; font-size: 11pt; }
 ul { padding-left: 1.2rem; margin-top: 0; }
 li { margin-bottom: .3rem; }
 @page { margin: 16mm; }
 @media print {
-  body { margin: 0; padding: 0; max-width: none; }
-  h1, h2, h3 { break-after: avoid; }
+  body { margin: 0; padding: 0; max-width: none; font: 10.5pt/1.34 Arial, sans-serif; }
+  h1, h2, h3, h4 { break-after: avoid; break-inside: avoid; }
+  h2 { margin: 8pt 0 3pt; }
+  h3, h4 { margin: 5pt 0 2pt; }
+  ul { margin: 0; padding-left: 15pt; }
+  p { margin: 2pt 0 0; }
+  li { margin-bottom: 2.5pt; }
   li, header { break-inside: avoid; }
+  li:nth-last-child(2) { break-after: avoid; }
 }
 </style>
 </head>
@@ -24,16 +31,13 @@ li { margin-bottom: .3rem; }
 {% if contacts %}<p>{{ contacts | join(' · ') }}</p>{% endif %}
 </header>
 <main>
-{% if summary %}<p>{{ summary }}</p>{% endif %}
 {% for level, context, bullets in sections %}
-<section>
 <h{{ level }}>{{ context }}</h{{ level }}>
 {% if bullets %}
 <ul>
 {% for bullet in bullets %}<li>{{ bullet }}</li>{% endfor %}
 </ul>
 {% endif %}
-</section>
 {% endfor %}
 </main>
 </body>

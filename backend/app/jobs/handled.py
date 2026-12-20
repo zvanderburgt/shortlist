@@ -21,7 +21,7 @@ def built(owner):
         .where(
             ResumeVariant.user_id == owner,
             ResumeVariant.job_id == Job.id,
-            ResumeVariant.tailoring_plan_json["kind"].as_string() == "draft",
+            ResumeVariant.tailoring_plan_json["kind"].as_string() == "export",
         )
         .correlate(Job)
         .exists()

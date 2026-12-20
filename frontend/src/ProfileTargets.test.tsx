@@ -22,6 +22,7 @@ it("keeps hard limits and existing profile fields when adding targets", async ()
       dealbreakers: [],
       min_salary_cad: 70000,
       legacy: "keep",
+      resume_contact: "selected",
     },
     expanded_roles: {},
     skill_aliases: {},
@@ -31,14 +32,35 @@ it("keeps hard limits and existing profile fields when adding targets", async ()
   );
   vi.stubGlobal("fetch", request);
   vi.stubGlobal("scrollTo", vi.fn());
-  render(
+  const page = (approved: boolean) => (
     <ProfilePage
-      data={{ profile, locations: [], docs: [], claims: [] } as unknown as Data}
+      panel="preferences"
+      data={
+        {
+          profile,
+          locations: [],
+          docs: [
+            {
+              source_doc_id: "selected",
+              filename: "Resume",
+              uploaded_at: "2026-04-01",
+              confirmed_at: "2026-04-01",
+              has_contact: approved,
+            },
+          ],
+          claims: [],
+        } as unknown as Data
+      }
       patch={vi.fn()}
       run={(_, fn) => void fn()}
       next={vi.fn()}
-    />,
+    />
   );
+  const { rerender } = render(page(true));
+  rerender(page(false));
+  expect(
+    screen.getByLabelText<HTMLSelectElement>("Default contact details").value,
+  ).toBe("selected");
   await user.click(screen.getByLabelText("Prefer remote"));
   await user.click(screen.getByLabelText("Require a posted salary"));
   await user.click(screen.getByLabelText("senior"));
@@ -59,6 +81,7 @@ it("keeps hard limits and existing profile fields when adding targets", async ()
     JSON.parse(String(request.mock.calls[0][1].body)).preferences,
   ).toMatchObject({
     legacy: "keep",
+    resume_contact: "selected",
     min_salary_cad: "70000",
     work_modes: ["remote", "hybrid"],
     preferred_work_modes: ["remote"],

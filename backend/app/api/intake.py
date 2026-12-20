@@ -61,6 +61,7 @@ def _doc_to_preview_response(
         redacted_text=doc.redacted_text,
         redacted_sha256=doc.redacted_sha256,
         contact_header=ContactHeaderSchema.model_validate(doc.contact_header_json or {}),
+        has_contact=ContactHeaderSchema.approved(doc.contact_header_json),
         redaction_counts=redaction_counts or {},
         warnings=warnings or [],
         confirmed_at=doc.confirmed_at,
@@ -148,6 +149,7 @@ async def list_source_documents(
             source_doc_id=doc.id,
             filename=doc.filename,
             mime_type=doc.mime_type,
+            has_contact=ContactHeaderSchema.approved(doc.contact_header_json),
             redacted_sha256=doc.redacted_sha256,
             confirmed_at=doc.confirmed_at,
             uploaded_at=doc.uploaded_at,
@@ -177,11 +179,15 @@ async def update_redacted_preview(
     """Allow user edits to the redacted text before confirmation (resets prior confirmation)."""
     doc = await _get_owned_source_doc(db, user_id=user.id, source_doc_id=source_doc_id)
     normalized = body.redacted_text.replace("\r\n", "\n").replace("\r", "\n")
+    if normalized != doc.redacted_text:
+        doc.confirmed_at = None
     doc.redacted_text = normalized
     doc.redacted_sha256 = sha256_text(normalized)
     if body.contact_header is not None:
-        doc.contact_header_json = body.contact_header.model_dump()
-    doc.confirmed_at = None
+        header = body.contact_header.model_dump()
+        if body.approve_contact and any(header.values()):
+            header["approved_for_export"] = True
+        doc.contact_header_json = header
 
     await db.commit()
     await db.refresh(doc)

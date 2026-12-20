@@ -187,10 +187,12 @@ function Hometown({
 }
 
 function Preferences({
+  docs,
   cities,
   profile,
   save,
 }: {
+  docs: DocumentInfo[];
   cities: string[];
   profile: Profile;
   save: (p: Partial<Profile>) => void;
@@ -200,6 +202,11 @@ function Preferences({
   useUnsaved(changed);
   const [step, setStep] = useState(0);
   const p = profile.preferences;
+  const [resumeContact, setResumeContact] = useState(
+    p.resume_contact ?? "auto",
+  );
+  const [limited, limit] = useState(p.resume_sources != null);
+  const contacts = docs.filter((d) => d.confirmed_at && d.has_contact);
   const [criteria, setCriteria] = useState(p.criteria ?? null);
   const [targets, setTargets] = useState(p.target_roles);
   const [targetMin, setTargetMin] = useState(
@@ -259,6 +266,10 @@ function Preferences({
         save({
           preferences: {
             ...p,
+            resume_sources: f.has("limitSources")
+              ? f.getAll("resumeSource").map(String)
+              : null,
+            resume_contact: resumeContact === "auto" ? null : resumeContact,
             criteria,
             target_roles: targets,
             target_locations: locations,
@@ -556,6 +567,68 @@ function Preferences({
         </label>
       </div>
       <div className="stack" hidden={guided && step !== 5}>
+        <details className="stack">
+          <summary>Resume sources and contact details</summary>
+          <p>
+            By default, builds use verified entries and confirmed uploads.
+            Choose specific documents to limit future builds.
+          </p>
+          <label className="check">
+            <input
+              type="checkbox"
+              name="limitSources"
+              checked={limited}
+              onChange={(e) => limit(e.target.checked)}
+            />
+            Only use the sources checked below
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              name="resumeSource"
+              value="manual"
+              disabled={!limited}
+              defaultChecked={p.resume_sources?.includes("manual") ?? true}
+            />
+            Verified manual entries without a document
+          </label>
+          {docs.map((d) => (
+            <label className="check" key={d.source_doc_id}>
+              <input
+                type="checkbox"
+                disabled={!limited}
+                name="resumeSource"
+                value={d.source_doc_id}
+                defaultChecked={p.resume_sources?.includes(d.source_doc_id)}
+              />
+              {docName(d)}
+              {!d.confirmed_at && " · Local or unconfirmed"}
+            </label>
+          ))}
+          <label>
+            Default contact details
+            <select
+              name="resumeContact"
+              value={resumeContact}
+              onChange={(e) => setResumeContact(e.target.value)}
+            >
+              <option value="auto">Latest approved contact header</option>
+              <option value="">No contact details</option>
+              {resumeContact &&
+                resumeContact !== "auto" &&
+                !contacts.some((d) => d.source_doc_id === resumeContact) && (
+                  <option value={resumeContact}>
+                    Unavailable · choose another header
+                  </option>
+                )}
+              {contacts.map((d) => (
+                <option key={d.source_doc_id} value={d.source_doc_id}>
+                  {docName(d)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </details>
         <h3>Which names describe the same skill?</h3>
         <label>
           Skill aliases
@@ -617,7 +690,11 @@ function Intake({
   async function persist(d: Preview) {
     const latest = await api<Preview>(
       "/intake/documents/" + d.source_doc_id + "/redaction",
-      { redacted_text: d.redacted_text, contact_header: d.contact_header },
+      {
+        redacted_text: d.redacted_text,
+        contact_header: d.contact_header,
+        approve_contact: !!d.has_contact,
+      },
       "PATCH",
     );
     change(latest);
@@ -825,7 +902,10 @@ function Intake({
             <summary>
               Local contact header <ChevronDown size={16} />
             </summary>
-            <p>Used only when selected for export. Enter one value per line.</p>
+            <p>
+              Review every field. The scanner can pick up contact details from
+              private notes. Remove anything you don’t want on your resume.
+            </p>
             <div className="columns">
               {(Object.keys(draft.contact_header) as (keyof Contact)[]).map(
                 (key) => {
@@ -844,6 +924,7 @@ function Intake({
                           change(
                             {
                               ...draft,
+                              has_contact: false,
                               contact_header: {
                                 ...draft.contact_header,
                                 [key]:
@@ -861,6 +942,16 @@ function Intake({
                 },
               )}
             </div>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={!!draft.has_contact}
+                onChange={(e) =>
+                  change({ ...draft, has_contact: e.target.checked }, true)
+                }
+              />
+              Use these reviewed contact details on resumes
+            </label>
           </details>
           {data.highClaimLimits && (
             <p className="info">
@@ -913,10 +1004,17 @@ function Intake({
                     redacted_sha256: latest.redacted_sha256,
                     confirm_redaction_reviewed: true,
                   };
-                  await api(
+                  const confirmation = await api<{ confirmed_at: string }>(
                     "/intake/documents/" + latest.source_doc_id + "/confirm",
                     body,
                   );
+                  patch({
+                    docs: data.docs.map((d) =>
+                      d.source_doc_id === latest.source_doc_id
+                        ? { ...latest, confirmed_at: confirmation.confirmed_at }
+                        : d,
+                    ),
+                  });
                   const { id } = await api<{ id: string }>(
                     "/intake/extractions",
                     {
@@ -1612,6 +1710,7 @@ export function ProfilePage(props: Props) {
         </div>
         <div hidden={step !== 0}>
           <Preferences
+            docs={data.docs}
             cities={data.locations}
             key={data.profile.version}
             profile={data.profile}
