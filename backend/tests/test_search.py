@@ -75,35 +75,37 @@ async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline
         robots = mock.get("https://jsearch.p.rapidapi.com/robots.txt").respond(
             200, text="User-agent: *\nDisallow: /"
         )
-        jsearch = mock.get(saved_search.url).respond(
+        jsearch = mock.get(saved_search.url.replace("/search?", "/search-v2?")).respond(
             200,
             json={
-                "data": [
-                    {
-                        "job_id": "opaque+id/with=base64==" + "x" * 200,
-                        "job_title": "Full-Stack Developer",
-                        "employer_name": "Example",
-                        "job_description": LONG_DESC,
-                        "job_apply_link": "https://job-boards.greenhouse.io/example/jobs/77",
-                        "job_city": "Toronto",
-                        "job_state": "ON",
-                        "job_country": "CA",
-                        "job_is_remote": False,
-                        "job_posted_at_datetime_utc": "2026-04-01T12:00:00.000Z",
-                        "job_publisher": "LinkedIn",
-                        "job_min_salary": 100000,
-                        "job_max_salary": 130000,
-                        "job_salary_currency": "CAD",
-                        "job_salary_period": "YEAR",
-                    },
-                    {
-                        "job_id": "short-snippet",
-                        "job_title": "Truncated",
-                        "employer_name": "Snippet Co",
-                        "job_description": "Too short snippet.",
-                        "job_apply_link": "https://example.com/jobs/1",
-                    },
-                ]
+                "data": {
+                    "jobs": [
+                        {
+                            "job_id": "opaque+id/with=base64==" + "x" * 200,
+                            "job_title": "Full-Stack Developer",
+                            "employer_name": "Example",
+                            "job_description": LONG_DESC,
+                            "job_apply_link": "https://job-boards.greenhouse.io/example/jobs/77",
+                            "job_city": "Toronto",
+                            "job_state": "ON",
+                            "job_country": "CA",
+                            "job_is_remote": False,
+                            "job_posted_at_datetime_utc": "2026-04-01T12:00:00.000Z",
+                            "job_publisher": "LinkedIn",
+                            "job_min_salary": 100000,
+                            "job_max_salary": 130000,
+                            "job_salary_currency": "CAD",
+                            "job_salary_period": "YEAR",
+                        },
+                        {
+                            "job_id": "short-snippet",
+                            "job_title": "Truncated",
+                            "employer_name": "Snippet Co",
+                            "job_description": "Too short snippet.",
+                            "job_apply_link": "https://example.com/jobs/1",
+                        },
+                    ]
+                }
             },
         )
         mock.get("https://boards-api.greenhouse.io/robots.txt").respond(404)
@@ -127,6 +129,7 @@ async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline
         assert robots.call_count == 0
         assert jsearch.call_count == 1
         sent = jsearch.calls.last.request
+        assert sent.url.path == "/search-v2"
         assert sent.headers["x-rapidapi-key"] == "super-secret-key"
         assert "super-secret-key" not in str(sent.url)
 
@@ -148,13 +151,11 @@ async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline
             assert utc(js_row.expires_at) > datetime.now(UTC) + timedelta(days=13)
 
         # Second run returning empty data NEVER ages misses on search slices.
-        jsearch.respond(200, json={"data": []})
+        jsearch.respond(200, json={"data": {"jobs": []}})
         run_id2 = (await client.post("/api/sources/runs")).json()["id"]
         await check_sources(ctx, run_id2)
         async with factory() as db:
-            js_row = await db.scalar(
-                select(Listing).where(Listing.board_url == saved_search.url)
-            )
+            js_row = await db.scalar(select(Listing).where(Listing.board_url == saved_search.url))
             assert js_row.misses == 0
 
         # Source filter returns Google Jobs cleanly.
@@ -167,8 +168,16 @@ async def test_jsearch_auth_error_never_leaks_key(offline):
     reader = Boards()
     saved_search = SavedSearch(query="python", country="ca")
     async with respx.mock() as mock:
-        mock.get(saved_search.url).respond(403, text="Forbidden: bad-secret-xyz")
+        mock.get(saved_search.url.replace("/search?", "/search-v2?")).respond(
+            403, text="Forbidden: bad-secret-xyz"
+        )
         with pytest.raises(BoardError) as exc:
             await search_api.fetch_search(reader, saved_search, "bad-secret-xyz")
         assert str(exc.value) == "auth_failed"
         assert "bad-secret-xyz" not in str(exc.value)
+
+
+@pytest.mark.parametrize("payload", [{"data": []}, {"data": {}}, {"data": {"jobs": None}}])
+def test_jsearch_rejects_missing_job_list(payload):
+    with pytest.raises(BoardError, match="invalid_response"):
+        search_api.parse_search(SavedSearch(query="python"), payload)

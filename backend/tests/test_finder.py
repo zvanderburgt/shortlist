@@ -177,14 +177,16 @@ async def test_slug_probe_search_fallback_and_api_endpoint(test_env, offline):
             },
         )
         mock.get("https://maple.pinpointhq.com/postings.json").respond(404)
-        mock.get("https://jsearch.p.rapidapi.com/search?query=Maple&num_pages=1").respond(
+        mock.get("https://jsearch.p.rapidapi.com/search-v2?query=Maple&num_pages=1").respond(
             200,
             json={
-                "data": [
-                    {
-                        "job_apply_link": "https://maple.wd3.myworkdayjobs.com/External/job/Toronto/Dev_1"
-                    }
-                ]
+                "data": {
+                    "jobs": [
+                        {
+                            "job_apply_link": "https://maple.wd3.myworkdayjobs.com/External/job/Toronto/Dev_1"
+                        }
+                    ]
+                }
             },
         )
         mock.get("https://maple.wd3.myworkdayjobs.com/robots.txt").respond(404)
@@ -193,9 +195,7 @@ async def test_slug_probe_search_fallback_and_api_endpoint(test_env, offline):
             json={"total": 12, "jobPostings": [{"title": "Backend Eng", "locationsText": "ON"}]},
         )
 
-        resp = await client.post(
-            "/api/sources/find", json={"company": "Maple", "use_search": True}
-        )
+        resp = await client.post("/api/sources/find", json={"company": "Maple", "use_search": True})
         assert resp.status_code == 200
         cands = resp.json()["candidates"]
         by_url = {c["url"]: c for c in cands}

@@ -14,6 +14,7 @@ from app.jobs.schemas import SourcePosting, plain
 from app.jobs.sources import SEARCH_HOST, BoardError, SavedSearch, posted_date, salary_fields
 from app.llm.vault import cipher
 
+SEARCH_ENDPOINT = f"https://{SEARCH_HOST}/search-v2"
 MIN_DESCRIPTION_CHARS = 400
 EXPIRY_DAYS = 14
 
@@ -56,13 +57,19 @@ def _safe_https_url(value) -> str | None:
     return value.strip()
 
 
-def parse_search(search: SavedSearch, data, *, now: datetime | None = None):
-    if not isinstance(data, dict) or not isinstance(data.get("data"), list):
+def _job_rows(response: dict) -> list:
+    data = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(data, dict) or not isinstance(data.get("jobs"), list):
         raise BoardError("invalid_response")
+    return data["jobs"]
+
+
+def parse_search(search: SavedSearch, data, *, now: datetime | None = None):
+    rows = _job_rows(data)
     expiry = (now or datetime.now(UTC)) + timedelta(days=EXPIRY_DAYS)
     jobs: dict[str, SourcePosting] = {}
     skipped = 0
-    for row in data["data"]:
+    for row in rows:
         if not isinstance(row, dict):
             skipped += 1
             continue
@@ -169,18 +176,18 @@ async def _get_json(reader, url: str, api_key: str) -> dict:
 
 
 async def fetch_search(reader, search: SavedSearch, api_key: str, *, now: datetime | None = None):
-    data = await _get_json(reader, search.url, api_key)
+    # Keep search.url stable as the stored schedule, queue and listing identifier.
+    url = f"{SEARCH_ENDPOINT}?{urlsplit(search.url).query}"
+    data = await _get_json(reader, url, api_key)
     return parse_search(search, data, now=now)
 
 
 async def search_company_links(reader, company: str, api_key: str) -> list[str]:
     """Run one bounded query to surface direct employer ATS apply links."""
     params = urlencode({"query": company, "num_pages": "1"})
-    url = f"https://{SEARCH_HOST}/search?{params}"
+    url = f"{SEARCH_ENDPOINT}?{params}"
     data = await _get_json(reader, url, api_key)
-    rows = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(rows, list):
-        return []
+    rows = _job_rows(data)
     links = []
     for row in rows:
         if not isinstance(row, dict):
