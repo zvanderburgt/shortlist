@@ -707,12 +707,37 @@ requirements. They can differ substantially from application scores.
 
 Discovery groups duplicates and filters locally before sending eligible job
 titles, companies and descriptions to your Fast connection. Shortlist compares
-extracted requirements with your profile locally using the application scorer.
-Expand a job to see confirmed evidence, partial matches and gaps. Qualification
-is required coverage only (half credit for partial evidence); preferred coverage
-and preference fit break ties. No requirements means insufficient information,
-not a neutral score. Discovery rounds the displayed fit to whole points. Dismissal
-feedback never reduces confirmed qualification coverage.
+extracted requirements with your profile locally. Required coverage determines
+qualification. Preferred coverage and preference fit break ties. For example,
+“cloud infrastructure concepts, preferably Azure” puts Azure in the preferred
+list. With no requirements the app reports insufficient information. Discovery
+rounds the displayed fit to whole points.
+
+#### Match transferable skills with Fast
+
+Enable **Discovery scoring → Related experience → Match transferable skills
+with Fast** to check unmatched requirements in manual assessments and Fast
+discovery. Save and use **Rank existing jobs** to refresh discovery. This
+option is off by default. It leaves local estimates, hard filters, configured
+gap reports, résumé generation and previously saved applications unchanged.
+
+Shortlist sends batches of unmatched requirement phrases and verified claim
+text to your Fast provider. It excludes headings, detected contact information,
+negated claims and prohibited facts. Review your claims for other sensitive
+details before enabling it. These extra requests count toward your applicable
+limits. Decisions are cached per account, requirement, evidence, model and
+prompt version. Each batch includes the eligible claim text. Large profiles
+may exceed the provider's context limit. When a request fails or exceeds a
+budget, the local score remains available.
+
+Expand an assessment to inspect the model's explanation and supporting claim.
+Equivalent work and specific examples of a broader skill can earn full credit,
+such as developing Angular apps with TypeScript for a modern TypeScript ecosystem.
+Strongly transferable work earns 75%. Indirect evidence such as maintaining
+inherited software for a code review requirement earns 50%. Model matches
+cannot establish years of experience. A duration requirement without sufficient
+documented years earns at most 50%. Use **Dismiss this match** to exclude an
+incorrect result on the next rerank with the same evidence and model.
 
 The default shortlist shows jobs that passed screening. Use **Watch** to review
 material unknowns and **All results** to inspect exclusions. Source screening
@@ -1154,7 +1179,7 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
 ```
 
 - The optional HTTP(S) URL stays local and is never fetched. Only plain title,
-  company and description go into the delimited `extract_jd/v1` prompt. Remove
+  company and description go into the delimited `extract_jd/v3` prompt. Remove
   personal information from the pasted text before submitting it.
 - Each user gets one snapshot per normalized URL (ignoring fragments, common
   tracking parameters and trailing slashes). Without a URL, identity uses title,

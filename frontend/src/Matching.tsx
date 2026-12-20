@@ -7,6 +7,7 @@ type Config = {
   daily_requests: number | null;
   daily_usd: string | null;
   semantic: boolean;
+  related_experience: boolean;
   screening: "broad" | "balanced" | "strict";
   rescue: boolean;
   newest: boolean;
@@ -46,6 +47,7 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
                     daily_requests: limitValue(fields, "daily_requests"),
                     daily_usd: limitValue(fields, "daily_usd"),
                     semantic: fields.has("semantic"),
+                    related_experience: fields.has("related_experience"),
                     rescue: fields.has("rescue"),
                     newest: fields.has("newest"),
                     include_watch: fields.has("include_watch"),
@@ -73,6 +75,24 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
             extracted requirements locally and reuses them when you start an
             application.
           </p>
+          <fieldset>
+            <legend>Related experience</legend>
+            <label>
+              <input
+                type="checkbox"
+                name="related_experience"
+                defaultChecked={config.related_experience ?? false}
+              />{" "}
+              Match transferable skills with Fast
+            </label>
+            <p>
+              For manual assessments and Fast discovery, send verified
+              experience and unmatched requirements to your Fast provider.
+              Shortlist filters contact details and private notes. Extra
+              requests may cost money. Matches affect scores only. Rerank
+              existing listings after saving.
+            </p>
+          </fieldset>
           <fieldset>
             <legend>Semantic screening</legend>
             <label>

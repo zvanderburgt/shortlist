@@ -82,7 +82,16 @@ export interface Profile {
   expanded_roles: { adjacent?: string[] };
   skill_aliases: Record<string, string[]>;
 }
+export interface RelatedSkill {
+  key: string;
+  level: "covered" | "transferable" | "related";
+  credit: number;
+  years: number;
+  reason: string;
+  claim_id: string;
+}
 interface Skills {
+  related?: Record<string, RelatedSkill>;
   matches: Record<string, string[]>;
   partial?: Record<string, string[]>;
   gaps: string[];

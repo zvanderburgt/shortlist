@@ -396,3 +396,176 @@ async def test_daily_discovery_limit_and_resumption(test_env, monkeypatch):
             await client.post("/api/jobs/manual", json=pending["items"][0]["posting"])
         ).is_success
         assert len(route.calls) == 3
+
+
+async def test_related_skills_batched_cached_dismissible_and_scoped(test_env):
+    factory, owner, other, settings = test_env
+    await seed(factory, owner)
+    text = "Provisioned networks in Google Cloud"
+    async with factory.begin() as db:
+        source = ProfileClaim(
+            user_id=owner.id,
+            category="project",
+            claim_text=text,
+            employer_or_context="private employer",
+            verified_by_user=True,
+        )
+        db.add(source)
+    prompts = []
+
+    def complete(request):
+        messages = json.loads(request.content)["messages"]
+        if "<job>" in messages[1]["content"]:
+            result = dict(
+                role_family=None,
+                preferred_skills=[],
+                required_skills=[
+                    "Cloud infrastructure concepts, preferably Azure",
+                    "CPA",
+                    "Security code reviews",
+                    "Technical writing",
+                ],
+            )
+        else:
+            payload = json.loads(messages[1]["content"])
+            prompts.append(payload)
+            assert payload["claims"] == {"0": text}
+            assert payload["requirements"] == {
+                "0": "azure",
+                "1": "cloud infrastructure concepts",
+                "2": "technical writing",
+            }
+            result = dict(
+                decisions=[
+                    dict(requirement=0, claim=-1, level="none", quote="", reason=""),
+                    dict(
+                        requirement=1,
+                        claim=0,
+                        level="covered",
+                        quote="Provisioned networks",
+                        reason="Provisioning networks demonstrates cloud infrastructure skills.",
+                    ),
+                    dict(
+                        requirement=2, claim=0, level="covered", quote="Invented", reason="Invalid"
+                    ),
+                ]
+            )
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": json.dumps(result)}}],
+                "usage": {"prompt_tokens": 200, "completion_tokens": 30},
+            },
+        )
+
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        await profile(client)
+        route = mock.post(settings.llm_base_url + "/chat/completions").mock(side_effect=complete)
+        await client.put(URL, json={"mode": "fast", "related_experience": True})
+        await ranking.rank(factory, owner.id, settings)
+        assert len(route.calls) == 4 and len(prompts) == 1
+        async with factory() as db:
+            row = await db.scalar(select(Listing).where(Listing.fit >= 0))
+            assert await db.scalar(select(LlmRun).where(LlmRun.task_type == "discovery_skills"))
+        assessment = row.fit_detail["assessment"]
+        assert row.fit == assessment["qualification"] == 25
+        assert assessment["preferred"]["gaps"] == ["Azure"]
+        assert assessment["required"]["gaps"] == [
+            "CPA",
+            "Security code reviews",
+            "Technical writing",
+        ]
+        match = assessment["required"]["related"]["Cloud infrastructure concepts"]
+        assert match["claim_id"] == source.id
+        path = f"/api/jobs/related/{match['key']}/dismiss"
+        async with _make_client_for_user(factory, other, settings) as outsider:
+            assert (await outsider.post(path)).status_code == 404
+
+        # Invalid provider citations are discarded and retried independently.
+        def retry(request):
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            assert payload["requirements"] == {"0": "technical writing"}
+            result = dict(
+                decisions=[dict(requirement=0, claim=-1, level="none", quote="", reason="")]
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": json.dumps(result)}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                },
+            )
+
+        route.mock(side_effect=retry)
+        saved = await client.post("/api/jobs/manual", json=row.posting)
+        assert saved.status_code == 201, saved.text
+        assert saved.json()["score"]["final_score"] == 25
+        assert len(route.calls) == 5
+        await ranking.rank(factory, owner.id, settings)
+        assert (await client.post(path)).is_success
+        await ranking.rank(factory, owner.id, settings)
+        async with factory() as db:
+            assert (
+                await db.scalar(select(Listing.fit).where(Listing.fit >= 0, Listing.id != row.id))
+                == 0
+            )
+        assert len(route.calls) == 5
+
+
+async def test_related_budget_fallback_and_revocation(test_env):
+    factory, owner, _, settings = test_env
+    await seed(factory, owner)
+    async with factory.begin() as db:
+        source = ProfileClaim(
+            user_id=owner.id,
+            category="project",
+            claim_text="Built APIs",
+            employer_or_context="Example",
+            verified_by_user=True,
+        )
+        db.add(source)
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        await profile(client)
+        route = mock.post(settings.llm_base_url + "/chat/completions").mock(
+            side_effect=lambda request: completion()
+        )
+        config = dict(mode="fast", related_experience=True, daily_requests=3)
+        assert (await client.put(URL, json=config)).is_success
+        await ranking.rank(factory, owner.id, settings)
+        assert len(route.calls) == 3
+        async with factory() as db:
+            assert await db.scalar(select(Listing.fit).where(Listing.fit >= 0)) == 33
+
+        async def revoke(request):
+            data = json.loads(json.loads(request.content)["messages"][1]["content"])
+            assert data["claims"] == {"0": "Built APIs"}
+            async with factory.begin() as db:
+                claim = await db.get(ProfileClaim, source.id)
+                claim.verified_by_user = False
+            result = dict(
+                decisions=[
+                    dict(
+                        requirement=0,
+                        claim=0,
+                        level="covered",
+                        quote="Built APIs",
+                        reason="Invalidated while checking.",
+                    )
+                ]
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": json.dumps(result)}}],
+                    "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+                },
+            )
+
+        route.mock(side_effect=revoke)
+        await client.put(URL, json=dict(config, daily_requests=10))
+        result = await ranking.rank(factory, owner.id, settings)
+        assert result["fallback"] == "profile_changed"
+        await ranking.rank(factory, owner.id, settings)
+        assert len(route.calls) == 4
+        async with factory() as db:
+            assert await db.scalar(select(Listing.fit).where(Listing.fit >= 0)) == 33

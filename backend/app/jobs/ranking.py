@@ -22,7 +22,7 @@ from app.db.models import (
     ProfileClaim,
     User,
 )
-from app.jobs import extraction, gaps, handled, local_model
+from app.jobs import extraction, gaps, handled, local_model, related
 from app.jobs.commute import commute_fit, office_mode, office_place
 from app.jobs.decisions import evaluate, fingerprint, known_skills
 from app.jobs.eligibility import clarification_reasons, context_overlap
@@ -104,7 +104,7 @@ async def profile_inputs(db, owner, *, lock=False):
     )
     confirmed = list(await db.scalars(claims.with_for_update(read=True) if lock else claims))
     signature = fingerprint(
-        "qualification-v1",
+        "qualification-v2",
         profile.model_dump(mode="json"),
         [
             (
@@ -431,6 +431,24 @@ async def screen(pending, ctx, config, report, slots):
         top_titles=[c.title for c in selected[:5]],
     )
     return selected
+
+
+async def enrich(db, owner, candidates, client, model, report, deadline):
+    pairs = [(c, a) for c in candidates if (a := c.values["fit_detail"].get("assessment"))]
+    if not pairs:
+        return []
+    evidence = await related.resolve(
+        db, owner, [a for _, a in pairs], client, model, deadline=deadline, report=report
+    )
+    changed = []
+    for candidate, assessment in pairs:
+        related.apply(assessment, evidence)
+        if any(assessment[g].get("related") for g in related.GROUPS):
+            score = assessment["score"] = assessment["qualification"]
+            if score is not None:
+                candidate.values["fit"] = round(score)
+            changed.append(candidate)
+    return changed
 
 
 async def score_pending(
@@ -789,8 +807,22 @@ async def rank(
             report.pop("overflow", None)
             report["comparison"] = changes_preview
             return report
+        if fast and config.related_experience and report["cached"]:
+            await enrich(
+                db,
+                owner,
+                candidates,
+                None
+                if problem or report.get("fallback")
+                else discovery_client(factory, cfg, run_id),
+                cfg.llm_fast_model,
+                report,
+                started + (SLICE_SECONDS / 2 if pending else SLICE_SECONDS),
+            )
+            if report.get("fallback") == "stopped":
+                return report
         report.pop("top_titles", None)
-        if run_id and pending and not problem:
+        if run_id and pending and not problem and not report.get("fallback"):
             for candidate in pending:
                 candidate.values["fit_detail"]["queued_run"] = str(run_id)
         changes = [dict(id=uid, **groups[group]) for group, ids in copies.items() for uid in ids]
@@ -803,12 +835,45 @@ async def rank(
                 await gaps.observe(db, owner, observations, prefs.criteria, now)
             await db.commit()
     report["rules_ms"] = round((time.monotonic() - started) * 1000)
-    if not pending:
+    if not pending or report.get("fallback"):
         return report | {"elapsed_ms": report["rules_ms"]}
     progress["signature"] = queue_signature
     return await finish_batch(
         factory, owner, pending, ctx, cfg, problem, report, started, today, progress, run_id
     )
+
+
+async def enrich_completed(factory, owner, candidates, ctx, cfg, report, started, run_id):
+    completed = [c for c in candidates if c.values["fit_detail"].get("assessment")]
+    if not completed or report.get("fallback") in {"stopped", "profile_changed"}:
+        return
+    async with factory() as db:
+        config = extraction.preferences(
+            await db.scalar(select(User.matching).where(User.id == owner))
+        )
+        if not config.related_experience or config.mode != "fast":
+            return
+        changed = await enrich(
+            db,
+            owner,
+            completed,
+            None if report.get("fallback") else discovery_client(factory, cfg, run_id),
+            cfg.llm_fast_model,
+            report,
+            max(started + SLICE_SECONDS, time.monotonic() + 20),
+        )
+        if not changed or report.get("fallback") == "stopped":
+            return
+        if not await current(db, owner, ctx):
+            report["fallback"] = "profile_changed"
+            return
+        for candidate in changed:
+            await db.execute(
+                update(Listing)
+                .where(Listing.user_id == owner, Listing.id.in_(candidate.ids))
+                .values(fit=candidate.values["fit"], fit_detail=candidate.values["fit_detail"])
+            )
+        await db.commit()
 
 
 async def finish_batch(
@@ -820,6 +885,7 @@ async def finish_batch(
         await score_pending(
             factory, owner, pending, ctx, cfg, report, started, today, progress, run_id
         )
+        await enrich_completed(factory, owner, pending, ctx, cfg, report, started, run_id)
     report["elapsed_ms"] = report.get("elapsed_ms", 0) + round((time.monotonic() - started) * 1000)
     if progress.get("queue") and not report.get("fallback"):
         progress["stats"] = report.copy()

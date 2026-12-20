@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import uuid
 from decimal import Decimal
 from typing import Literal
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.db.models import DiscoveryExtraction
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
+from app.jobs.scoring import requirement
 from app.llm.openai_compat import OpenAICompatClient
 from app.prompts.loader import load_prompt
 
@@ -17,6 +19,7 @@ from app.prompts.loader import load_prompt
 class DiscoveryScoring(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["off", "fast"]
+    related_experience: bool = Field(default=False, strict=True)
     semantic: bool = False
     screening: Literal["broad", "balanced", "strict"] = "balanced"
     rescue: bool = True
@@ -58,7 +61,30 @@ def merge(facts, posting):
     # Never combine amounts from one source with another source's units or bounds.
     if posting.salary_min is not None or posting.salary_max is not None:
         overrides.update(posting.model_dump(include=salary))
-    return facts.model_copy(update=overrides)
+    # Older cached extractions may keep an inline preference with the core skill.
+    required, preferred = [], list(facts.preferred_skills)
+    for item in facts.required_skills:
+        match = re.fullmatch(
+            r"(.+?)(?:\s*[,;]\s*|\s+|\s*\()preferably\s+(?:(?:in|with|using)\s+)?([^()]+?)\)?\.?",
+            item,
+            re.I,
+        ) or re.fullmatch(r"(.+?)\s*\(([^()]+) preferred\)\.?", item, re.I)
+        if not match:
+            required.append(item)
+            continue
+        core, extra = match[1].strip(), match[2].strip()
+        if re.search(r"\bor$", core, re.I):
+            core += " " + extra
+        elif re.search(r"\band$", core, re.I):
+            core = core[:-3].strip()
+        keys, years = requirement(extra)
+        required.append(core)
+        preferred.append(f"{years} years of {core}" if years and keys == {""} else extra)
+    return facts.model_copy(
+        update=dict(
+            overrides, required_skills=required, preferred_skills=list(dict.fromkeys(preferred))
+        )
+    )
 
 
 async def cached(db, owner, body, model):

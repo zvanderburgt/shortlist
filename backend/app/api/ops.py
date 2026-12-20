@@ -45,7 +45,14 @@ async def get_llm_usage(
         task = item.task_type.removesuffix(":repair")
         if task == "discovery_jd":
             task = "extract_jd"
-        if task in {"extract_claims", "extract_jd", "tailor_resume"} and item.prompt_version in {
+        if task == "discovery_skills":
+            task = "match_skills"
+        if task in {
+            "extract_claims",
+            "extract_jd",
+            "tailor_resume",
+            "match_skills",
+        } and item.prompt_version in {
             "v1",
             "v2",
             "v3",

@@ -442,6 +442,18 @@ class Listing(Base):
         return (cls.misses < 3) & (cls.expires_at.is_(None) | (cls.expires_at > now))
 
 
+class SkillEvidence(Base):
+    """Reusable scoring decisions, isolated from verified resume facts."""
+
+    __tablename__ = "skill_evidence"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    input_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    result: Mapped[dict[str, Any]] = mapped_column(JSONBType)
+    dismissed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
 class DiscoveryExtraction(Base):
     """Validated job facts only, independent of claims and application state."""
 
