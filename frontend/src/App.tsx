@@ -1,4 +1,5 @@
 import { DeliveryHistory, MorningDigest } from "./Digest";
+import { DiscoveryRuns } from "./Discovery";
 import { Inbox } from "./Inbox";
 import { Upgrade } from "./Upgrade";
 import { Sources } from "./Sources";
@@ -10,7 +11,7 @@ import {
   BriefcaseBusiness,
   Newspaper,
   Activity,
-  Rss,
+  Settings,
   LockKeyhole,
   RefreshCw,
   LogOut,
@@ -37,18 +38,18 @@ import { useNavigation } from "./hooks/useNavigation";
 import { Tailor } from "./Tailor";
 
 const pages = {
+  Digest: Newspaper,
   Shortlist: BriefcaseBusiness,
   Experience: UserRound,
-  Digest: Newspaper,
-  Sources: Rss,
-  Ops: Activity,
+  Settings,
+  Usage: Activity,
 };
 const routes = {
   Digest: "digest",
   Shortlist: "jobs",
   Experience: "profile",
-  Sources: "sources",
-  Ops: "ops",
+  Settings: "sources",
+  Usage: "ops",
 };
 type Page = keyof typeof pages;
 function Brand() {
@@ -143,8 +144,7 @@ export function App() {
   const { path, base, last, heading, navigate, reset } = useNavigation();
   const [, root, panel, sub] = base.split("/");
   const page =
-    (Object.keys(routes) as Page[]).find((k) => routes[k] === root) ??
-    "Experience";
+    (Object.keys(routes) as Page[]).find((k) => routes[k] === root) ?? "Digest";
   const selectedJob =
     root === "jobs" ? data?.jobs.find((j) => j.id === panel)?.id : undefined;
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
@@ -270,12 +270,7 @@ export function App() {
       if (
         !Object.values(routes).includes(window.location.pathname.split("/")[1])
       )
-        navigate(
-          profile.version > 1 && claims.some((c) => c.verified_by_user)
-            ? "/jobs"
-            : "/profile",
-          true,
-        );
+        navigate("/digest", true);
       setData({
         connection: status,
         highClaimLimits: status.high_claim_limits,
@@ -397,8 +392,8 @@ export function App() {
         const Icon = pages[name];
         const slug = routes[name];
         const href =
-          name === "Shortlist" && view === "Tailor"
-            ? "/jobs/" + selectedJob
+          name === "Shortlist"
+            ? (last.discovery ?? "/jobs")
             : name === page
               ? path
               : (last[slug] ?? "/" + slug);
@@ -510,7 +505,7 @@ export function App() {
           )}
           {capped && !message && (
             <div className="warning mb-4" role="status">
-              Workspace limit reached. Check limits in Ops. You can still edit
+              Workspace limit reached. Check limits in Usage. You can still edit
               profile details and revise saved resumes.
             </div>
           )}
@@ -621,47 +616,85 @@ export function App() {
                     </button>
                   </div>
                 )}
-                <DeliveryHistory />
+                {!data.claims.length && (
+                  <div className="card spread">
+                    <div>
+                      <h3>Set up your experience</h3>
+                      <p>
+                        Add your background and target roles to personalize job
+                        matches.
+                      </p>
+                    </div>
+                    <button onClick={() => navigate("/profile")}>
+                      Open Experience
+                    </button>
+                  </div>
+                )}
               </div>
             )}
-            {(page === "Sources" || last.sources) && (
-              <div hidden={page !== "Sources"}>
+            {(page === "Settings" || last.sources) && (
+              <div hidden={page !== "Settings"}>
                 <Sources
+                  models={
+                    <section className="stack">
+                      <div className="spread">
+                        <h2>Models &amp; limits</h2>
+                        <button
+                          disabled={anyPending}
+                          onClick={() =>
+                            execute("Opening settings", async () =>
+                              setSetup(
+                                await api<ConnectionInfo>("/connection"),
+                              ),
+                            )
+                          }
+                        >
+                          Model connection
+                        </button>
+                      </div>
+                      <div className="columns">
+                        {(["fast", "deep"] as const).map((slot) => {
+                          const thinking = connection[`llm_${slot}_thinking`];
+                          return (
+                            <div key={slot} className="card">
+                              <p>
+                                {slot === "fast" ? "Fast model" : "Deep model"}
+                              </p>
+                              <h3>{connection[`llm_${slot}_model`]}</h3>
+                              <small>
+                                Thinking ·{" "}
+                                {thinking && thinking !== "default"
+                                  ? thinking
+                                  : "Provider default"}
+                              </small>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <Upgrade />
+                    </section>
+                  }
                   run={run}
-                  active={page === "Sources" && !setup}
+                  active={page === "Settings" && !setup}
                   panelId={
-                    page === "Sources" ? panel : last.sources?.split("/")[2]
+                    page === "Settings" ? panel : last.sources?.split("/")[2]
                   }
                   navigate={navigate}
                 />
               </div>
             )}
-            {view === "Ops" && (
+            {view === "Usage" && (
               <section className="stack">
                 <section className="stack">
                   <div className="spread">
-                    <h2>Models &amp; usage</h2>
+                    <h2>Model usage</h2>
                     <div className="row">
-                      <button
-                        disabled={anyPending}
-                        onClick={() =>
-                          execute("Opening settings", async () =>
-                            setSetup(await api<ConnectionInfo>("/connection")),
-                          )
-                        }
-                      >
-                        Model connection
-                      </button>
                       <button
                         className="secondary"
                         onClick={() =>
                           run("Refreshing", async () => {
                             refresh();
-                            const [connection] = await Promise.all([
-                              api<ConnectionInfo>("/connection"),
-                              updateUsage(),
-                            ]);
-                            setData((d) => d && { ...d, connection });
+                            await updateUsage();
                           })
                         }
                       >
@@ -670,21 +703,6 @@ export function App() {
                     </div>
                   </div>
                   <div className="columns">
-                    {(["fast", "deep"] as const).map((slot) => {
-                      const thinking = connection[`llm_${slot}_thinking`];
-                      return (
-                        <div key={slot} className="card">
-                          <p>{slot === "fast" ? "Fast model" : "Deep model"}</p>
-                          <h3>{connection[`llm_${slot}_model`]}</h3>
-                          <small>
-                            Thinking ·{" "}
-                            {thinking && thinking !== "default"
-                              ? thinking
-                              : "Provider default"}
-                          </small>
-                        </div>
-                      );
-                    })}
                     {[
                       [
                         "Daily spend",
@@ -724,7 +742,19 @@ export function App() {
                   </p>
                 </section>
                 <section className="stack">
+                  <div className="setting-heading">
+                    <h2>System</h2>
+                    <p>
+                      Access via {readable(auth)} ·{" "}
+                      {health.kind === "ok"
+                        ? "Database connected · v" + health.data.version
+                        : "Check API connection"}
+                    </p>
+                  </div>
+                </section>
+                <section className="stack">
                   <h2>Activity</h2>
+                  <DiscoveryRuns run={run} />
                   <DeliveryHistory />
                   <h3>Recent model runs</h3>
                   {!usage.recent_runs.length && (
@@ -764,18 +794,6 @@ export function App() {
                       <RunDetails run={r} />
                     </article>
                   ))}
-                </section>
-                <section className="stack">
-                  <div className="setting-heading">
-                    <h2>System</h2>
-                    <p>
-                      Access via {readable(auth)} ·{" "}
-                      {health.kind === "ok"
-                        ? "Database connected · v" + health.data.version
-                        : "Check API connection"}
-                    </p>
-                  </div>
-                  <Upgrade />
                 </section>
               </section>
             )}

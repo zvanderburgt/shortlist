@@ -958,7 +958,8 @@ function Intake({
               Shortlist reserves {data.highClaimLimits.tokens.toLocaleString()}{" "}
               tokens per attempt for DeepSeek reasoning and extracted details.
               Shortlist will wait up to {data.highClaimLimits.seconds} seconds.
-              For faster extraction, choose Low under Ops → Model connection.
+              For faster extraction, choose Low under Settings → Models &amp;
+              system → Model connection.
             </p>
           )}
           <label className="check">

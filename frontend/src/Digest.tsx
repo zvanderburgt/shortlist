@@ -253,7 +253,7 @@ export function MorningDigest({
       )}
       <small>
         Next report {date(data.next_at)}
-        {!readOnly && " · Configure in Sources"}
+        {!readOnly && " · Configure in Settings → Digest & email"}
       </small>
     </section>
   );

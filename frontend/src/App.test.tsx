@@ -112,6 +112,7 @@ const button = (name: string | RegExp) =>
   screen.findByRole<HTMLButtonElement>("button", { name });
 const link = (name: string) => screen.findByRole("link", { name });
 beforeEach(() => {
+  history.replaceState(null, "", "/profile");
   responses = { ...data };
   vi.stubGlobal("scrollTo", vi.fn());
   vi.stubGlobal(
@@ -315,7 +316,7 @@ describe("Experience", () => {
       expect(startNote).toHaveBeenCalledTimes(notes);
     },
   );
-  it("reconnects to an active extraction from Ops and refreshes drafts without redirecting", async () => {
+  it("reconnects to an active extraction from Usage and refreshes drafts without redirecting", async () => {
     const user = userEvent.setup();
     history.replaceState(null, "", "/ops");
     responses["/me"] = {
@@ -753,7 +754,10 @@ it("keeps job drafts and discovery filters across navigation and Back", async ()
   await user.click(await button("Add job"));
   await user.type(screen.getByLabelText("Job description"), "draft posting");
   await user.click(await link("Shortlist"));
+  expect(screen.getByRole<HTMLInputElement>("searchbox").value).toBe("nurse");
   await user.click(await link("Experience"));
+  history.back();
+  await screen.findByRole("searchbox");
   history.back();
   await screen.findByRole("heading", { name: "Add a job" });
   expect(screen.getByDisplayValue("draft posting")).toBeTruthy();
@@ -920,7 +924,8 @@ it("drops old endpoint secrets and clears rates when switching providers", async
   };
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await link("Ops"));
+  await user.click(await link("Settings"));
+  await user.click(await button("Models & system"));
   await user.click(await button("Model connection"));
   await user.click(await button("Configure OpenAI API"));
   const key = await screen.findByLabelText<HTMLInputElement>(/API key/);
@@ -1397,7 +1402,8 @@ it("keeps the saved Deep route while Codex verifies and loads after Go", async (
   });
   const user = userEvent.setup();
   render(<App />);
-  await user.click(await link("Ops"));
+  await user.click(await link("Settings"));
+  await user.click(await button("Models & system"));
   expect(screen.getByText("flash")).toBeTruthy();
   expect(screen.getByText("Thinking · Provider default")).toBeTruthy();
   expect(screen.getByText("gpt-test")).toBeTruthy();
@@ -1675,7 +1681,7 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
   expect(await button("Test & save")).toBeTruthy();
 });
 
-it("opens Shortlist after setup and starts, archives and reopens a discovered application", async () => {
+it("opens Digest after setup and starts, archives and reopens a discovered application", async () => {
   const user = userEvent.setup();
   const now = "2026-12-17T07:00:00Z";
   const posting = {
@@ -1695,6 +1701,7 @@ it("opens Shortlist after setup and starts, archives and reopens a discovered ap
       breakdown_json: { filter_reasons: [], unknowns: [] },
     },
   };
+  history.replaceState(null, "", "/");
   responses["/profile"] = { ...profile, version: 2 };
   responses["/claims"] = [claim];
   responses["/digests"] = {
@@ -1723,8 +1730,8 @@ it("opens Shortlist after setup and starts, archives and reopens a discovered ap
   };
   responses["/jobs/manual"] = detail;
   render(<App />);
-  await screen.findByRole("heading", { name: "Shortlist" });
-  await user.click(await link("Digest"));
+  await screen.findByRole("heading", { name: "Digest" });
+  expect(location.pathname).toBe("/digest");
   await user.click(await button(/1 Watch for review/));
   await user.click(await button("Engineer"));
   await user.click(await button("Build resume"));
@@ -1759,8 +1766,10 @@ it("saves unlimited workspace caps without resetting previously unlimited fields
   };
   responses["/ops/llm-usage"] = { ...usage, max_daily_tokens: null };
   render(<App />);
-  await user.click(await link("Ops"));
+  await user.click(await link("Usage"));
   expect(await screen.findByText("/ Unlimited")).toBeTruthy();
+  await user.click(await link("Settings"));
+  await user.click(await button("Models & system"));
   expect(screen.queryByText(/Workspace limit reached/)).toBeNull();
   await user.click(await button("Model connection"));
   await user.click(await screen.findByLabelText("Unlimited: Requests per day"));
@@ -1789,7 +1798,8 @@ it("saves limits on a known provider without requesting test consent", async () 
     tested_ids: ["p1"],
   };
   render(<App />);
-  await user.click(await link("Ops"));
+  await user.click(await link("Settings"));
+  await user.click(await button("Models & system"));
   await user.click(await button("Model connection"));
   const requests = await screen.findByLabelText("Requests per day");
   await user.clear(requests);
@@ -1803,4 +1813,35 @@ it("saves limits on a known provider without requesting test consent", async () 
       calls.find((c) => c.path === "/connection" && c.body)?.body,
     ).toMatchObject({ consent: false, max_daily_requests: "17" }),
   );
+});
+
+it("opens Digest for a new workspace and separates settings from activity", async () => {
+  history.replaceState(null, "", "/");
+  responses["/sources/runs"] = { worker: "online", runs: [] };
+  responses["/digests/history"] = [];
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByRole("heading", { name: "Digest" });
+  expect(
+    screen
+      .getAllByRole("link")
+      .filter((a) => a.closest("nav"))
+      .map((a) => a.textContent),
+  ).toEqual(["Digest", "Shortlist", "Experience", "Settings", "Usage"]);
+  expect(screen.queryByText("Digest delivery")).toBeNull();
+  await user.click(await button("Open Experience"));
+  expect(location.pathname).toBe("/profile");
+  await user.click(await link("Settings"));
+  await user.click(await button("Models & system"));
+  expect(await button("Model connection")).toBeTruthy();
+  expect(screen.queryByText("Recent model runs")).toBeNull();
+  await user.click(await link("Usage"));
+  for (const name of [
+    "Discovery runs",
+    "Digest delivery",
+    "Recent model runs",
+  ]) {
+    expect(await screen.findByRole("heading", { name })).toBeTruthy();
+  }
+  expect(screen.queryByRole("button", { name: "Model connection" })).toBeNull();
 });

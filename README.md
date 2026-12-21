@@ -53,7 +53,7 @@ API keys, local models and direct ChatGPT sign-in still work in this mode.
 
 ### Connect Fast and Deep
 
-In setup or **Ops → Model connection**, use **Connect your providers** to
+In setup or **Settings → Models & system → Model connection**, use **Connect your providers** to
 sign in or paste a key. Select **Add provider** for each additional account.
 Each connection has a number so you can tell two keys for the same service apart.
 
@@ -97,8 +97,7 @@ reach `auth.openai.com` over HTTPS.
 
 1. Enable [device code login](https://learn.chatgpt.com/docs/auth) in
    ChatGPT **Settings → Security**. For a managed workspace, an administrator
-   may need to enable it in workspace permissions. In onboarding or **Ops →
-   Model connection**, choose **ChatGPT via Codex · Device code** under
+   may need to enable it in workspace permissions. In onboarding or **Settings → Models & system → Model connection**, choose **ChatGPT via Codex · Device code** under
    **Connect your providers**.
 2. Click **Get device code**. Open the verification link or scan the locally
    rendered QR, then enter the temporary code on OpenAI's page. The QR contains
@@ -106,7 +105,7 @@ reach `auth.openai.com` over HTTPS.
    completion for up to ten minutes. Cancel and restart if you close the page,
    lose the code, or it expires.
 3. Select a visible model and supported effort. The runtime catalog may be
-   cached, so **Test & save** verifies actual access. Ops labels Codex plan
+   cached, so **Test & save** verifies actual access. Usage labels Codex plan
    runs and counts their reported tokens. One Shortlist attempt reserves one
    turn, including each retry or repair. Codex can perform internal transport
    retries within a turn. Plan usage may consume credits and adds no API USD.
@@ -186,7 +185,7 @@ separate API billing.
    a fresh input array to `/v1/responses` with `store: false` and `stream: true`,
    waits for completion and validates JSON locally. No model ID or API price
    needs to be entered for ChatGPT.
-4. Review the shared limits and **Test & save**. Ops labels plan runs separately.
+4. Review the shared limits and **Test & save**. Usage labels plan runs separately.
    Tests, retries and repairs consume requests and tokens. Plan runs add no
    API dollars to the ledger and may consume plan allowance or credits.
    [Manage usage in ChatGPT](https://chatgpt.com/settings/usage) for plan or
@@ -205,7 +204,7 @@ secret or third-party client ID is needed.
 
 1. Choose OpenCode Go, OpenCode Console, OpenAI API, OpenRouter, Local or Custom. Paste the
    provider key or finish typing and leave the key field. Shortlist lists
-   models automatically. **Ops → Model connection** reopens the list using
+   models automatically. **Settings → Models & system → Model connection** reopens the list using
    the saved key on the server. **Refresh models** retries discovery.
 2. Search **Fast model** for job extraction. Choose **Deep
    model** for resume extraction and tailoring. Each has its own **Thinking** selector. For example,
@@ -334,8 +333,8 @@ helper=$(mktemp) &&
 For subsequent upgrades run `./upgrade.sh`. The upgrade starts the Codex
 launcher automatically and preserves existing connections and credentials.
 Older installations can leave `COMPOSE_PROFILES=codex` in `.env` unchanged.
-**Ops** shows the saved Fast and Deep models and their thinking levels.
-Choose or switch providers in **Ops → Model connection**.
+**Settings → Models & system** shows the saved Fast and Deep models and their thinking levels.
+Choose or switch providers in **Settings → Models & system → Model connection**.
 
 The helper checks the running
 PostgreSQL container, checkout and named data volume. It saves a private
@@ -371,7 +370,7 @@ the original key volume. For a lost key, restore the matching private key
 from backup with mode 0600 and API user ownership, or reconnect. Return to
 `main` and review the database selection before any further upgrade.
 
-### Upgrade from Ops (optional Linux Docker host)
+### Upgrade from Settings (optional Linux Docker host)
 
 Install this release once using the normal host upgrade above. From the same
 private checkout, as the same user who normally runs `./upgrade.sh`, start:
@@ -380,11 +379,11 @@ private checkout, as the same user who normally runs `./upgrade.sh`, start:
 python3 scripts/updater.py
 ```
 
-Keep it running while using **Ops → Shortlist updates → Upgrade to latest**.
+Keep it running while using **Settings → Models & system → Shortlist updates → Upgrade to latest**.
 Confirm only after saving edits and pausing imports and searches. The host runs
 `./upgrade.sh` against `origin/main`, including the clean checkout, fast-forward,
 backup and volume checks above. No update is installed just by viewing status.
-Ops polls through restarts; sign in again if needed and reload after completion.
+Settings polls through restarts; sign in again if needed and reload after completion.
 The revision is the host checkout, not a remote version check. A failed upgrade
 blocks further attempts until you inspect the host output, follow the recovery
 instructions above and restart the updater. Don't run a manual upgrade in parallel.
@@ -455,40 +454,41 @@ Existing `AUTH_MODE=passcode` installations can continue using their passcode.
 
 ### Use the workspace
 
-1. **My Profile** — Set roles, locations, work arrangements and pay.
+The workspace opens on **Digest**. Select a total to browse found jobs in **Shortlist**.
+
+1. **Experience → Job Preferences** — Set roles, locations, work arrangements and pay.
    Choose **Guide me through setup** for six questions, or edit everything on one page.
-   Paste a resume or import a PDF or DOCX under **Resume Import**
+   Paste a resume or import a PDF or DOCX under **Add Experience**
    and check the local contact header. Edit the preview and confirm the exact
    text before extraction. Editing that text clears consent.
 2. Confirm individual details under **Experience & Skills**. Edits need another review. Use **Add detail**
    to enter facts locally without a model call.
-3. **Jobs** opens on untouched discoveries. Select a title to read the posting,
+3. **Shortlist** opens on untouched discoveries. Select a title to read the posting,
    save it, dismiss it or choose **Build resume**. This runs Fast
    scoring and builds a resume with the Deep model. **Score with Fast** stops at the assessment.
    Use **Add job** to paste a job manually. The optional URL is never fetched.
-4. **Jobs → In progress** includes all scored jobs, including those saved before
+4. **Shortlist → In progress** includes all scored jobs, including those saved before
    the upgrade. Choose **Build resume** for a finished preview or **Resume history**
    for saved versions. **Review selection** lets you check sources, change the
    contact header and adjust the selection locally. Download Markdown or print
    to PDF. Return to the application to **Mark complete**
    or **Dismiss** it. Both move it into **Archive**, where you can reopen it.
-5. **Sources → Boards & feeds** lists employer platforms, feeds and followed
+5. **Settings → Boards & feeds** lists employer platforms, feeds and followed
    companies. Follow from the catalog or add a supported board URL. Under
-   **Search & schedules**, choose **Run now** to retrieve postings. Expand a
+   **Search & schedules**, choose **Run now** to retrieve postings. In **Usage → Discovery runs**, expand a
    run to see new and total postings, skipped records, expired listings and
    errors by source. Automatic scoring uses the Fast connection only after opt-in.
-6. **Ops** — Review requests, token totals, estimated USD costs, caps and recent
+6. **Usage** — Review requests, token totals, estimated USD costs, caps and recent
    runs. Costs depend on configured rates. Legacy environment models with zero default
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
 
 ### Morning digest
 
-**Digest** opens by default on sign-in once models are connected, preferences
-are saved and at least one experience detail is confirmed. It shows the latest
-scheduled report, a rolling 24-hour preview, details
-awaiting confirmation and recent delivery status. Select a total to open the
+**Digest** opens by default once models are connected. It shows the latest
+scheduled report, a rolling 24-hour preview and experience details
+awaiting confirmation. Select a total to open the
 current inbox. Its contents can change after the report was created. The worker creates a daily snapshot at **07:00 America/Toronto**
-by default. Under **Sources → Digest & email**, choose the local time,
+by default. Under **Settings → Digest & email**, choose the local time,
 time zone, minimum fit (default 50) and top links per section (default 5, maximum 10).
 Schedule discovery before the report. Reports wait for a pending discovery run
 and use stored scores without calling a model. The first report covers 24 hours.
@@ -520,7 +520,7 @@ The SMTP service and recipient will see these details. Skill gaps stay in the ap
 
 The account is encrypted with the existing provider key. Keep that key with
 your backups. Select **No account** and save to remove the stored credentials.
-**Ops → Digest delivery** shows recent attempts, including tests. A sent status
+**Usage → Digest delivery** shows recent attempts, including tests. A sent status
 means the mail server accepted the message. Transient connection failures retry
 after one and five minutes. If submission may already have succeeded, check the
 inbox manually. Changing settings cancels pending deliveries. Reports remain
@@ -541,7 +541,7 @@ Keep the [pre-upgrade backup](#test-an-upgrade-backup) private. For rollback,
 stop the worker and follow the [recovery instructions](#upgrade-an-existing-github-checkout)
 to restore into a separate database. Downgrading drops new discovery data.
 
-In **Sources → Search & schedules → Default schedule**, turn on discovery and choose daily or
+In **Settings → Search & schedules → Default schedule**, turn on discovery and choose daily or
 weekdays, a local time and a time zone. Choose **Save schedule**. The default
 starts off, with a suggested time of 02:30 in America/Toronto.
 
@@ -570,8 +570,8 @@ Times use the selected local zone. A missing hour in spring shifts the run
 forward by the clock change. A repeated hour in autumn runs once at its
 first occurrence. Recent runs use your browser’s time zone.
 
-PostgreSQL stores schedules, pending searches and run history. Sources shows
-the latest 20 runs. The worker checks every ten seconds. If a search becomes
+PostgreSQL stores schedules, pending searches and run history. **Usage → Discovery runs** shows
+the latest three runs. Expand the list to see up to 20. The worker checks every ten seconds. If a search becomes
 due during another run, the board or feed stays pending until the worker can
 start the next run. Missed days trigger one catch-up per target. Redis carries
 run IDs. An interrupted attempt retries once after two minutes and resumes
@@ -588,7 +588,7 @@ order. Use a [Greenhouse](https://docs.greenhouse.io/job-board.html),
 [Workable](https://workable.readme.io/) board root (including EU Greenhouse and
 Lever boards). Exclude tokens, job IDs and tracking parameters.
 
-**Dayforce** is available by explicit follow only. Under **Sources → Boards & feeds → Followed
+**Dayforce** is available by explicit follow only. Under **Settings → Boards & feeds → Followed
 companies**, enter the employer name and an HTTPS board or posting link on
 `jobs.dayforcehcm.com`, for example
 `https://jobs.dayforcehcm.com/en-US/mydayforce/alljobs`. Shortlist keeps the
@@ -621,7 +621,7 @@ cooldowns. Check a failed board link or retry later after rate limits.
 [Remotive](https://remotive.com/remote-jobs/rss-feed) and
 [Himalayas](https://himalayas.app/jobs/rss) supply public RSS feeds.
 All three are enabled by default, including on existing schedules. Turn off any
-in **Sources** or select **Search only companies I follow** to skip them.
+in **Settings** or select **Search only companies I follow** to skip them.
 Expand a result for links back to each provider. Remote roles may have location
 restrictions. Confirm eligibility and availability on the original site.
 
@@ -697,7 +697,7 @@ Open the original listing and paste its full description to score and save a job
 
 ### Automatic discovery scoring
 
-Choose **Sources → Search & schedules → Discovery scoring → Fast**, review the
+Choose **Settings → Search & schedules → Discovery scoring → Fast**, review the
 limits and save. Use **Rank existing jobs** to score stored listings without
 fetching boards, or wait for the next search. New and upgraded accounts use
 **Local estimates only** until you opt in. Semantic screening is separately opt-in.
@@ -747,7 +747,7 @@ Contact and private-note filters are best effort. The related-experience switch
 is separate and still controls matching for manual applications.
 
 With opportunity review enabled, choose **Preview screening** under **Search
-& schedules** and check **Recent runs**. The preview compares structured
+& schedules** and check **Usage → Discovery runs**. The preview compares structured
 sections across previously discovered, available jobs from the same employer
 without using Fast requests. A match needs five other distinct titles and
 at least 40% of the other sampled titles. The report shows how many repeated
@@ -825,7 +825,7 @@ cap still apply. Usage is recorded and can pause other calls until the daily
 reset. Paid providers may charge for every request.
 
 If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
-until a later ranking run. Check **Recent runs** for progress, limits and fallback
+until a later ranking run. Check **Usage → Discovery runs** for progress, limits and fallback
 reasons. **Stop ranking** lets an in-flight request finish. **Rank unranked jobs**
 starts a fresh pass over unscored listings, putting failed jobs behind untried ones.
 A provider rate limit stops the run immediately. Optional daily continuation queues
@@ -835,7 +835,7 @@ was reached. This can spend money each day, even without a scheduled search.
 #### Preview and enable semantic screening
 
 Set target roles in Job Preferences, save screening settings in **Discovery scoring**,
-then choose **Preview screening**. The worker shows a sample queue in **Recent runs**
+then choose **Preview screening**. The worker shows a sample queue in **Usage → Discovery runs**
 without updating scores or calling Fast. On first use it downloads checksum-verified
 Model2Vec weights and tokenizer (`minishlab/potion-base-2M`) from Hugging Face.
 The worker keeps a bounded, in-memory vector cache. Screening does not send job or
@@ -850,7 +850,7 @@ without a cutoff; Balanced defers negative similarities; Strict requires 0.35.
 These are experimental cutoffs, not fit probabilities. If screening is unavailable,
 Shortlist uses rules order instead. Daily request slots cap distinct inputs per pass;
 previews use a fresh day's allowance, while live screening uses the remaining
-request allowance at the start of the run. **Recent runs** breaks down deferrals by
+request allowance at the start of the run. **Usage → Discovery runs** breaks down deferrals by
 reason. The inbox filter **Fast queued** shows the active run’s remaining selections.
 **Deferred** shows jobs held back by similarity, Watch preferences or request slots. **Retry Fast**
 shows failed jobs that aren't deferred. Expand a posting to see the closest title
@@ -928,7 +928,7 @@ a preset leaves the saved profile unchanged.
 editor, your last saved preferences and verified claims with their aliases.
 The preview runs locally on the Shortlist server without calling a model or
 creating a job. After saving your profile, use **Rank existing jobs** in
-Sources or wait for the next discovery run. The inbox shows a decision and
+**Settings → Search & schedules** or wait for the next discovery run. The inbox shows a decision and
 its reason alongside estimated fit. Watch stays available for review even
 if automatic Fast scoring fails.
 
@@ -1067,9 +1067,9 @@ would have been short. Choose limits your model supports. For Go DeepSeek V4.1
 Flash, provider-default probes and job extraction request thinking off.
 Explicit thinking choices remain available. Ranking is local.
 
-**Ops → Recent runs → View prompt** displays the matching versioned template
+**Usage → Recent model runs → View prompt** displays the matching versioned template
 only when its hash matches. Diagnostics keep counters and allowlisted finish
-reasons. No rendered prompts, provider text or reasoning are stored in Ops.
+reasons. No rendered prompts, provider text or reasoning are stored in Usage.
 Visible output is estimated by subtracting reported reasoning from total output.
 First text measures time to the first nonempty text delta when streaming on Go
 claim extraction or direct ChatGPT. Missing measurements stay unavailable.
@@ -1096,7 +1096,7 @@ The limit is 5 MiB and 200,000 characters. Text PDFs can have up to 30 pages.
 Scans need OCR elsewhere. DOCX import reads paragraphs, tables, text boxes,
 headers and footers. Complex layouts can change order. Paste is always available.
 
-Extraction follows the saved Fast thinking setting in **Ops → Model connection**.
+Extraction follows the saved Fast thinking setting in **Settings → Models & system → Model connection**.
 You can paste a conventional resume or a detailed career document. Both plain
 text and Markdown are supported. The v4 prompt preserves labeled skill lists,
 separates career summaries from skills
@@ -1124,7 +1124,7 @@ keeps original sources and invalidates exports that depend on deleted facts.
 Use **Needs review** to limit deletion to drafts.
 
 If the model reports truncation or returns incomplete JSON at
-the cap, Ops shows `output_limit`. Shortlist keeps the preview and skips the
+the cap, Usage shows `output_limit`. Shortlist keeps the preview and skips the
 automatic repair. Review the text and retry with thinking off or another Fast model.
 
 
@@ -1148,7 +1148,7 @@ treated as defaults even when present in an older .env file. To pin the limits
 for High and Max, set `LLM_GO_HIGH_CLAIMS_TOKENS` and
 `GO_HIGH_CLAIMS_TIMEOUT_SECONDS`. Other tasks keep `LLM_TIMEOUT_SECONDS`.
 Shortlist does not automatically resend an extraction after a model timeout.
-Check **Ops** for the recorded failure and consider lowering Fast thinking.
+Check **Usage** for the recorded failure and consider lowering Fast thinking.
 The synchronous endpoint below remains available to API clients.
 
 ## Demo: Privacy-Safe Resume Claim Intake API (Session 2)

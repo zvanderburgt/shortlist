@@ -1,3 +1,4 @@
+import { DiscoveryRuns } from "./Discovery";
 import { afterEach, it, expect, vi } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -136,6 +137,8 @@ it("saves a local schedule, queues a check and shows its result", async () => {
     timezone: "UTC",
   });
   await user.click(screen.getByRole("button", { name: "Run now" }));
+  expect(screen.queryByText("Discovery runs")).toBeNull();
+  render(<DiscoveryRuns run={(_, fn) => void fn()} />);
   await screen.findByText("Manual · completed");
   expect(fetch).toHaveBeenCalledWith(
     "/api/sources/runs",
@@ -214,8 +217,9 @@ it("explains the remaining workspace allowance and preview deferrals", async () 
   );
   await screen.findByText(/Up to 3 requests left/);
   expect(screen.getByText(/Not enough tokens/)).toBeTruthy();
+  render(<DiscoveryRuns run={(_, fn) => void fn()} />);
   expect(
-    screen.getByText(/Repeated sections · 8.*content checks · 6/),
+    await screen.findByText(/Repeated sections · 8.*content checks · 6/),
   ).toBeTruthy();
   expect(
     screen.getByText(
@@ -454,4 +458,22 @@ it("resolves dynamic tenant hosts, finds boards with Workday scoping and manages
   expect(preferences.searches).toEqual([
     { query: "full stack Ontario", country: "ca" },
   ]);
+});
+
+it("keeps the Usage overview compact and exposes older discovery runs", async () => {
+  const user = userEvent.setup();
+  const runs = Array.from({ length: 4 }, (_, i) => ({
+    id: String(i),
+    queued_at: "2026-10-31T07:30:00Z",
+    trigger: i === 3 ? "manual" : "scheduled",
+    status: "completed",
+  }));
+  vi.stubGlobal("fetch", async () => Response.json({ worker: "online", runs }));
+  render(<DiscoveryRuns run={(_, fn) => void fn()} />);
+  const toggle = await screen.findByRole("button", { name: "Show all 4 runs" });
+  expect(screen.queryByText("Manual · completed")).toBeNull();
+  await user.click(toggle);
+  expect(screen.getByText("Manual · completed")).toBeTruthy();
+  await user.click(toggle);
+  expect(screen.queryByText("Manual · completed")).toBeNull();
 });

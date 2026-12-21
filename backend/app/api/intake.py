@@ -326,13 +326,14 @@ async def extract_claims_from_confirmed_document(
                 502,
                 "The Deep model reached its output limit before returning complete claims. "
                 "Your preview is saved. No partial claims were added. Try lower thinking effort "
-                "or another Deep model in Ops → Model connection.",
+                "or another Deep model in Settings → Models & system → Model connection.",
             ) from None
         if exc.error_code == "connect_timeout":
             raise HTTPException(
                 504,
                 "Shortlist timed out connecting to the Deep model provider. Your preview is saved. "
-                "Test the Deep connection in Ops → Model connection before retrying.",
+                "Test the Deep connection in Settings → Models & system → Model connection "
+                "before retrying.",
             ) from None
         if exc.error_code in {"timeout", "http_408", "http_504", "http_522", "http_524"}:
             provider = (
@@ -348,7 +349,8 @@ async def extract_claims_from_confirmed_document(
             raise HTTPException(
                 504,
                 f"{reason} Your reviewed resume is saved. "
-                "Try a lower thinking level or another Deep model in Ops → Model connection, "
+                "Try a lower thinking level or another Deep model in "
+                "Settings → Models & system → Model connection, "
                 "then review and retry.",
             ) from None
         raise HTTPException(

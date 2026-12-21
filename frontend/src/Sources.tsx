@@ -114,20 +114,75 @@ const sections = {
 export function Sources({
   run,
   active = true,
+  models,
   panelId,
   navigate,
 }: {
   run: Run;
   active?: boolean;
+  models?: React.ReactNode;
   panelId?: string;
   navigate?: (path: string) => void;
 }) {
   const [localPanel, setPanel] = useState("boards");
   const panel = navigate
-    ? panelId && Object.hasOwn(sections, panelId)
+    ? panelId &&
+      (Object.hasOwn(sections, panelId) || (models && panelId === "models"))
       ? panelId
       : "boards"
     : localPanel;
+  const [openedSources, keepSources] = useState(panel !== "models");
+  useEffect(() => {
+    if (panel !== "models") keepSources(true);
+  }, [panel]);
+  return (
+    <div className="stack">
+      <div className="section-switch" role="group" aria-label="Settings">
+        {Object.entries(sections).map(([id, name]) => (
+          <button
+            key={name}
+            aria-pressed={panel === id}
+            onClick={() =>
+              navigate ? navigate("/sources/" + id) : setPanel(id)
+            }
+          >
+            {name}
+          </button>
+        ))}
+        {models && navigate && (
+          <button
+            aria-pressed={panel === "models"}
+            onClick={() => navigate("/sources/models")}
+          >
+            Models &amp; system
+          </button>
+        )}
+        {navigate && (
+          <button onClick={() => navigate("/profile/preferences")}>
+            Job preferences
+          </button>
+        )}
+      </div>
+
+      {panel === "models" && models}
+      {(openedSources || panel !== "models") && (
+        <div hidden={panel === "models"}>
+          <SourceSettings run={run} active={active} panel={panel} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SourceSettings({
+  run,
+  active,
+  panel,
+}: {
+  run: Run;
+  active: boolean;
+  panel: string;
+}) {
   const [openedDigest, keepDigest] = useState(panel === "digest");
   useEffect(() => {
     if (panel === "digest") keepDigest(true);
@@ -261,24 +316,6 @@ export function Sources({
   }
   return (
     <div className="stack">
-      <div className="section-switch" role="group" aria-label="Source settings">
-        {Object.entries(sections).map(([id, name]) => (
-          <button
-            key={name}
-            aria-pressed={panel === id}
-            onClick={() =>
-              navigate ? navigate("/sources/" + id) : setPanel(id)
-            }
-          >
-            {name}
-          </button>
-        ))}
-        {navigate && (
-          <button onClick={() => navigate("/profile/preferences")}>
-            Job preferences
-          </button>
-        )}
-      </div>
       <div hidden={panel !== "schedules"}>
         <Discovery
           activePanel={active && panel === "schedules"}

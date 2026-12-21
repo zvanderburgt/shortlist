@@ -123,6 +123,24 @@ it("uses the server challenge to sign in and revokes the session on lock", async
         expanded_roles: {},
         skill_aliases: {},
       });
+    if (path === "/api/digests") {
+      const now = new Date().toISOString();
+      return Response.json({
+        latest: null,
+        next_at: now,
+        preview: {
+          start: now,
+          end: now,
+          matches: 0,
+          new: 0,
+          top: [],
+          tokens: 0,
+          usd: 0,
+          min_fit: 50,
+          fetched: 0,
+        },
+      });
+    }
     if (path.includes("llm-usage"))
       return Response.json({
         daily_cost_usd: "0",

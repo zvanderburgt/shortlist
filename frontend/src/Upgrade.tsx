@@ -85,7 +85,7 @@ export function Upgrade() {
           ) : status.state === "disabled" ? (
             <>
               Host updater is off. Run <code>python3 scripts/updater.py</code>{" "}
-              on the Docker host to enable upgrades from Ops.
+              on the Docker host to enable upgrades from Settings.
             </>
           ) : running ? (
             "Upgrade in progress. Shortlist may go offline briefly. This page will check again automatically."

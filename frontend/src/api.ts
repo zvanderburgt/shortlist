@@ -348,7 +348,7 @@ export async function api<T>(
           : res.status === 429 && !String(detail).includes("ChatGPT")
             ? path === "/connection"
               ? detail || "Test budget reached. Review the limits."
-              : "Model budget reached. Review limits in Ops before trying again."
+              : "Model budget reached. Review limits in Usage before trying again."
             : res.status === 401
               ? "Enter your workspace passcode."
               : detail || "Unable to load workspace. Check the API connection.",

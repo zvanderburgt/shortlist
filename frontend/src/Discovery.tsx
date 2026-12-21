@@ -121,9 +121,9 @@ const fallback: Record<string, string> = {
   timed_out_jobs:
     "Fast skipped jobs that timed out. Choose Rank unranked jobs to retry them.",
   repeated_timeouts:
-    "Fast timed out repeatedly. Check the connection in Ops, then choose Rank unranked jobs to continue.",
+    "Fast timed out repeatedly. Check the connection in Settings, then choose Rank unranked jobs to continue.",
   fast_unavailable:
-    "Fast could not finish scoring. Check the connection in Ops, then choose Rank unranked jobs to continue.",
+    "Fast could not finish scoring. Check the connection in Settings, then choose Rank unranked jobs to continue.",
   profile_changed:
     "Your experience, preferences or scoring settings changed. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
@@ -309,37 +309,14 @@ function ScheduleEditor({
   );
 }
 
-export function Discovery({
-  activePanel,
-  schedule,
-  version,
-  targets,
-  overrides,
-  saveOverrides,
-  save,
-  run,
-}: {
-  schedule: Schedule;
-  version: number;
-  activePanel: boolean;
-  targets: Target[];
-  overrides: Overrides;
-  saveOverrides: (v: Overrides) => void;
-  save: (s: Schedule) => void;
-  run: Run;
-}) {
-  const [chosen, choose] = useState("");
-  const target = targets.find((t) => t.key === chosen);
-  const [draft, edit] = useState(schedule);
+function useActivity(
+  activePanel: boolean,
+  version?: number,
+  schedule?: Schedule,
+) {
   const [activity, set] = useState<Activity>();
   const [failed, fail] = useState(false);
   const [revision, refresh] = useState(0);
-  const changed =
-    draft.recurrence !== schedule.recurrence ||
-    draft.enabled !== schedule.enabled ||
-    draft.at !== schedule.at ||
-    draft.timezone !== schedule.timezone;
-  useUnsaved(changed);
   useEffect(() => {
     if (!activePanel) return;
     const controller = new AbortController();
@@ -372,15 +349,43 @@ export function Discovery({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [
-    revision,
+  }, [revision, activePanel, version, schedule]);
+  return { activity, failed, refresh };
+}
+
+export function Discovery({
+  activePanel,
+  schedule,
+  version,
+  targets,
+  overrides,
+  saveOverrides,
+  save,
+  run,
+}: {
+  schedule: Schedule;
+  version: number;
+  activePanel: boolean;
+  targets: Target[];
+  overrides: Overrides;
+  saveOverrides: (v: Overrides) => void;
+  save: (s: Schedule) => void;
+  run: Run;
+}) {
+  const [chosen, choose] = useState("");
+  const target = targets.find((t) => t.key === chosen);
+  const [draft, edit] = useState(schedule);
+  const { activity, failed, refresh } = useActivity(
     activePanel,
     version,
-    schedule.enabled,
-    schedule.at,
-    schedule.timezone,
-    schedule.recurrence,
-  ]);
+    schedule,
+  );
+  const changed =
+    draft.recurrence !== schedule.recurrence ||
+    draft.enabled !== schedule.enabled ||
+    draft.at !== schedule.at ||
+    draft.timezone !== schedule.timezone;
+  useUnsaved(changed);
   const allowance = activity?.allowance;
   const dollarsLeft = (v: number | null) =>
     v === null ? "Unlimited" : cost(String(v));
@@ -427,7 +432,7 @@ export function Discovery({
         </div>
         {failed ? (
           <div role="alert" className="warning">
-            Couldn’t refresh run history.{" "}
+            Couldn’t refresh discovery status.{" "}
             <button className="secondary" onClick={() => refresh((v) => v + 1)}>
               Retry
             </button>
@@ -460,9 +465,9 @@ export function Discovery({
         )}
         <div className="setting-group">
           <p>
-            Preview saved screening settings in Recent runs without spending
-            Fast requests or changing scores. First use downloads the local
-            model.
+            Preview saved screening settings without spending Fast requests or
+            changing scores. First use downloads the local model. View results
+            in Usage → Discovery runs.
           </p>
           <button
             className="secondary"
@@ -575,7 +580,8 @@ export function Discovery({
               </div>
             ) : (
               <p className="warning">
-                Fast allowance unavailable. Check the saved connection in Ops.
+                Fast allowance unavailable. Check the saved connection in
+                Settings.
               </p>
             ))
           }
@@ -654,260 +660,280 @@ export function Discovery({
           )}
         </div>
       </section>
-      <section className="card stack">
-        <h2>Recent runs</h2>
-        {activity?.runs.length === 0 && (
-          <p>Choose Run now to search your saved sources.</p>
-        )}
-        {activity?.runs.map((r) => (
-          <div key={r.id} className="inset">
-            <div className="spread">
-              <strong>
-                {r.report?.kind === "discovery" && r.report.preview
-                  ? "Screening preview"
-                  : r.trigger === "ranking"
-                    ? "Ranking"
-                    : r.trigger === "manual"
-                      ? "Manual"
-                      : "Scheduled"}{" "}
-                · {r.status}
-              </strong>
-              {date(r.queued_at)}
-            </div>
-            {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
-            {(r.status === "queued" || r.status === "running") &&
-              r.report?.kind === "discovery" &&
-              !r.report.preview &&
-              (r.trigger === "ranking" || r.report.ranking) &&
-              !r.error_code && (
-                <button
-                  className="secondary"
-                  onClick={() =>
-                    run("Stopping ranking", async () => {
-                      await api(
-                        `/sources/runs/${r.id}/stop`,
-                        undefined,
-                        "POST",
-                      );
-                      refresh((v) => v + 1);
-                    })
-                  }
-                >
-                  Stop ranking
-                </button>
-              )}
-            {r.error_code && (
-              <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
-            )}
-            {r.report?.kind === "discovery" && r.report.ranking && (
-              <>
-                {r.report.preview && r.report.ranking.count !== undefined && (
-                  <p>
-                    {r.report.ranking.count} checked ·{" "}
-                    {r.report.ranking.filtered !== undefined &&
-                      `${r.report.ranking.filtered} filtered · `}
-                    {r.report.ranking.opportunity_preview ? (
-                      <>
-                        {r.report.ranking.pending} eligible for opportunity
-                        review before cache checks.{" "}
-                      </>
-                    ) : (
-                      <>
-                        {r.report.ranking.cached} cached ·{" "}
-                        {r.report.ranking.pending} eligible and uncached.{" "}
-                      </>
-                    )}
-                    No Fast requests made.
-                  </p>
-                )}
-                {r.report.ranking.comparison && (
-                  <p>
-                    Compared with the last ranking, initial screening would
-                    exclude {r.report.ranking.comparison.newly_filtered} more
-                    and admit {r.report.ranking.comparison.newly_eligible}{" "}
-                    previously excluded jobs.
-                    {r.report.ranking.comparison.examples.map(
-                      ({ title, reason }, i) => (
-                        <span key={i}>
-                          <br />
-                          {title} · {reason.replaceAll("_", " ")}
-                        </span>
-                      ),
-                    )}
-                  </p>
-                )}
-                {r.report.ranking.sources && (
-                  <details>
-                    <summary>
-                      Initial screening by source ·{" "}
-                      {r.report.ranking.clarification} need clarification
-                    </summary>
-                    {Object.entries(r.report.ranking.sources).map(
-                      ([source, counts]) => (
-                        <p key={source}>
-                          {source}: {counts.checked} unique jobs ·{" "}
-                          {counts.filtered} excluded · {counts.held} held
-                        </p>
-                      ),
-                    )}
-                  </details>
-                )}
-                {r.report.ranking.selected !== undefined && (
-                  <p>
-                    {r.report.ranking.selected} selected ·{" "}
-                    {r.report.ranking.deferred} deferred ·{" "}
-                    {r.report.ranking.requests} distinct inputs before token and
-                    cost checks
-                  </p>
-                )}
-                {r.report.ranking.today_slots !== undefined && (
-                  <p>
-                    Preview uses a fresh day’s request allowance. At preview
-                    time, up to {r.report.ranking.today_slots.toLocaleString()}{" "}
-                    requests remained today.
-                  </p>
-                )}
-                {r.report.ranking.deferred_reasons &&
-                  !!r.report.ranking.deferred && (
-                    <p>
-                      Deferred: {r.report.ranking.deferred_reasons.similarity}{" "}
-                      below cutoff · {r.report.ranking.deferred_reasons.watch}{" "}
-                      Watch excluded ·{" "}
-                      {r.report.ranking.deferred_reasons.budget} over request
-                      allowance
-                    </p>
-                  )}
-                {!!r.report.ranking.top_titles?.length && (
-                  <p>
-                    First in queue: {r.report.ranking.top_titles.join(" · ")}
-                  </p>
-                )}
-                {r.report.ranking.screening_error && (
-                  <p className="warning">
-                    {r.report.ranking.screening_error === "no_roles"
-                      ? "Set target roles in Job Preferences to screen jobs."
-                      : "Local model unavailable. Check the worker’s model download."}{" "}
-                    Using rules order instead.
-                  </p>
-                )}
-                {!r.report.preview && r.report.ranking.count !== undefined && (
-                  <p>
-                    {r.report.ranking.count} checked ·{" "}
-                    {r.report.ranking.filtered !== undefined &&
-                      `${r.report.ranking.filtered} filtered · `}
-                    {r.report.ranking.mode === "opportunity" ? (
-                      <>
-                        {r.report.ranking.computed} reviews ·{" "}
-                        {r.report.ranking.full ?? 0} full ·{" "}
-                        {r.report.ranking.cached} cached ·{" "}
-                        {r.report.ranking.pending} pending
-                        {!!r.report.ranking.raw_chars && (
-                          <>
-                            {" "}
-                            ·{" "}
-                            {Math.round(
-                              100 *
-                                (1 -
-                                  (r.report.ranking.sent_chars ?? 0) /
-                                    r.report.ranking.raw_chars),
-                            )}
-                            % fewer description characters
-                          </>
-                        )}
-                      </>
-                    ) : r.report.ranking.mode === "fast" ? (
-                      `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
-                    ) : r.report.ranking.mode === "off" ? (
-                      "Local rules"
-                    ) : (
-                      "Previous ranking"
-                    )}{" "}
-                    · {r.report.ranking.elapsed_ms} ms total ·{" "}
-                    {r.report.ranking.rules_ms != null && (
-                      <>{r.report.ranking.rules_ms} ms rules</>
-                    )}
-                  </p>
-                )}
-                {r.report.ranking.section_history && (
-                  <p>
-                    {r.report.ranking.section_history.structured_titles ? (
-                      <>
-                        Compared{" "}
-                        {r.report.ranking.section_history.structured_titles}{" "}
-                        distinct titles with structured descriptions
-                        {r.report.ranking.section_history.limited
-                          ? " (sampled)"
-                          : ""}
-                        . Repeated sections ·{" "}
-                        {r.report.ranking.section_history.repeated_sections} ·
-                        Protected by content checks ·{" "}
-                        {r.report.ranking.section_history.protected_sections}.{" "}
-                        This comparison removes no text.
-                      </>
-                    ) : (
-                      "No structured job descriptions available for section comparison."
-                    )}
-                  </p>
-                )}
-                {!!r.report.ranking.exhausted && (
-                  <p className="warning">
-                    {r.report.ranking.exhausted} reviews stopped after repeated
-                    failures. Request a full review from the Inbox to retry.
-                  </p>
-                )}
-                {r.report.ranking.cap && (
-                  <p>
-                    {capNames[r.report.ranking.cap] ?? r.report.ranking.cap}
-                  </p>
-                )}
-                {r.report.resume_daily && (
-                  <p>Daily continuation requested for the next UTC day.</p>
-                )}
-                {r.report.ranking.fallback && (
-                  <p className="warning">
-                    {r.report.ranking.fallback === "no_evidence"
-                      ? "Verify profile claims before running opportunity review."
-                      : (fallback[r.report.ranking.fallback] ??
-                        "Previous ranking was incomplete.")}
-                  </p>
-                )}
-              </>
-            )}
-            {r.trigger === "ranking" ? null : r.report?.kind === "discovery" ? (
-              <details>
-                <summary>
-                  {r.report.new} new · {r.report.seen} found ·{" "}
-                  {r.report.results.length}/{r.report.boards} sources
-                </summary>
-                {r.report.results.map((b, i) => (
-                  <p key={i}>
-                    {b.company === b.source
-                      ? b.source
-                      : b.company + " · " + b.source}{" "}
-                    ·{" "}
-                    {b.excluded
-                      ? "Excluded by current settings"
-                      : b.error
-                        ? b.error.replaceAll("_", " ")
-                        : b.new +
-                          " new of " +
-                          b.seen +
-                          (b.skipped ? " · " + b.skipped + " skipped" : "") +
-                          (b.expired ? " · " + b.expired + " expired" : "")}
-                  </p>
-                ))}
-              </details>
-            ) : (
-              r.report && (
-                <p>
-                  Selection check · {r.report.boards} boards · {r.report.feeds}{" "}
-                  feeds · {r.report.sources.join(", ")}
-                </p>
-              )
-            )}
-          </div>
-        ))}
-      </section>
     </div>
+  );
+}
+
+export function DiscoveryRuns({ run }: { run: Run }) {
+  const { activity, failed, refresh } = useActivity(true);
+  const [expanded, setExpanded] = useState(false);
+  const runs = activity?.runs ?? [];
+  return (
+    <section className="card stack">
+      <h3>Discovery runs</h3>
+      {failed && (
+        <p role="alert">
+          Couldn’t refresh discovery runs.{" "}
+          <button className="secondary" onClick={() => refresh((v) => v + 1)}>
+            Retry
+          </button>
+        </p>
+      )}
+      {!failed && !activity && <p>Loading discovery runs…</p>}
+      {activity?.runs.length === 0 && (
+        <p>
+          No discovery runs yet. Start a search in Settings → Search &
+          schedules.
+        </p>
+      )}
+      {(expanded ? runs : runs.slice(0, 3)).map((r) => (
+        <div key={r.id} className="inset">
+          <div className="spread">
+            <strong>
+              {r.report?.kind === "discovery" && r.report.preview
+                ? "Screening preview"
+                : r.trigger === "ranking"
+                  ? "Ranking"
+                  : r.trigger === "manual"
+                    ? "Manual"
+                    : "Scheduled"}{" "}
+              · {r.status}
+            </strong>
+            {date(r.queued_at)}
+          </div>
+          {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
+          {(r.status === "queued" || r.status === "running") &&
+            r.report?.kind === "discovery" &&
+            !r.report.preview &&
+            (r.trigger === "ranking" || r.report.ranking) &&
+            !r.error_code && (
+              <button
+                className="secondary"
+                onClick={() =>
+                  run("Stopping ranking", async () => {
+                    await api(`/sources/runs/${r.id}/stop`, undefined, "POST");
+                    refresh((v) => v + 1);
+                  })
+                }
+              >
+                Stop ranking
+              </button>
+            )}
+          {r.error_code && (
+            <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
+          )}
+          {r.report?.kind === "discovery" && r.report.ranking && (
+            <>
+              {r.report.preview && r.report.ranking.count !== undefined && (
+                <p>
+                  {r.report.ranking.count} checked ·{" "}
+                  {r.report.ranking.filtered !== undefined &&
+                    `${r.report.ranking.filtered} filtered · `}
+                  {r.report.ranking.opportunity_preview ? (
+                    <>
+                      {r.report.ranking.pending} eligible for opportunity review
+                      before cache checks.{" "}
+                    </>
+                  ) : (
+                    <>
+                      {r.report.ranking.cached} cached ·{" "}
+                      {r.report.ranking.pending} eligible and uncached.{" "}
+                    </>
+                  )}
+                  No Fast requests made.
+                </p>
+              )}
+              {r.report.ranking.comparison && (
+                <p>
+                  Compared with the last ranking, initial screening would
+                  exclude {r.report.ranking.comparison.newly_filtered} more and
+                  admit {r.report.ranking.comparison.newly_eligible} previously
+                  excluded jobs.
+                  {r.report.ranking.comparison.examples.map(
+                    ({ title, reason }, i) => (
+                      <span key={i}>
+                        <br />
+                        {title} · {reason.replaceAll("_", " ")}
+                      </span>
+                    ),
+                  )}
+                </p>
+              )}
+              {r.report.ranking.sources && (
+                <details>
+                  <summary>
+                    Initial screening by source ·{" "}
+                    {r.report.ranking.clarification} need clarification
+                  </summary>
+                  {Object.entries(r.report.ranking.sources).map(
+                    ([source, counts]) => (
+                      <p key={source}>
+                        {source}: {counts.checked} unique jobs ·{" "}
+                        {counts.filtered} excluded · {counts.held} held
+                      </p>
+                    ),
+                  )}
+                </details>
+              )}
+              {r.report.ranking.selected !== undefined && (
+                <p>
+                  {r.report.ranking.selected} selected ·{" "}
+                  {r.report.ranking.deferred} deferred ·{" "}
+                  {r.report.ranking.requests} distinct inputs before token and
+                  cost checks
+                </p>
+              )}
+              {r.report.ranking.today_slots !== undefined && (
+                <p>
+                  Preview uses a fresh day’s request allowance. At preview time,
+                  up to {r.report.ranking.today_slots.toLocaleString()} requests
+                  remained today.
+                </p>
+              )}
+              {r.report.ranking.deferred_reasons &&
+                !!r.report.ranking.deferred && (
+                  <p>
+                    Deferred: {r.report.ranking.deferred_reasons.similarity}{" "}
+                    below cutoff · {r.report.ranking.deferred_reasons.watch}{" "}
+                    Watch excluded · {r.report.ranking.deferred_reasons.budget}{" "}
+                    over request allowance
+                  </p>
+                )}
+              {!!r.report.ranking.top_titles?.length && (
+                <p>First in queue: {r.report.ranking.top_titles.join(" · ")}</p>
+              )}
+              {r.report.ranking.screening_error && (
+                <p className="warning">
+                  {r.report.ranking.screening_error === "no_roles"
+                    ? "Set target roles in Job Preferences to screen jobs."
+                    : "Local model unavailable. Check the worker’s model download."}{" "}
+                  Using rules order instead.
+                </p>
+              )}
+              {!r.report.preview && r.report.ranking.count !== undefined && (
+                <p>
+                  {r.report.ranking.count} checked ·{" "}
+                  {r.report.ranking.filtered !== undefined &&
+                    `${r.report.ranking.filtered} filtered · `}
+                  {r.report.ranking.mode === "opportunity" ? (
+                    <>
+                      {r.report.ranking.computed} reviews ·{" "}
+                      {r.report.ranking.full ?? 0} full ·{" "}
+                      {r.report.ranking.cached} cached ·{" "}
+                      {r.report.ranking.pending} pending
+                      {!!r.report.ranking.raw_chars && (
+                        <>
+                          {" "}
+                          ·{" "}
+                          {Math.round(
+                            100 *
+                              (1 -
+                                (r.report.ranking.sent_chars ?? 0) /
+                                  r.report.ranking.raw_chars),
+                          )}
+                          % fewer description characters
+                        </>
+                      )}
+                    </>
+                  ) : r.report.ranking.mode === "fast" ? (
+                    `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
+                  ) : r.report.ranking.mode === "off" ? (
+                    "Local rules"
+                  ) : (
+                    "Previous ranking"
+                  )}{" "}
+                  · {r.report.ranking.elapsed_ms} ms total ·{" "}
+                  {r.report.ranking.rules_ms != null && (
+                    <>{r.report.ranking.rules_ms} ms rules</>
+                  )}
+                </p>
+              )}
+              {r.report.ranking.section_history && (
+                <p>
+                  {r.report.ranking.section_history.structured_titles ? (
+                    <>
+                      Compared{" "}
+                      {r.report.ranking.section_history.structured_titles}{" "}
+                      distinct titles with structured descriptions
+                      {r.report.ranking.section_history.limited
+                        ? " (sampled)"
+                        : ""}
+                      . Repeated sections ·{" "}
+                      {r.report.ranking.section_history.repeated_sections} ·
+                      Protected by content checks ·{" "}
+                      {r.report.ranking.section_history.protected_sections}.{" "}
+                      This comparison removes no text.
+                    </>
+                  ) : (
+                    "No structured job descriptions available for section comparison."
+                  )}
+                </p>
+              )}
+              {!!r.report.ranking.exhausted && (
+                <p className="warning">
+                  {r.report.ranking.exhausted} reviews stopped after repeated
+                  failures. Request a full review from the Inbox to retry.
+                </p>
+              )}
+              {r.report.ranking.cap && (
+                <p>{capNames[r.report.ranking.cap] ?? r.report.ranking.cap}</p>
+              )}
+              {r.report.resume_daily && (
+                <p>Daily continuation requested for the next UTC day.</p>
+              )}
+              {r.report.ranking.fallback && (
+                <p className="warning">
+                  {r.report.ranking.fallback === "no_evidence"
+                    ? "Verify profile claims before running opportunity review."
+                    : (fallback[r.report.ranking.fallback] ??
+                      "Previous ranking was incomplete.")}
+                </p>
+              )}
+            </>
+          )}
+          {r.trigger === "ranking" ? null : r.report?.kind === "discovery" ? (
+            <details>
+              <summary>
+                {r.report.new} new · {r.report.seen} found ·{" "}
+                {r.report.results.length}/{r.report.boards} sources
+              </summary>
+              {r.report.results.map((b, i) => (
+                <p key={i}>
+                  {b.company === b.source
+                    ? b.source
+                    : b.company + " · " + b.source}{" "}
+                  ·{" "}
+                  {b.excluded
+                    ? "Excluded by current settings"
+                    : b.error
+                      ? b.error.replaceAll("_", " ")
+                      : b.new +
+                        " new of " +
+                        b.seen +
+                        (b.skipped ? " · " + b.skipped + " skipped" : "") +
+                        (b.expired ? " · " + b.expired + " expired" : "")}
+                </p>
+              ))}
+            </details>
+          ) : (
+            r.report && (
+              <p>
+                Selection check · {r.report.boards} boards · {r.report.feeds}{" "}
+                feeds · {r.report.sources.join(", ")}
+              </p>
+            )
+          )}
+        </div>
+      ))}
+      {runs.length > 3 && (
+        <button
+          className="secondary"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Show latest 3 runs" : `Show all ${runs.length} runs`}
+        </button>
+      )}
+    </section>
   );
 }

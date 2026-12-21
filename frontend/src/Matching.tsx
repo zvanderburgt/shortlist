@@ -219,7 +219,8 @@ export function Matching({
               </div>
               <p>
                 Unlimited removes only that discovery cap. Fast still stops at
-                80% of each workspace limit set in Ops → Model connection.
+                80% of each workspace limit set in Settings → Models &amp;
+                system → Model connection.
               </p>
 
               <div className="setting-warning">

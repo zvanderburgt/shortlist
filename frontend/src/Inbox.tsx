@@ -641,7 +641,7 @@ export function Inbox({
             "No dismissed jobs."
           ) : fitFilter === "all" ? (
             score ? (
-              "Your inbox is empty. Run discovery in Sources to find more jobs."
+              "Your inbox is empty. Run discovery in Settings → Search & schedules to find more jobs."
             ) : (
               "Your inbox is empty."
             )
