@@ -52,6 +52,7 @@ async def get_llm_usage(
             "extract_jd",
             "tailor_resume",
             "match_skills",
+            "discovery_opportunity",
         } and item.prompt_version in {
             "v1",
             "v2",

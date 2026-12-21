@@ -193,6 +193,7 @@ class LlmBudgetLedger:
                             "discovery_jd:repair",
                             "discovery_skills",
                             "discovery_skills:repair",
+                            "discovery_opportunity",
                         ]
                     ),
                     LlmRun.created_at >= start,
@@ -306,6 +307,12 @@ class LlmBudgetLedger:
                     config = (
                         await session.scalar(select(User.matching).where(User.id == user_id)) or {}
                     )
+                if task_type.startswith("discovery_opportunity") and (
+                    not self._discovery
+                    or config.get("opportunity_review") is not True
+                    or config.get("mode") != "fast"
+                ):
+                    raise BudgetExceededError("consent", "Opportunity review disabled.")
                 if task_type.split(":")[0] in {"match_skills", "discovery_skills"} and (
                     config.get("related_experience") is not True
                     or (self._discovery and config.get("mode") != "fast")

@@ -240,3 +240,60 @@ def test_preferred_years_preserve_the_minimum_and_share_the_skill():
                 posting, CandidateProfileUpdateRequest(), [claim("a", "React", dates)]
             )
             assert (result["required"]["ratio"], result["preferred"]["ratio"]) == expected
+
+
+def test_full_stack_alternatives_and_examples_use_verified_evidence_once():
+    role = "2+ years as a full stack developer"
+    framework = "JS frameworks (e.g. React, Redux, Typescript, Material UI)"
+    language = "Ruby(RoR), Javascript/Typescript, or Go"
+    database = "relational databases like SQL and MySQL"
+    posting = job([role, framework, language, database, "key-value stores"])
+    evidence = [
+        claim("role", "Full-stack software engineer"),
+        claim("ui", "Built a React/TypeScript frontend"),
+        claim("db", "Designed a SQL Server schema"),
+        claim("other", "Redis and Go", verified=False),
+    ]
+    result = baseline(posting, CandidateProfileUpdateRequest(), evidence)
+    assert result["required"] == {
+        "matches": {framework: ["ui"], language: ["ui"], database: ["db"]},
+        "partial": {role: ["role"]},
+        "gaps": ["key-value stores"],
+        "ratio": 0.7,
+    }
+    evidence[0].date_range = "2021-2023"
+    assert baseline(posting, CandidateProfileUpdateRequest(), evidence)["qualification"] == 80
+
+
+def test_category_evidence_is_directional_and_preserves_conjunctions():
+    required = [
+        "MySQL",
+        "React",
+        "JavaScript frameworks",
+        "relational databases like SQL and MySQL and key-value stores",
+        "Ruby, TypeScript and Go",
+        "CI/CD",
+    ]
+    evidence = [claim("a", "SQL Server, TypeScript, CI, no React")]
+    result = baseline(job(required), CandidateProfileUpdateRequest(), evidence)
+    assert result["required"]["gaps"] == required
+
+
+def test_framework_examples_do_not_exclude_other_frameworks_or_pool_language_years():
+    framework = "JS frameworks (e.g. React or Angular)"
+    language = "2 years of Ruby, JavaScript/TypeScript or Go"
+    evidence = [
+        claim("a", "Vue.js and TypeScript", "2020-2021"),
+        claim("b", "Go", "2021-2022"),
+    ]
+    result = baseline(job([framework, language]), CandidateProfileUpdateRequest(), evidence)
+    assert result["required"]["matches"] == {framework: ["a"]}
+    assert result["required"]["partial"] == {language: ["a", "b"]}
+
+
+def test_shared_role_suffix_does_not_make_a_discipline_a_role():
+    role = "8+ years as an Engineering or Technical Program Manager"
+    result = baseline(
+        job([role]), CandidateProfileUpdateRequest(), [claim("a", "Engineering", "2010-2020")]
+    )
+    assert result["required"]["gaps"] == [role]

@@ -47,6 +47,7 @@ it("opts into Fast with discovery limits and allows switching back to local", as
       daily_usd: null,
       semantic: true,
       related_experience: true,
+      opportunity_review: false,
       screening: "balanced",
       rescue: true,
       newest: false,

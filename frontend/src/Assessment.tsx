@@ -22,6 +22,7 @@ export function Rating({
             ? "Not enough information to assess qualifications"
             : `Qualification · ${assessment.qualification}/100`}
         </strong>
+        <small>Qualification measures evidence for the required skills.</small>
         <small>Preference fit · {assessment.preference_fit}/100</small>
         {assessment.qualification !== null && (
           <small>

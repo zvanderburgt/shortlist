@@ -129,6 +129,28 @@ class ManualJob(Facts):
 
 
 class SourcePosting(ManualJob):
+    description_blocks: str | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def retain_structure(cls, data):
+        if not isinstance(data, dict) or not isinstance(data.get("description"), str):
+            return data
+        value = unicodedata.normalize("NFKC", html.unescape(data["description"]))
+        if "<" in value:
+            soup = BeautifulSoup(value, "html.parser")
+            for tag in soup(["script", "style", "template", "noscript", "iframe", "svg", "head"]):
+                tag.decompose()
+            for tag in soup(["p", "li", "br", "h1", "h2", "h3", "h4", "div", "section", "tr"]):
+                tag.insert_before("\n")
+                tag.insert_after("\n")
+            value = soup.get_text(" ")
+        value = "".join(
+            " " if c != "\n" and unicodedata.category(c).startswith("C") else c for c in value
+        )
+        blocks = "\n".join(" ".join(line.split()) for line in value.splitlines() if line.strip())
+        return dict(data, description_blocks=blocks if "\n" in blocks else None)
+
     # Keep provider-only fields out of the manual scoring request.
     expires_at: datetime | None = Field(default=None, exclude=True)
     source_metadata: dict = Field(default_factory=dict, exclude=True)

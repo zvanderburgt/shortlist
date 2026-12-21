@@ -87,8 +87,8 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0022_skill_evidence"]
-    assert script.get_revision(heads[0]).down_revision == "0021_search_secret"
+    assert heads == ["0023_opportunities"]
+    assert script.get_revision(heads[0]).down_revision == "0022_skill_evidence"
     assert script.get_revision("0020_career_record").down_revision == "0019_fast_discovery"
     assert script.get_revision("0019_fast_discovery").down_revision == "0018_application_state"
     assert script.get_revision("0018_application_state").down_revision == "0017_dayforce_progress"

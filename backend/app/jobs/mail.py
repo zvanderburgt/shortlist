@@ -97,6 +97,8 @@ def unseal(settings, user):
 def append_items(lines, items):
     for item in items:
         rating = f"{item['fit']}/100" if item["fit"] is not None else "Fast pending"
+        if item.get("tier"):
+            rating = f"Opportunity · {item['tier'].title()}"
         if item.get("held"):
             rating = "Needs clarification"
         elif item.get("provisional"):

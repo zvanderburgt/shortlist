@@ -41,6 +41,8 @@ type Activity = {
           resume_daily?: boolean;
           ranking?: {
             top_titles?: string[];
+            opportunity_preview?: boolean;
+            exhausted?: number;
             clarification?: number;
             sources?: Record<
               string,
@@ -67,6 +69,15 @@ type Activity = {
             mode?: string;
             pending?: number;
             cached?: number;
+            raw_chars?: number;
+            sent_chars?: number;
+            section_history?: {
+              structured_titles: number;
+              repeated_sections: number;
+              protected_sections: number;
+              limited: boolean;
+            };
+            full?: number;
             computed?: number;
             elapsed_ms?: number;
             rules_ms?: number;
@@ -669,8 +680,18 @@ export function Discovery({
                   {r.report.ranking.count} checked ·{" "}
                   {r.report.ranking.filtered !== undefined &&
                     `${r.report.ranking.filtered} filtered · `}
-                  {r.report.ranking.cached} cached · {r.report.ranking.pending}{" "}
-                  eligible and uncached. No Fast requests made.
+                  {r.report.ranking.opportunity_preview ? (
+                    <>
+                      {r.report.ranking.pending} eligible for opportunity review
+                      before cache checks.{" "}
+                    </>
+                  ) : (
+                    <>
+                      {r.report.ranking.cached} cached ·{" "}
+                      {r.report.ranking.pending} eligible and uncached.{" "}
+                    </>
+                  )}
+                  No Fast requests made.
                 </p>
               )}
               {r.report.ranking.comparison && (
@@ -745,13 +766,64 @@ export function Discovery({
                   {r.report.ranking.count} checked ·{" "}
                   {r.report.ranking.filtered !== undefined &&
                     `${r.report.ranking.filtered} filtered · `}
-                  {r.report.ranking.mode === "fast"
-                    ? `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
-                    : r.report.ranking.mode === "off"
-                      ? "Local rules"
-                      : "Previous ranking"}{" "}
+                  {r.report.ranking.mode === "opportunity" ? (
+                    <>
+                      {r.report.ranking.computed} reviews ·{" "}
+                      {r.report.ranking.full ?? 0} full ·{" "}
+                      {r.report.ranking.cached} cached ·{" "}
+                      {r.report.ranking.pending} pending
+                      {!!r.report.ranking.raw_chars && (
+                        <>
+                          {" "}
+                          ·{" "}
+                          {Math.round(
+                            100 *
+                              (1 -
+                                (r.report.ranking.sent_chars ?? 0) /
+                                  r.report.ranking.raw_chars),
+                          )}
+                          % fewer description characters
+                        </>
+                      )}
+                    </>
+                  ) : r.report.ranking.mode === "fast" ? (
+                    `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
+                  ) : r.report.ranking.mode === "off" ? (
+                    "Local rules"
+                  ) : (
+                    "Previous ranking"
+                  )}{" "}
                   · {r.report.ranking.elapsed_ms} ms total ·{" "}
-                  {r.report.ranking.rules_ms} ms rules
+                  {r.report.ranking.rules_ms != null && (
+                    <>{r.report.ranking.rules_ms} ms rules</>
+                  )}
+                </p>
+              )}
+              {r.report.ranking.section_history && (
+                <p>
+                  {r.report.ranking.section_history.structured_titles ? (
+                    <>
+                      Compared{" "}
+                      {r.report.ranking.section_history.structured_titles}{" "}
+                      distinct titles with structured descriptions
+                      {r.report.ranking.section_history.limited
+                        ? " (sampled)"
+                        : ""}
+                      . Repeated sections ·{" "}
+                      {r.report.ranking.section_history.repeated_sections} ·
+                      Protected by content checks ·{" "}
+                      {r.report.ranking.section_history.protected_sections}.{" "}
+                      This comparison removes no text.
+                    </>
+                  ) : (
+                    "No structured job descriptions available for section comparison."
+                  )}
+                </p>
+              )}
+              {!!r.report.ranking.exhausted && (
+                <p className="warning">
+                  {r.report.ranking.exhausted} reviews stopped after repeated
+                  failures. Request a full review from the Inbox to retry.
                 </p>
               )}
               {r.report.ranking.cap && (
@@ -762,8 +834,10 @@ export function Discovery({
               )}
               {r.report.ranking.fallback && (
                 <p className="warning">
-                  {fallback[r.report.ranking.fallback] ??
-                    "Previous ranking was incomplete."}
+                  {r.report.ranking.fallback === "no_evidence"
+                    ? "Verify profile claims before running opportunity review."
+                    : (fallback[r.report.ranking.fallback] ??
+                      "Previous ranking was incomplete.")}
                 </p>
               )}
             </>

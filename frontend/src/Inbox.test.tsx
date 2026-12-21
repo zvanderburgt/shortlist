@@ -429,3 +429,47 @@ it("filters Dayforce and keeps provider evidence outside manual scoring", async 
   await user.click(screen.getByRole("button", { name: "Score with Fast" }));
   expect(score).toHaveBeenCalledWith(posting);
 });
+
+it("shows opportunity evidence and allows requesting a full review below the preferred tier", async () => {
+  const user = userEvent.setup();
+  const load = vi.fn(async (_url: string, options: RequestInit) => {
+    if (options.method === "POST") return Response.json({ id: "queued" });
+    return Response.json({
+      run_active: false,
+      opportunity_pending: 1,
+      items: [
+        {
+          id: "abc",
+          fit: 25,
+          posting: { title: "Developer", url: "https://example.com/role" },
+          last_seen: "2026-01-01",
+          fit_detail: {
+            mode: "opportunity",
+            opportunity: {
+              tier: "unclear",
+              depth: "initial",
+              reason: "Check product scope",
+              passage: "Build APIs",
+              concern: "SDK ownership",
+            },
+          },
+        },
+      ],
+    });
+  });
+  vi.stubGlobal("fetch", load);
+  render(<Inbox />);
+  await screen.findByText("Check product scope");
+  screen.getByText(/1 awaiting opportunity review/);
+  expect(screen.queryByText(/25\/100/)).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "Request full review with Fast" }),
+  );
+  expect(
+    load.mock.calls.some(
+      ([url, opts]) =>
+        url === "/api/sources/listings/abc/opportunity" &&
+        opts.method === "POST",
+    ),
+  ).toBe(true);
+});

@@ -20,6 +20,7 @@ class DiscoveryScoring(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mode: Literal["off", "fast"]
     related_experience: bool = Field(default=False, strict=True)
+    opportunity_review: bool = Field(default=False, strict=True)
     semantic: bool = False
     screening: Literal["broad", "balanced", "strict"] = "balanced"
     rescue: bool = True

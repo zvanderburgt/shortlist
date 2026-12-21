@@ -712,6 +712,52 @@ qualification. Preferred coverage and preference fit break ties. For example,
 list. With no requirements the app reports insufficient information. Discovery
 rounds the displayed fit to whole points.
 
+The local scorer counts a list such as “Ruby, JavaScript/TypeScript, or Go”
+as one requirement. It recognizes common JavaScript frameworks and relational
+databases when the posting asks for the category. For example, SQL Server
+covers “relational databases” while a specific MySQL requirement still needs
+MySQL evidence. An undated full-stack role earns half credit toward a minimum
+number of years. Full credit requires enough verified, dated experience.
+
+#### Opportunity review (experimental)
+
+In **Discovery scoring**, select **Fast** and enable **Review eligible jobs
+in batches with Fast**. Review the consent and budget, save, then use
+**Rank existing jobs**. The switch starts off. Turning it off clears the
+opportunity results. Rerank to restore estimates or standard Fast scores.
+
+This option sends your Fast provider the title, company, compressed posting
+and selected verified claim text with temporary numbers. Within a batch, jobs
+from the same employer can reference a single copy of an identical passage.
+The worker checks that each description reconstructs exactly before sharing.
+Full reviews include
+the original posting and a larger selection of verified evidence. Check the
+text of your verified claims for sensitive information before enabling it.
+Contact and private-note filters are best effort. The related-experience switch
+is separate and still controls matching for manual applications.
+
+With opportunity review enabled, choose **Preview screening** under **Search
+& schedules** and check **Recent runs**. The preview compares structured
+sections across previously discovered, available jobs from the same employer
+without using Fast requests. A match needs five other distinct titles and
+at least 40% of the other sampled titles. The report shows how many repeated
+sections the content checks protect. This comparison never deletes text.
+
+The worker rotates older jobs into the queue even when their terminology
+differs from your résumé. Configured exclusions still apply. Keep **Include
+Watch jobs** checked to review jobs with weak stack overlap or unresolved
+eligibility. Semantic cutoffs have no effect in this mode. Pending work stays
+visible. Daily continuation requires its own opt-in. The existing request,
+token and spend caps apply, so a job may expire before review.
+
+Each five initial results fund one automatic full review within the same
+limits. You can also choose **Request full review with Fast** in the Inbox.
+The recommendation includes a passage and, when available, a verified claim.
+The minimum fit filter and digest use Strong 100, Good 75, Stretch 50, Unclear
+25 and Weak 0 as ordering values. These are tiers, not probabilities. Full
+reviews replace initial results. Application scoring and tailoring continue
+to use the original posting. See the [plan and evaluation](docs/opportunity-ranking.md).
+
 #### Match transferable skills with Fast
 
 Enable **Discovery scoring → Related experience → Match transferable skills

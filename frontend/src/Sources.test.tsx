@@ -177,6 +177,12 @@ it("explains the remaining workspace allowance and preview deferrals", async () 
               results: [],
               ranking: {
                 count: 20,
+                section_history: {
+                  structured_titles: 12,
+                  repeated_sections: 8,
+                  protected_sections: 6,
+                  limited: false,
+                },
                 filtered: 2,
                 cached: 0,
                 pending: 18,
@@ -208,6 +214,9 @@ it("explains the remaining workspace allowance and preview deferrals", async () 
   );
   await screen.findByText(/Up to 3 requests left/);
   expect(screen.getByText(/Not enough tokens/)).toBeTruthy();
+  expect(
+    screen.getByText(/Repeated sections · 8.*content checks · 6/),
+  ).toBeTruthy();
   expect(
     screen.getByText(
       /1 below cutoff.*2 Watch excluded.*3 over request allowance/,

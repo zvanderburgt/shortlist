@@ -14,7 +14,7 @@ import httpx
 
 from app.jobs.dayforce import fetch_board, timestamp
 from app.jobs.feeds import Feed, parse_feed
-from app.jobs.schemas import ManualJob, SourcePosting
+from app.jobs.schemas import SourcePosting
 from app.jobs.search import fetch_search
 from app.jobs.sources import (
     Board,
@@ -271,8 +271,7 @@ def parse(board: Board, data):
                     .replace(" ", "")
                 )
                 link = (
-                    _same_host_https(row.get("url"), board.url)
-                    or f"{board.url}/en/postings/{key}"
+                    _same_host_https(row.get("url"), board.url) or f"{board.url}/en/postings/{key}"
                 )
             else:
                 title = row["title"]
@@ -294,7 +293,7 @@ def parse(board: Board, data):
             locations = list(
                 dict.fromkeys(p.strip() for p in labels if isinstance(p, str) and p.strip())
             )
-            model = SourcePosting if expires_at is not None else ManualJob
+            model = SourcePosting
             kwargs = {"expires_at": expires_at} if expires_at is not None else {}
             jobs[key] = model(
                 posted_at=posted_date(posted),

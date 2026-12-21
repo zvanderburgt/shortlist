@@ -9,7 +9,7 @@ from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, Depends, HTTPException, Query
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
@@ -254,6 +254,7 @@ async def clear_listings(
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
     if await active_run(db, owner):
         raise HTTPException(409, "Wait for discovery and ranking to finish, then try again.")
+    (await db.get(User, owner)).opportunity_state = None
     for model in (ListingReview, ListingGap, DiscoveryExtraction, Listing):
         await db.execute(delete(model).where(model.user_id == owner))
     await db.commit()
@@ -341,10 +342,48 @@ async def save_matching(
     db: AsyncSession = Depends(get_db),
 ):
     row = await db.get(User, user.id, with_for_update=True, populate_existing=True)
+    if not body.opportunity_review or body.mode != "fast":
+        row.opportunity_state = None
+        if (row.matching or {}).get("opportunity_review"):
+            await db.execute(
+                update(Listing)
+                .where(
+                    Listing.user_id == row.id,
+                    Listing.fit_detail["mode"].as_string() == "opportunity",
+                )
+                .values(fit=None, fit_detail=None)
+            )
     row.matching = body.model_dump(mode="json")
     row.embedding_secret = None
     await db.commit()
     return body
+
+
+@router.post("/listings/{listing_id}/opportunity", status_code=202)
+async def full_review(
+    listing_id: uuid.UUID,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
+    config = preferences(owner.matching)
+    if config.mode != "fast" or not config.opportunity_review:
+        raise HTTPException(409, "Enable opportunity review first.")
+    if await active_run(db, owner.id):
+        raise HTTPException(409, "Wait for the active ranking to finish.")
+    row = await db.scalar(
+        select(Listing).where(
+            Listing.id == listing_id,
+            Listing.user_id == owner.id,
+            Listing.available(datetime.now(UTC)),
+        )
+    )
+    if not row or (row.fit_detail or {}).get("mode") != "opportunity":
+        raise HTTPException(404, "Eligible posting not found.")
+    run = await queue_run(db, owner, "ranking", datetime.now(UTC))
+    run.report = {**run.report, "ranking_progress": {"manual_review": str(listing_id)}}
+    await db.commit()
+    return {"id": run.id}
 
 
 @router.post("/rank", status_code=202)
@@ -368,6 +407,7 @@ async def rank_existing(
 async def stop_ranking(
     run_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
+    owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
     run = await db.scalar(
         select(DiscoveryRun)
         .where(
@@ -379,6 +419,10 @@ async def stop_ranking(
     )
     if not run or (run.trigger != "ranking" and not (run.report or {}).get("ranking")):
         raise HTTPException(409, "No active ranking to stop.")
+    if owner.opportunity_state:
+        owner.opportunity_state = {
+            k: v for k, v in owner.opportunity_state.items() if k != "resume_after"
+        }
     if run.status == "queued":
         report = dict(run.report or {})
         report.pop("ranking_progress", None)

@@ -6,7 +6,7 @@ from xml.etree.ElementTree import ParseError
 
 from defusedxml.ElementTree import fromstring
 
-from app.jobs.schemas import ManualJob
+from app.jobs.schemas import SourcePosting
 from app.jobs.sources import posted_date, salary_fields
 
 
@@ -60,7 +60,7 @@ def parse_feed(feed: Feed, body: bytes):
             )
             location = ", ".join(places)
             ns = f"{{{HIMALAYAS_NS}}}" if feed.name == "Himalayas" else ""
-            job = ManualJob(
+            job = SourcePosting(
                 posted_at=posted_date(item.findtext("pubDate")),
                 locations=places,
                 **salary_fields(

@@ -215,7 +215,7 @@ async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]
     for owner in due_owners:
         await collect_due(db, owner, now)
     await db.flush()
-    # Only the latest non-preview run can request a next-day continuation.
+    # Opportunity work persists across unrelated runs and does not depend on fit.
     for owner in await db.scalars(
         select(User)
         .where(
@@ -224,6 +224,15 @@ async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]
         )
         .with_for_update(skip_locked=True)
     ):
+        if (owner.matching or {}).get("opportunity_review"):
+            state = dict(owner.opportunity_state or {})
+            due = state.get("resume_after")
+            if due and due < now.date().isoformat():
+                run = await queue_run(db, owner, "ranking", now, unranked_only=True)
+                if run.trigger == "ranking" and (run.report or {}).get("unranked_only"):
+                    state.pop("resume_after")
+                    owner.opportunity_state = state
+            continue
         latest = await db.scalar(
             select(DiscoveryRun)
             .where(
@@ -502,7 +511,7 @@ async def check_sources(ctx, run_id: str):
                 ) or (
                     ranking.get("overflow") and ranking.get("fallback") in (None, "skipped_jobs")
                 ):
-                    report["resume_daily"] = bool(
+                    report["resume_daily"] = not ranking.get("manual") and bool(
                         await db.scalar(
                             select(User.matching["resume_daily"].as_boolean()).where(
                                 User.id == owner
@@ -598,6 +607,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
     for key, job in fetched.items():
         identity = job.identity()
         values = dict(
+            description_blocks=getattr(job, "description_blocks", None),
             posting=job.model_dump(mode="json", exclude_none=True),
             canonical_url_hash=identity,
             last_seen_at=now,

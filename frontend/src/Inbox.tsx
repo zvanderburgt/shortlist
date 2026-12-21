@@ -37,6 +37,7 @@ const defaults = {
 };
 type Evidence = { id: string; context: string; text: string; alias: boolean };
 type Page = {
+  opportunity_pending?: number;
   run_active: boolean;
   total?: number;
   more: boolean;
@@ -72,6 +73,14 @@ type Page = {
     fit?: number | null;
     queued?: boolean;
     fit_detail?: {
+      opportunity?: {
+        tier: string;
+        reason: string;
+        concern: string;
+        passage: string;
+        claim_id?: string;
+        depth: "initial" | "full";
+      };
       lowered_for?: string;
       rules: number;
       filters: string[];
@@ -568,6 +577,17 @@ export function Inbox({
           </button>
         )}
       </div>
+      {!!data?.opportunity_pending && (
+        <p className="info">
+          {data.opportunity_pending} awaiting opportunity review.{" "}
+          <button
+            className="secondary"
+            onClick={() => filter({ fit: "pending", min_fit: "" })}
+          >
+            Show pending jobs
+          </button>
+        </p>
+      )}
       {error && (
         <p role="alert" className="warning">
           {error}
@@ -717,19 +737,92 @@ export function Inbox({
                       {pendingLabel(detail, queued)}
                     </span>
                   )}
-                  <Rating
-                    fit={fit}
-                    discovery={detail?.mode === "fast" ? "fast" : "estimate"}
-                    assessment={
-                      detail?.mode === "fast" &&
-                      detail.assessment &&
-                      "qualification" in detail.assessment
-                        ? detail.assessment
-                        : undefined
-                    }
-                  />
+                  {detail?.mode === "opportunity" ? (
+                    <span className="status-pill capitalize">
+                      {detail.opportunity
+                        ? detail.opportunity.tier +
+                          " · " +
+                          detail.opportunity.depth +
+                          " review"
+                        : detail.deferred
+                          ? "Automatic review off"
+                          : detail.retry
+                            ? "Review incomplete"
+                            : "Awaiting review"}
+                    </span>
+                  ) : (
+                    <Rating
+                      fit={fit}
+                      discovery={detail?.mode === "fast" ? "fast" : "estimate"}
+                      assessment={
+                        detail?.mode === "fast" &&
+                        detail.assessment &&
+                        "qualification" in detail.assessment
+                          ? detail.assessment
+                          : undefined
+                      }
+                    />
+                  )}
                 </div>
               </div>
+              {detail?.mode === "opportunity" && (
+                <div className="stack">
+                  {detail.opportunity && (
+                    <>
+                      <p>{detail.opportunity.reason}</p>
+                      {detail.opportunity.concern && (
+                        <p>
+                          <strong>Worth checking</strong> ·{" "}
+                          {detail.opportunity.concern}
+                        </p>
+                      )}
+                      <details>
+                        <summary>Review evidence</summary>
+                        <p>Posting · {detail.opportunity.passage}</p>
+                        {detail.opportunity.claim_id && (
+                          <p>
+                            Verified experience ·{" "}
+                            {claims?.find(
+                              (c) =>
+                                c.verified_by_user &&
+                                c.id === detail.opportunity?.claim_id,
+                            )?.claim_text ??
+                              "Review your current profile and rerank."}
+                          </p>
+                        )}
+                      </details>
+                    </>
+                  )}
+                  {detail.opportunity?.depth !== "full" &&
+                    !expired &&
+                    view !== "dismissed" && (
+                      <button
+                        className="secondary"
+                        disabled={pending || data.run_active}
+                        onClick={async () => {
+                          wait(true);
+                          report("");
+                          try {
+                            await api(
+                              "/sources/listings/" + id + "/opportunity",
+                              undefined,
+                              "POST",
+                            );
+                            refresh((v) => v + 1);
+                          } catch {
+                            report(
+                              "Couldn’t queue a full review. Check opportunity settings and active runs.",
+                            );
+                          } finally {
+                            wait(false);
+                          }
+                        }}
+                      >
+                        Request full review with Fast
+                      </button>
+                    )}
+                </div>
+              )}
               {possible_package && !external_package && !package_built && (
                 <p className="warning">
                   Possible external package · Check the company and title before
@@ -834,11 +927,13 @@ export function Inbox({
                   {detail && (
                     <div className="info">
                       <strong>
-                        {detail.mode === "fast"
-                          ? "Fast assessment"
-                          : detail.mode === "pending"
-                            ? pendingLabel(detail, queued)
-                            : "Provisional estimate"}{" "}
+                        {detail.mode === "opportunity"
+                          ? "Opportunity review"
+                          : detail.mode === "fast"
+                            ? "Fast assessment"
+                            : detail.mode === "pending"
+                              ? pendingLabel(detail, queued)
+                              : "Provisional estimate"}{" "}
                         · Profile v{detail.profile_version}
                       </strong>
                       {!!detail.filters?.length && (

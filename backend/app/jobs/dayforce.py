@@ -106,6 +106,7 @@ class Progress:
             key: dict(
                 job.model_dump(mode="json"),
                 source_metadata=job.source_metadata,
+                description_blocks=job.description_blocks,
                 expires_at=job.expires_at.isoformat() if job.expires_at else None,
             )
             for key, job in self.jobs.items()

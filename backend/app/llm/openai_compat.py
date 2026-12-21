@@ -246,7 +246,7 @@ class OpenAICompatClient:
             and not cfg.plan_slot
             and is_go_deepseek_flash(cfg.llm_base_url, model_id)
             and task_type.removesuffix(":repair")
-            in {"connection_test", "extract_jd", "match_skills"}
+            in {"connection_test", "extract_jd", "match_skills", "discovery_opportunity"}
         ):
             mode = "disabled"
         grant = None
@@ -684,7 +684,7 @@ class OpenAICompatClient:
 
                 if error_code == "output_limit":
                     raise StructuredOutputError("Model reached output limit", error_code=error_code)
-                if pass_idx == 0 and task_type != "connection_test":
+                if pass_idx == 0 and task_type not in {"connection_test", "discovery_opportunity"}:
                     repair_used = True
                     current_messages = [
                         *messages,

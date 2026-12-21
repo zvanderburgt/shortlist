@@ -57,6 +57,9 @@ _YEARS = re.compile(
 
 def _normalize(text: str) -> str:
     text = " ".join(text.casefold().replace("’", "'").split())
+    text = re.sub(
+        r"\bfull[- ]stack(?: software)? (?:developer|engineer)\b", "full stack developer", text
+    )
     text = re.sub(r"\b(bachelor|master)(?:'?s(?: degree)?| degree)\b", r"\1 degree", text)
     text = re.sub(r"\bb\.?sc\b\.?|\bbachelor of science\b", "bachelor degree", text)
     return re.sub(r"\bm\.?sc\b\.?|\bmaster of science\b", "master degree", text)
@@ -72,13 +75,70 @@ def split_duration(text: str) -> tuple[str, int]:
     return text, years
 
 
+# A specific tool can establish a broad requirement, never the reverse.
+_CATEGORIES = {
+    "javascript framework": ("react", "angular", "vue", "vue.js", "svelte", "next.js"),
+    "relational database": (
+        "sql server",
+        "mysql",
+        "postgresql",
+        "sqlite",
+        "mariadb",
+        "oracle database",
+    ),
+}
+_EXAMPLES = {
+    "javascript framework": {"redux", "typescript", "material ui"},
+    "relational database": {"sql"},
+}
+
+
+def _category(text: str) -> str:
+    match = re.fullmatch(
+        r"(js framework|javascript framework|relational database)s?"
+        r"(?: \(e\.g\.,? (.+)\)| (?:like|such as) (.+))?",
+        text,
+    )
+    if not match:
+        return text
+    category = match[1].replace("js framework", "javascript framework")
+    examples = match[2] or match[3]
+    if examples:
+        # Do not discard a second obligation following the examples.
+        terms = re.split(r", (?:and |or )?| and | or ", examples)
+        if not set(terms) <= set(_CATEGORIES[category]) | _EXAMPLES[category]:
+            return text
+    return category
+
+
+def _alternatives(text: str) -> frozenset[str]:
+    category = _category(text)
+    if category in _CATEGORIES:
+        return frozenset([category])
+    # Only expand comma lists of short technology names with an explicit final OR.
+    if re.fullmatch(r"(?:[\w.+#/-]+(?:\(\w+\))?, )+[\w.+#/-]+,? or [\w.+#/-]+", text):
+        text = re.sub(r", (?:or )?", " or ", text)
+    options = set()
+    for term in text.split(" or "):
+        if term in {"javascript/typescript", "typescript/javascript"}:
+            options.update(("javascript", "typescript"))
+        elif term in {"js/ts", "ts/js"}:
+            options.update(("js", "ts", "javascript", "typescript"))
+        else:
+            options.add(_category(term))
+    return frozenset(options)
+
+
 def requirement(item: str) -> tuple[frozenset[str], int]:
     text, years = split_duration(_normalize(item))
     text = re.sub(r"^(?:experience (?:in|with)|proficiency in|knowledge of) ", "", text)
     if years:
         text = text.removesuffix(" experience")
-    options = frozenset(re.split(r"\s+or\s+", text))
-    return options, years
+        # In "as an engineering or technical program manager", engineering
+        # alone is not a role.
+        if " or " not in text:
+            text = re.sub(r"^as (?:an? )?", "", text)
+    return _alternatives(text), years
 
 
 def qualification_coverage(required, preferred, skill_aliases, claims, *, components=False):
@@ -104,11 +164,16 @@ def qualification_coverage(required, preferred, skill_aliases, claims, *, compon
 
     def match(key, years):
         ids, months = set(), set()
+        terms = set(names.get(key, [key]))
+        if key in _CATEGORIES:
+            terms.add(key + "s")
+            if key == "javascript framework":
+                terms.update(("js framework", "js frameworks"))
+        for instance in _CATEGORIES.get(key, ()):
+            terms.update(names.get(aliases.get(instance), [instance]))
         for uid, text, span, contextual in evidence:
             if key:
-                if key == "equivalent experience" or not any(
-                    contains(text, t) for t in names.get(key, [key])
-                ):
+                if key == "equivalent experience" or not any(contains(text, t) for t in terms):
                     continue
             elif not (years and contextual):
                 continue

@@ -64,6 +64,7 @@ class User(Base):
     search_secret: Mapped[str | None] = mapped_column(Text)
     next_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     matching: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    opportunity_state: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     embedding_secret: Mapped[str | None] = mapped_column(Text)
     next_discovery_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -419,6 +420,8 @@ class Listing(Base):
     canonical_url_hash: Mapped[str] = mapped_column(String(64))
     search_text: Mapped[str] = mapped_column(Text)
     posting: Mapped[dict[str, Any]] = mapped_column(JSONBType)
+    description_blocks: Mapped[str | None] = mapped_column(Text)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

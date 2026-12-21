@@ -14,6 +14,7 @@ type Recommendation = {
   fit: number | null;
   held?: boolean;
   provisional?: boolean;
+  tier?: string;
   source: string;
   terms?: string[];
 };
@@ -118,7 +119,12 @@ function Recommendations({ items }: { items: Recommendation[] }) {
     <div className="inset digest-match" key={item.url}>
       <div className="spread">
         <h3>{item.title}</h3>
-        {item.fit == null ? (
+        {item.tier ? (
+          <span className="tag capitalize">
+            {item.tier}
+            {item.held && " · Needs clarification"}
+          </span>
+        ) : item.fit == null ? (
           <span className="status-pill status-pending">
             {item.held ? "Needs clarification" : "Fast pending"}
           </span>

@@ -74,15 +74,24 @@ def apply(assessment, evidence):
                 assessment["qualification"] = round(ratio * 100, 2)
 
 
-async def inputs(db, owner):
-    config = await db.scalar(select(User.matching).where(User.id == owner))
-    if not config or config.get("related_experience") is not True:
-        return [], [], set()
+async def protections(db, owner):
     headers = await db.scalars(
         select(SourceDocument.contact_header_json).where(SourceDocument.user_id == owner)
     )
     names = {h["full_name"] for h in headers if h and h.get("full_name")}
     banned = sorted(await banned_facts(db, owner))
+    return banned, names
+
+
+async def inputs(db, owner, *, opportunity=False):
+    config = await db.scalar(select(User.matching).where(User.id == owner))
+    if (
+        not config
+        or config.get("opportunity_review" if opportunity else "related_experience") is not True
+        or (opportunity and config.get("mode") != "fast")
+    ):
+        return [], [], set()
+    banned, names = await protections(db, owner)
     rows = await db.execute(
         select(ProfileClaim.id, ProfileClaim.claim_text)
         .where(

@@ -9,7 +9,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from sqlalchemy import select, update
+from sqlalchemy import literal, select, update
 
 from app.config import get_settings
 from app.db.models import (
@@ -22,10 +22,10 @@ from app.db.models import (
     ProfileClaim,
     User,
 )
-from app.jobs import extraction, gaps, handled, local_model, related
+from app.jobs import compression, extraction, gaps, handled, local_model, opportunity, related
 from app.jobs.commute import commute_fit, office_mode, office_place
 from app.jobs.decisions import evaluate, fingerprint, known_skills
-from app.jobs.eligibility import clarification_reasons, context_overlap
+from app.jobs.eligibility import clarification_reasons, contains, context_overlap
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.jobs.scoring import baseline, geography, hard_rules
 from app.llm.connection import resolve
@@ -104,7 +104,7 @@ async def profile_inputs(db, owner, *, lock=False):
     )
     confirmed = list(await db.scalars(claims.with_for_update(read=True) if lock else claims))
     signature = fingerprint(
-        "qualification-v2",
+        "qualification-v3",
         profile.model_dump(mode="json"),
         [
             (
@@ -247,6 +247,7 @@ class Candidate:
     title: str = ""
     excerpt: str = ""
     first_seen: float = 0
+    company: str = ""
 
 
 def hold_for_review(values, reasons):
@@ -648,6 +649,10 @@ async def rank(
         fast = config.mode == "fast" or preview
         if progress is None:
             progress = {}
+        manual = progress.get("manual_review")
+        opportunities = config.mode == "fast" and config.opportunity_review
+        if (manual or progress.get("opportunity_signature")) and not opportunities:
+            return dict(mode=config.mode, fallback="stopped")
         if fast:
             cfg, problem = resolve(user, settings)
         today = datetime.now(UTC).date()
@@ -673,14 +678,26 @@ async def rank(
             return await finish_batch(
                 factory, owner, pending, ctx, cfg, problem, report, started, today, progress, run_id
             )
+        templates = compression.Templates() if opportunities else None
         candidates = []
         lower = await dismissal_preferences(db, owner)
         stmt = ranking_rows(owner).add_columns(
-            Listing.fit_detail, Listing.first_seen_at, Listing.fit, Listing.board_url
+            Listing.fit_detail,
+            Listing.first_seen_at,
+            Listing.fit,
+            Listing.board_url,
+            Listing.description_blocks if opportunities else literal(None),
         )
         sources = {}
         changes_preview = {"newly_filtered": 0, "newly_eligible": 0, "examples": []}
-        if unranked_only:
+        if manual:
+            stmt = stmt.where(
+                Listing.group_id
+                == select(Listing.group_id)
+                .where(Listing.id == UUID(manual), Listing.user_id == owner)
+                .scalar_subquery()
+            )
+        if unranked_only and not opportunities:
             stmt = stmt.where(Listing.fit.is_(None))
         rows = await db.stream(stmt.execution_options(yield_per=64))
         groups = {}
@@ -701,8 +718,11 @@ async def rank(
             first_seen,
             old_fit,
             board_url,
+            blocks,
         ) in rows:
             if group not in groups:
+                if templates is not None:
+                    templates.observe(posting, blocks)
                 result = signature = stamp = None
                 if prefs.criteria:
                     job = restore_posting(posting)
@@ -717,6 +737,21 @@ async def rank(
                         example = {k: posting.get(k) for k in ("title", "company", "url")}
                         observations.append((group, result["gaps"], example))
                 detail = estimate(posting, ctx, today, result, metadata)
+                # Inferred career-family mismatches are weak evidence. Explicit
+                # user exclusions and configured title filters still apply.
+                if (
+                    opportunities
+                    and "role_conflict" in detail["filters"]
+                    and not any(contains(posting["title"], role) for role in prefs.avoid_roles)
+                ):
+                    detail["filters"] = [x for x in detail["filters"] if x != "role_conflict"]
+                    if result and not detail["filters"]:
+                        result = dict(result, decision="watch", reason="role_conflict", reasons=[])
+                        signature = None
+                    if not detail["filters"]:
+                        detail["clarification"] = clarification_reasons(
+                            restore_posting(posting), restore_posting(posting), prefs, metadata
+                        )
                 source = urlsplit(board_url).hostname or "other"
                 counts = sources.setdefault(source, {"checked": 0, "filtered": 0, "held": 0})
                 counts["checked"] += 1
@@ -749,7 +784,26 @@ async def rank(
                 copies[group] = []
                 if detail["clarification"]:
                     hold_for_review(local, detail["clarification"])
-                elif fast and local["fit"] >= 0:
+                if opportunities and not detail["filters"]:
+                    local["fit"] = None
+                    if not manual and not config.include_watch and local["decision"] == "watch":
+                        detail.update(deferred=True, deferred_reason="watch")
+                    detail["_previous"] = []
+                    detail["preference_points"] = (
+                        detail["points"]["location"] + detail["points"]["mode"]
+                    )
+                    candidates.append(
+                        Candidate(
+                            uid,
+                            opportunity.posting_key(posting),
+                            local,
+                            copies[group],
+                            posting["title"],
+                            first_seen=first_seen.timestamp(),
+                            company=compression.employer(posting["company"]),
+                        )
+                    )
+                elif fast and local["fit"] is not None and local["fit"] >= 0:
                     detail["mode"] = "pending"
                     if (old_detail or {}).get("retry"):
                         detail["retry"] = True
@@ -765,7 +819,55 @@ async def rank(
                             first_seen.timestamp(),
                         )
                     )
+            if opportunities and (old_detail or {}).get("review_key"):
+                previous = groups[group]["fit_detail"].get("_previous")
+                if previous is not None:
+                    previous.append(old_detail)
             copies[group].append(uid)
+        if opportunities:
+            report = dict(
+                count=len(groups),
+                sources=sources,
+                computed=0,
+                filtered=sum(g["fit"] == -1 for g in groups.values()),
+                clarification=sum(bool(g["fit_detail"]["clarification"]) for g in groups.values()),
+                pending=len(candidates),
+                deferred=sum(bool(g["fit_detail"].get("deferred")) for g in groups.values()),
+            )
+            if not manual:
+                report["section_history"] = templates.sections.report()
+            if preview:
+                return report | dict(
+                    mode="preview", comparison=changes_preview, opportunity_preview=True
+                )
+            if not await current(db, owner, ctx):
+                return report | {"fallback": "profile_changed"}
+            changes = [
+                dict(id=uid, **groups[g])
+                for g, ids in copies.items()
+                if "_previous" not in groups[g]["fit_detail"]
+                for uid in ids
+            ]
+            for offset in range(0, len(changes), 128):
+                await db.execute(update(Listing), changes[offset : offset + 128])
+            if observations:
+                await gaps.observe(db, owner, observations, prefs.criteria, now)
+            await db.commit()
+            return await opportunity.run(
+                factory,
+                owner,
+                candidates,
+                ctx,
+                config,
+                cfg,
+                problem,
+                report,
+                started,
+                progress,
+                run_id,
+                manual,
+                templates,
+            )
         candidates.sort(
             key=lambda c: (
                 bool(c.values["fit_detail"].get("retry")),

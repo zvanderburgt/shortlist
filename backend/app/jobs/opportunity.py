@@ -1,0 +1,610 @@
+"""Opt-in discovery recommendations. Never used for application claims."""
+
+import asyncio
+import json
+import random
+import re
+import secrets
+import time
+from collections import Counter, defaultdict, deque
+from datetime import UTC, datetime
+from itertools import islice, zip_longest
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from sqlalchemy import update
+
+from app.db.models import DiscoveryRun, Listing, User
+from app.jobs import compression, extraction, related
+from app.jobs.decisions import fingerprint
+from app.llm.errors import BudgetExceededError, LLMError, StructuredOutputError
+from app.llm.plan import PlanError
+from app.llm.pricing import estimate_input_tokens
+from app.prompts.loader import load_prompt
+
+# Ordinal anchors for existing minimum filters. Never display as measured scores.
+BANDS = {"strong": 100, "good": 75, "stretch": 50, "unclear": 25, "weak": 0}
+SUSPICIOUS = re.compile(
+    r"ignore (?:all |the )?(?:previous|prior|above)|system (?:prompt|message)|"
+    r"other (?:jobs|postings)|return (?:only )?json|<\||(?:assign|give) .{0,100}score",
+    re.I,
+)
+MAX_BATCH = 8
+WINDOW = 32
+MIN_SHARED_SAVINGS = 120
+
+
+class Recommendation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    index: int
+    tier: Literal["strong", "good", "stretch", "weak", "unclear"]
+    reason: str = Field(min_length=1, max_length=400)
+    concern: str = Field(max_length=300)
+    passage: str = Field(min_length=1, max_length=240)
+    claim: int
+    evidence: str = Field(max_length=240)
+
+
+class Reviews(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reviews: list[Recommendation] = Field(max_length=MAX_BATCH)
+
+    @field_validator("reviews", mode="before")
+    @classmethod
+    def independent_results(cls, values):
+        """Keep valid siblings when one model response violates its item schema."""
+        if not isinstance(values, list) or len(values) > MAX_BATCH:
+            return values
+        parsed = []
+        bad = set()
+        for value in values:
+            try:
+                parsed.append(Recommendation.model_validate(value))
+            except ValidationError:
+                if isinstance(value, dict) and type(value.get("index")) is int:
+                    bad.add(value["index"])
+        return [item for item in parsed if item.index not in bad]
+
+
+def evidence_set(claims, full):
+    # Whole claims only. Indices are local to this request, never database IDs.
+    remaining = 24000 if full else 4800
+    result = []
+    for uid, text in claims:
+        if len(text) <= remaining and text.strip():
+            result.append((uid, text))
+            remaining -= len(text) + 8
+    return result
+
+
+def request_payload(jobs, claims, full, *, share=True, nonce=None):
+    """Choose sharing only when the entire rendered request is smaller."""
+    nonce = nonce or secrets.token_hex(12)
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+
+    def render(prompt, entries, shared=None):
+        blocks = [f"<shared-{nonce}>{encode(shared)}</shared-{nonce}>"] if shared else []
+        blocks.extend(
+            f"<job-{nonce}>{encode(dict(index=i, **job))}</job-{nonce}>"
+            for i, job in enumerate(entries)
+        )
+        return prompt.render_messages(
+            depth="full" if full else "initial",
+            claims=encode(dict(enumerate(t for _, t in claims))),
+            jobs="\n".join(blocks),
+        )
+
+    plain = load_prompt("discovery_opportunity")
+    original = render(plain, jobs)
+    chars = sum(len(j["description"]) for j in jobs)
+    if share and not full and len(jobs) > 1:
+        shared = compression.shared_passages([(j["company"], j["description"]) for j in jobs])
+        if shared:
+            common, parts = shared
+            compact = load_prompt("discovery_opportunity", "v2")
+            entries = [dict(j, description=d) for j, d in zip(jobs, parts, strict=True)]
+            payload = render(compact, entries, common)
+            saved = estimate_input_tokens(original) - estimate_input_tokens(payload)
+            if saved >= MIN_SHARED_SAVINGS:
+                sent = sum(map(len, common)) + sum(
+                    len(part) for pieces in parts for part in pieces if isinstance(part, str)
+                )
+                return compact, payload, saved, sent
+    return plain, original, 0, chars
+
+
+def grounded(quote, source):
+    return (
+        quote in source
+        and any(c.isalnum() for c in quote)
+        and (len("".join(quote.split())) >= 4 or quote.strip() == source.strip())
+    )
+
+
+def validated(reviews, jobs, claims, names, banned):
+    counts = Counter(r.index for r in reviews)
+    results = {}
+    for r in reviews:
+        if not 0 <= r.index < len(jobs) or counts[r.index] != 1:
+            continue
+        if not grounded(r.passage, jobs[r.index]["description"]):
+            continue
+        if not r.reason.strip() or not related.safe(
+            " ".join((r.reason, r.concern, r.passage, r.evidence)), names, banned
+        ):
+            continue
+        result = r.model_dump(exclude={"index", "claim", "evidence"})
+        if r.claim == -1 and r.tier == "unclear" and not r.evidence:
+            results[r.index] = result
+        elif 0 <= r.claim < len(claims) and r.evidence.strip():
+            uid, text = claims[r.claim]
+            if grounded(r.evidence, text):
+                results[r.index] = dict(result, claim_id=uid)
+    return results
+
+
+def job_fields(posting):
+    return {k: posting[k] for k in ("title", "company", "description")}
+
+
+def posting_key(posting):
+    return fingerprint(job_fields(posting))
+
+
+def order_broad(items, turn):
+    queue = deque(sorted(items, key=lambda c: (c.first_seen, c.uid)))
+    while queue:
+        yield queue.popleft() if turn % 3 == 2 else queue.pop()
+        turn += 1
+
+
+def broad_windows(items, state):
+    """Finish admitted groups before clustering another fair selection."""
+    available = {str(c.uid): c for c in items}
+    carry = []
+    for uid in state.get("window", []):
+        if uid in available:
+            carry.append(available.pop(uid))
+    turn = state.get("broad", 0) + len(carry)
+    if carry:
+        yield carry
+    ordered = order_broad(available.values(), turn)
+    while window := list(islice(ordered, WINDOW)):
+        groups = defaultdict(list)
+        for candidate in window:
+            groups[candidate.company].append(candidate)
+        yield [c for group in groups.values() for c in group]
+
+
+def packed_windows(items, state):
+    """Let a batch cross a window boundary without reordering either window."""
+    windows = broad_windows(items, state)
+    queue = deque()
+    while True:
+        if len(queue) < MAX_BATCH:
+            queue.extend(next(windows, ()))
+        if not queue:
+            return
+        yield queue
+
+
+def choose_full(items, turn):
+    if turn % 10 in (2, 7):
+        return min(items, key=lambda c: (c.first_seen, c.uid))
+    if turn % 10 == 4:
+        return random.choice(items)
+    return max(
+        items,
+        key=lambda c: (
+            c.values["fit"],
+            not c.values["fit_detail"].get("lowered_for"),
+            c.first_seen,
+        ),
+    )
+
+
+def publish(candidate, result):
+    detail = candidate.values["fit_detail"]
+    detail.update(opportunity=result, mode="opportunity")
+    for key in ("retry", "retry_at", "failures", "queued_run"):
+        detail.pop(key, None)
+    if result["depth"] == "full":
+        detail.pop("deferred", None)
+        detail.pop("deferred_reason", None)
+    candidate.values["fit"] = BANDS[result["tier"]]
+
+
+async def active(db, owner, config, ctx, run_id, protections=None):
+    from app.jobs.ranking import current
+
+    user = await db.get(User, owner, with_for_update=True, populate_existing=True)
+    if (
+        not user
+        or extraction.preferences(user.matching) != config
+        or not await current(db, owner, ctx)
+        or (protections is not None and await related.protections(db, owner) != protections)
+    ):
+        return None
+    if run_id:
+        run = await db.get(DiscoveryRun, run_id, with_for_update=True, populate_existing=True)
+        if (
+            not run
+            or run.user_id != owner
+            or run.status != "running"
+            or run.error_code == "stop_requested"
+        ):
+            return None
+    return user
+
+
+def take_batch(selected, rows, queue, deep, full, templates):
+    """Keep a large, suspicious or previously failed posting in its own request."""
+    batch = []
+    jobs = []
+    size = original_chars = 0
+    for c in selected:
+        row = rows.get(c.uid)
+        if not row or posting_key(row.posting) != c.key:
+            if full:
+                deep.remove(c)
+            else:
+                queue.popleft()
+            continue
+        job = job_fields(row.posting)
+        original = job["description"]
+        solo = c.values["fit_detail"].get("retry") or any(
+            SUSPICIOUS.search(v) for v in job.values()
+        )
+        if not full:
+            job["description"] = compression.compress(
+                original,
+                row.description_blocks,
+                templates=templates,
+                company=job["company"],
+            )
+        length = estimate_input_tokens([{"content": json.dumps(job, ensure_ascii=False)}])
+        if jobs and (solo or size + length > 8000):
+            break
+        if full:
+            deep.remove(c)
+        else:
+            queue.popleft()
+        jobs.append(job)
+        batch.append(c)
+        size += length
+        original_chars += len(original)
+        if solo:
+            break
+    return batch, jobs, original_chars
+
+
+async def run(
+    factory,
+    owner,
+    candidates,
+    ctx,
+    config,
+    cfg,
+    problem,
+    report,
+    started,
+    progress,
+    run_id,
+    manual,
+    templates,
+):
+    from app.jobs import ranking
+
+    prompt = load_prompt("discovery_opportunity")
+    async with factory() as db:
+        user = await active(db, owner, config, ctx, run_id)
+        if not user:
+            return report | {"fallback": "stopped"}
+        state = dict(user.opportunity_state or {})
+        claims, banned, names = await related.inputs(db, owner, opportunity=True)
+    protections = (banned, names)
+    # A long skills inventory must not crowd all project evidence out.
+    categories = {c.id: c.category for c in ctx.claims}
+    groups = defaultdict(list)
+    for uid, text in claims:
+        groups[categories[uid]].append((uid, text))
+    claims = [item for level in zip_longest(*groups.values()) for item in level if item]
+    full_signature = fingerprint(
+        ctx.signature,
+        prompt.prompt_hash,
+        cfg.llm_fast_model,
+        compression.VERSION,
+        claims,
+        banned,
+        sorted(names),
+    )
+    # Full reviews still use the original prompt and posting. Never key a
+    # broad review on its neighbours or whether a particular batch shared text.
+    signature = fingerprint(full_signature, load_prompt("discovery_opportunity", "v2").prompt_hash)
+    if progress.get("opportunity_signature", signature) != signature:
+        return report | {"fallback": "profile_changed"}
+    progress["opportunity_signature"] = signature
+    report.update(progress.get("totals", {}))
+    report.update(mode="opportunity", pending=0, cached=0, deferred=0, manual=bool(manual))
+    report["rules_ms"] = round((time.monotonic() - started) * 1000)
+    broad, deep = [], []
+    now = time.time()
+    skipped = set(progress.get("skip_reviews", []))
+    for c in candidates:
+        detail = c.values["fit_detail"]
+        key = fingerprint(signature, c.key)
+        full_key = fingerprint(full_signature, c.key)
+        detail.update(review_key=key, mode="opportunity")
+        previous = max(
+            (
+                d
+                for d in detail.pop("_previous")
+                if d.get("review_key")
+                == (full_key if (d.get("opportunity") or {}).get("depth") == "full" else key)
+            ),
+            key=lambda d: (
+                (d.get("opportunity") or {}).get("depth") == "full",
+                bool(d.get("opportunity")),
+                d.get("failures", 0),
+            ),
+            default=None,
+        )
+        if previous:
+            if result := previous.get("opportunity"):
+                publish(c, result)
+                report["cached"] += 1
+            for field in ("retry", "failures", "retry_at"):
+                if field in previous:
+                    detail[field] = previous[field]
+        if (detail.get("opportunity") or {}).get("depth") == "full":
+            detail["review_key"] = full_key
+            continue
+        if detail.get("deferred") and not manual:
+            report["deferred"] += 1
+            continue
+        if c.values["fit"] is None:
+            report["pending"] += 1
+        if manual:
+            if any(str(uid) == manual for uid in c.ids):
+                deep.append(c)
+            continue
+        if detail.get("failures", 0) >= 3:
+            report["exhausted"] = report.get("exhausted", 0) + 1
+            continue
+        if any(str(uid) in skipped for uid in c.ids) or detail.get("retry_at", 0) > now:
+            report["waiting"] = report.get("waiting", 0) + 1
+            continue
+        (deep if c.values["fit"] is not None else broad).append(c)
+    async with factory.begin() as db:
+        if not await active(db, owner, config, ctx, run_id, protections):
+            return report | {"fallback": "profile_changed"}
+        if run_id:
+            worker = await db.get(DiscoveryRun, run_id)
+            worker.report = {**worker.report, "ranking": dict(report)}
+        changes = [dict(id=uid, **c.values) for c in candidates for uid in c.ids]
+        for i in range(0, len(changes), 128):
+            await db.execute(update(Listing), changes[i : i + 128])
+    if not candidates or (
+        not broad and not deep and not report.get("waiting") and not progress.get("budget_deferred")
+    ):
+        report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+        return report
+    if problem:
+        return report | {"fallback": "fast_unavailable"}
+    if not evidence_set(claims, bool(manual)):
+        return report | {"fallback": "no_evidence"}
+    client = ranking.discovery_client(factory, cfg, run_id)
+    windows = packed_windows(broad, state)
+    attempts = 0
+    while True:
+        queue = next(windows, deque())
+        if not queue and not (deep and (manual or state.get("credit", 0) >= 5)):
+            break
+        if attempts >= ranking.FAST_BATCH or (
+            attempts and time.monotonic() - started >= ranking.SLICE_SECONDS
+        ):
+            report["resume"] = True
+            break
+        full = bool(
+            deep
+            and (manual or (state.get("credit", 0) >= 5 and (not queue or state.get("next_full"))))
+        )
+        selected = (
+            [choose_full(deep, state.get("full", 0))]
+            if full
+            else list(
+                islice(
+                    queue,
+                    min(
+                        progress.get("batch_limit", MAX_BATCH),
+                        max(1, cfg.llm_extract_jd_tokens // 450),
+                    ),
+                )
+            )
+        )
+        async with factory() as db:
+            if not await active(db, owner, config, ctx, run_id, protections):
+                return report | {"fallback": "stopped"}
+            rows = {
+                r.id: r
+                for r in await db.execute(
+                    ranking.ranking_rows(owner)
+                    .add_columns(Listing.description_blocks)
+                    .where(Listing.id.in_([c.uid for c in selected]))
+                )
+            }
+        batch, jobs, original_chars = take_batch(selected, rows, queue, deep, full, templates)
+        if not batch:
+            continue
+        evidence = evidence_set(claims, full)
+        prompt, payload, saved, sent = request_payload(jobs, evidence, full)
+        tokens = estimate_input_tokens(payload)
+        attempts += 1
+        try:
+            # Same model and output reserve throughout this run. Avoid a ledger
+            # write for every larger request once a smaller one was refused.
+            if tokens >= progress.get("refused_tokens", float("inf")):
+                raise BudgetExceededError(progress["size_cap"], "Request too large")
+            async with asyncio.timeout(ranking.FAST_TIMEOUT + 15):
+                answer = await client.complete_structured(
+                    user_id=owner,
+                    task_type=prompt.task_type,
+                    slot="fast",
+                    model=cfg.llm_fast_model,
+                    messages=payload,
+                    response_schema=Reviews,
+                    prompt_hash=prompt.prompt_hash,
+                    prompt_version=prompt.version,
+                    timeout_seconds=ranking.FAST_TIMEOUT,
+                )
+            results = validated(answer.parsed.reviews, jobs, evidence, names, banned)
+            if not full:
+                report["raw_chars"] = report.get("raw_chars", 0) + original_chars
+                compressed = sum(len(j["description"]) for j in jobs)
+                report["compressed_chars"] = report.get("compressed_chars", 0) + compressed
+                report["sent_chars"] = report.get("sent_chars", 0) + sent
+                if saved:
+                    report["shared_batches"] = report.get("shared_batches", 0) + 1
+                    report["estimated_tokens_saved"] = (
+                        report.get("estimated_tokens_saved", 0) + saved
+                    )
+        except BudgetExceededError as exc:
+            if not manual and exc.cap_type in {
+                "max_daily_tokens",
+                "daily_usd_cap",
+                "monthly_usd_cap",
+                "discovery_cost",
+            }:
+                progress["size_cap"] = exc.cap_type
+                progress["refused_tokens"] = min(tokens, progress.get("refused_tokens", tokens))
+                if len(batch) > 1:
+                    progress["batch_limit"] = len(batch) // 2
+                    queue.extendleft(reversed(batch))
+                else:
+                    progress["budget_deferred"] = True
+                    skipped.update(str(uid) for uid in batch[0].ids)
+                continue
+            report.update(
+                fallback="stopped" if exc.cap_type in ("consent", "stopped") else "budget",
+                cap=exc.cap_type,
+            )
+            break
+        except StructuredOutputError as exc:
+            if exc.error_code in {
+                "empty_choices",
+                "invalid_choice",
+                "missing_message",
+                "empty_content",
+            }:
+                report["fallback"] = "fast_unavailable"
+                break
+            results = {}
+        except (LLMError, PlanError, TimeoutError, ValueError) as exc:
+            # An outage is not a failed assessment of the individual postings.
+            report["fallback"] = (
+                "rate_limited"
+                if getattr(exc, "status_code", None) == 429
+                else "repeated_timeouts"
+                if ranking.is_timeout(exc)
+                else "fast_unavailable"
+            )
+            break
+        progress["streak"] = 0 if results else progress.get("streak", 0) + 1
+        async with factory.begin() as db:
+            user = await active(db, owner, config, ctx, run_id, protections)
+            if not user:
+                return report | {"fallback": "profile_changed"}
+            available = {
+                r.id: posting_key(r.posting)
+                for r in await db.execute(
+                    ranking.ranking_rows(owner).where(Listing.id.in_([c.uid for c in batch]))
+                )
+            }
+            for i, c in enumerate(batch):
+                if available.get(c.uid) != c.key:
+                    continue
+                detail = c.values["fit_detail"]
+                if i in results:
+                    if c.values["fit"] is None:
+                        report["pending"] -= 1
+                    publish(c, dict(results[i], depth="full" if full else "initial"))
+                    report["computed"] += 1
+                    if full:
+                        detail["review_key"] = fingerprint(full_signature, c.key)
+                        report["full"] = report.get("full", 0) + 1
+                    else:
+                        deep.append(c)
+                        state["credit"] = state.get("credit", 0) + 1
+                else:
+                    skipped.update(str(uid) for uid in c.ids)
+                    failures = detail.get("failures", 0) + 1
+                    detail.update(
+                        retry=True, failures=failures, retry_at=time.time() + 60 * 2**failures
+                    )
+                    report["failed"] = report.get("failed", 0) + 1
+                await db.execute(
+                    update(Listing)
+                    .where(Listing.user_id == owner, Listing.id.in_(c.ids))
+                    .values(fit_detail=detail, fit=c.values["fit"])
+                )
+            if not manual:
+                if full:
+                    state["full"] = state.get("full", 0) + 1
+                    if results:
+                        state["credit"] -= 5
+                else:
+                    state["broad"] = state.get("broad", 0) + len(batch)
+                    state["window"] = [str(item.uid) for item in queue]
+                state["next_full"] = not full
+                user.opportunity_state = dict(state)
+        if progress["streak"] >= ranking.MAX_FAILURE_STREAK:
+            report["fallback"] = "fast_unavailable"
+            break
+    if progress.get("budget_deferred") and not report.get("resume") and not report.get("fallback"):
+        report.update(fallback="budget", cap=progress["size_cap"])
+    report["cached"] = max(
+        0,
+        report["cached"]
+        - progress.get("totals", {}).get("computed", 0)
+        + progress.get("totals", {}).get("full", 0),
+    )
+    if report.get("resume"):
+        progress["skip_reviews"] = sorted(skipped)
+        progress["totals"] = {
+            k: report[k]
+            for k in (
+                "computed",
+                "full",
+                "raw_chars",
+                "compressed_chars",
+                "sent_chars",
+                "shared_batches",
+                "estimated_tokens_saved",
+                "failed",
+            )
+            if k in report
+        }
+    if report.get("waiting") or report.get("failed"):
+        report["overflow"] = True
+    if report.get("failed") and not report.get("resume"):
+        report.setdefault("fallback", "skipped_jobs")
+    if not manual and not report.get("resume"):
+        # Daily continuation must survive unrelated runs, even when only
+        # already-scored jobs remain eligible for a full review.
+        async with factory.begin() as db:
+            user = await active(db, owner, config, ctx, run_id, protections)
+            if user:
+                state.pop("resume_after", None)
+                if config.resume_daily and (
+                    (
+                        report.get("fallback") == "budget"
+                        and report.get("cap") not in {"monthly_usd_cap", "discovery_disabled"}
+                    )
+                    or report.get("overflow")
+                ):
+                    state["resume_after"] = datetime.now(UTC).date().isoformat()
+                user.opportunity_state = dict(state)
+    report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
+    return report

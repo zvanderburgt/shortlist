@@ -102,6 +102,7 @@ class Settings(BaseSettings):
             "extract_claims": self.llm_extract_claims_tokens,
             "extract_jd": self.llm_extract_jd_tokens,
             "match_skills": self.llm_extract_jd_tokens,
+            "discovery_opportunity": self.llm_extract_jd_tokens,
             "tailor_resume": self.llm_tailor_resume_tokens,
         }.get(task.removesuffix(":repair"), 8192)
 

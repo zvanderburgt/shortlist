@@ -26,7 +26,7 @@ def utc(value):
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-async def summary(db, owner, prefs, start, end):
+async def summary(db, owner, prefs, start, end, *, record=False):
     # A new duplicate must not cause an old group to appear in a second digest.
     fresh = (
         select(Listing.group_id)
@@ -34,6 +34,12 @@ async def summary(db, owner, prefs, start, end):
         .group_by(Listing.group_id)
         .having(func.min(Listing.first_seen_at) >= start, func.min(Listing.first_seen_at) < end)
     )
+    # A late review enters once, even after the first-seen digest window.
+    # Mark only actually selected groups, not the entire ranked backlog.
+    notified = select(Listing.group_id).where(
+        Listing.user_id == owner, Listing.notified_at.is_not(None)
+    )
+    opportunity = Listing.fit_detail["mode"].as_string() == "opportunity"
     reviewed = select(ListingReview.group_id).where(ListingReview.user_id == owner)
     groups = (
         select(
@@ -48,7 +54,8 @@ async def summary(db, owner, prefs, start, end):
         .where(
             Listing.user_id == owner,
             Listing.available(datetime.now(UTC)),
-            Listing.group_id.in_(fresh),
+            Listing.group_id.in_(fresh) | opportunity,
+            opportunity.is_not(True) | Listing.group_id.not_in(notified),
             Listing.group_id.not_in(reviewed),
             Listing.group_id.not_in(handled.excluded_groups(owner)),
         )
@@ -66,6 +73,11 @@ async def summary(db, owner, prefs, start, end):
     if not criteria:
         eligible = eligible | Listing.decision.is_(None)
     watching = Listing.decision == "watch"
+    reviewed_opportunity = opportunity & Listing.fit.is_not(None)
+    uncertain = Listing.fit_detail["clarification"][0].as_string().is_not(None)
+    promoted = func.coalesce(reviewed_opportunity & ~uncertain, False)
+    watching = (watching & ~promoted) | (reviewed_opportunity & uncertain)
+    eligible = (eligible & ~uncertain) | promoted
     section = case((watching, "watch"), else_="match")
     ranked = (
         select(
@@ -79,6 +91,7 @@ async def summary(db, owner, prefs, start, end):
         .join(groups, Listing.id == groups.c.id)
         .where(
             groups.c.pos == 1,
+            opportunity.is_not(True) | reviewed_opportunity,
             (eligible & (Listing.fit >= prefs.min_fit))
             | (watching & ((Listing.fit >= 0) | Listing.fit.is_(None))),
         )
@@ -92,9 +105,17 @@ async def summary(db, owner, prefs, start, end):
     )
     counts = {"match": 0, "watch": 0}
     rows = []
+    sections = {}
     for row, name, count in selected:
+        sections[row.id] = name
         counts[name] = count
         rows.append(row)
+    if record and rows:
+        await db.execute(
+            update(Listing)
+            .where(Listing.user_id == owner, Listing.group_id.in_([r.group_id for r in rows]))
+            .values(notified_at=end)
+        )
     evidence = await current_evidence(db, owner, rows) if prefs.personalized else {}
     possible = await handled.suggested_groups(db, owner, [row.group_id for row in rows])
     top = []
@@ -103,6 +124,8 @@ async def summary(db, owner, prefs, start, end):
         item = {k: row.posting[k] for k in ("title", "company", "url")}
         item.update(source=source_for_url(row.board_url) or "Unknown", fit=row.fit)
         detail = row.fit_detail or {}
+        if detail.get("opportunity"):
+            item["tier"] = detail["opportunity"]["tier"]
         if detail.get("clarification"):
             item["held"] = True
         elif detail.get("mode") == "provisional":
@@ -116,7 +139,7 @@ async def summary(db, owner, prefs, start, end):
         detail = row.decision_detail or {}
         if detail.get("region_note") in {"confirm_remote_eligibility", "confirm_location"}:
             item["region_note"] = detail["region_note"]
-        if row.decision == "watch":
+        if sections[row.id] == "watch":
             item["reason"] = detail.get("reason")
             watch.append(item)
         else:
@@ -200,7 +223,7 @@ async def prepare(db, user, now):
     if previous and previous.digest_date >= day:
         return
     start = utc(previous.created_at) if previous else now - timedelta(days=1)
-    report = await summary(db, user.id, prefs, start, now)
+    report = await summary(db, user.id, prefs, start, now, record=True)
     status = "in_app"
     if prefs.enabled:
         deliver = report["matches"] or (prefs.include_watch and report["watch_count"])

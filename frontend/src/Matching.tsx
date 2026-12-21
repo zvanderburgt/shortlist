@@ -8,6 +8,7 @@ type Config = {
   daily_usd: string | null;
   semantic: boolean;
   related_experience: boolean;
+  opportunity_review?: boolean;
   screening: "broad" | "balanced" | "strict";
   rescue: boolean;
   newest: boolean;
@@ -43,6 +44,9 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
                   path,
                   {
                     mode: fields.get("mode"),
+                    opportunity_review:
+                      fields.get("mode") === "fast" &&
+                      fields.has("opportunity_review"),
                     screening: fields.get("screening"),
                     daily_requests: limitValue(fields, "daily_requests"),
                     daily_usd: limitValue(fields, "daily_usd"),
@@ -71,10 +75,40 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
           </label>
           <p>
             Fast sends eligible jobs’ titles, companies and descriptions to your
-            Fast connection. This can incur charges. Shortlist scores the
-            extracted requirements locally and reuses them when you start an
-            application.
+            Fast connection. This can incur charges. By default, Shortlist
+            scores the extracted requirements locally and reuses them when you
+            start an application.
           </p>
+          <fieldset>
+            <legend>Opportunity review · Experimental</legend>
+            <label>
+              <input
+                type="checkbox"
+                name="opportunity_review"
+                defaultChecked={config.opportunity_review ?? false}
+              />{" "}
+              Review eligible jobs in batches with Fast
+            </label>
+            <p>
+              In Fast mode, send job titles, companies, compressed descriptions
+              and selected verified claim text with temporary numbers to your
+              Fast provider. Shortlist filters contact details and private
+              notes. Full reviews send the original description and more
+              verified text. Both use your discovery budget.
+            </p>
+            <p>
+              Every eligible job enters the queue, including those needing
+              clarification. The Watch checkbox still applies. Keyword scores
+              and semantic thresholds do not control access. One automatic full
+              review is earned per five initial reviews. You can also request
+              one in the Inbox.
+            </p>
+            <p>
+              Minimum fit filters use tiers. Strong 100 · Good 75 · Stretch 50 ·
+              Unclear 25 · Weak 0. Save and rank existing jobs to update
+              results.
+            </p>
+          </fieldset>
           <fieldset>
             <legend>Related experience</legend>
             <label>
@@ -144,7 +178,7 @@ export function Matching({ run, onSaved }: { run: Run; onSaved?: () => void }) {
                 name="include_watch"
                 defaultChecked={config.include_watch ?? true}
               />{" "}
-              Include Watch jobs after matches
+              Include Watch jobs in automatic review
             </label>
           </fieldset>
           <div className="columns">
