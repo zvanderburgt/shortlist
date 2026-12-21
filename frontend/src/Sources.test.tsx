@@ -170,6 +170,56 @@ it("explains the remaining workspace allowance and preview deferrals", async () 
         },
         runs: [
           {
+            id: "review",
+            trigger: "ranking",
+            queued_at: "2026-12-19T00:00:00Z",
+            status: "partial",
+            report: {
+              kind: "discovery",
+              results: [],
+              ranking: {
+                mode: "opportunity",
+                count: 4411,
+                filtered: 3833,
+                computed: 295,
+                full: 34,
+                reviewed: 261,
+                cached: 0,
+                pending: 317,
+                sources: {},
+                clarification: 301,
+                clarification_reviewed: 120,
+                clarification_reasons: { confirm_salary: 301 },
+                fallback: "budget",
+                cap: "discovery_requests",
+              },
+            },
+          },
+          {
+            id: "sources",
+            last_fast_error: "http_503",
+            trigger: "manual",
+            queued_at: "2026-12-18T10:00:00Z",
+            status: "partial",
+            report: {
+              kind: "discovery",
+              new: 2,
+              seen: 2,
+              boards: 2,
+              ranking: { mode: "opportunity", fallback: "fast_unavailable" },
+              results: [
+                { company: "Example", source: "example", error: "timeout" },
+                {
+                  company: "Other",
+                  source: "other",
+                  new: 2,
+                  seen: 2,
+                  skipped: 3,
+                },
+              ],
+            },
+          },
+          {
             id: "preview",
             trigger: "ranking",
             queued_at: "2026-12-18T00:00:00Z",
@@ -220,6 +270,26 @@ it("explains the remaining workspace allowance and preview deferrals", async () 
   render(<DiscoveryRuns run={(_, fn) => void fn()} />);
   expect(
     await screen.findByText(/Repeated sections · 8.*content checks · 6/),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      /261 unique jobs reviewed · 317 pending · 34 full reviews/,
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/301 need clarification · 120 of these already reviewed/),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/Last recorded attempt · Fast returned HTTP 503/),
+  ).toBeTruthy();
+  expect(screen.getByText(/301 need confirmation of salary/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      /Discovery or workspace limit reached.*Discovery daily requests/,
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/1 source failed. 3 postings were skipped/),
   ).toBeTruthy();
   expect(
     screen.getByText(

@@ -21,6 +21,7 @@ from app.db.models import (
     Listing,
     ListingGap,
     ListingReview,
+    LlmRun,
     SourceSchedule,
     User,
 )
@@ -37,6 +38,7 @@ from app.jobs.discovery import (
     utc,
 )
 from app.jobs.extraction import DiscoveryScoring, preferences
+from app.jobs.opportunity import failure_code
 from app.jobs.sources import CATALOG, HOSTS, Preferences, Schedule, Source, Sources, SourceSettings
 from app.llm.connection import account_settings
 from app.llm.ledger import LlmBudgetLedger
@@ -162,6 +164,40 @@ async def activity(
         .order_by(DiscoveryRun.queued_at.desc())
         .limit(20)
     )
+    recent = list(recent)
+    # Old reports only kept the fallback. One active discovery per owner lets
+    # us show the last attempt in that window as context, never as proven cause.
+    legacy = []
+    for row in recent:
+        ranking = (row.report or {}).get("ranking") or {}
+        if (
+            row.status == "partial"
+            and ranking.get("mode") == "opportunity"
+            and ranking.get("fallback") == "fast_unavailable"
+            and not ranking.get("fast_error")
+        ):
+            legacy.append(row.id)
+    last_errors = {}
+    if legacy:
+        last_code = (
+            select(LlmRun.error_code)
+            .where(
+                LlmRun.user_id == DiscoveryRun.user_id,
+                LlmRun.task_type == "discovery_opportunity",
+                LlmRun.status != "budget_blocked",
+                LlmRun.created_at.between(DiscoveryRun.queued_at, DiscoveryRun.finished_at),
+            )
+            .order_by(LlmRun.created_at.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        for uid, code in await db.execute(
+            select(DiscoveryRun.id, last_code).where(
+                DiscoveryRun.id.in_(legacy), DiscoveryRun.user_id == user.id
+            )
+        ):
+            if code:
+                last_errors[uid] = failure_code(code)
     scoring = preferences(owner.matching)
     allowance = None
     if scoring.mode == "fast":
@@ -185,6 +221,7 @@ async def activity(
                 id=row.id,
                 trigger=row.trigger,
                 status=row.status,
+                last_fast_error=last_errors.get(row.id),
                 queued_at=row.queued_at,
                 started_at=row.started_at,
                 finished_at=row.finished_at,

@@ -35,6 +35,7 @@ type Activity = {
     queued_at: string;
     status: "queued" | "running" | "completed" | "partial" | "failed";
     attempts: number;
+    last_fast_error?: string | null;
     report:
       | {
           kind: "discovery";
@@ -45,6 +46,10 @@ type Activity = {
             opportunity_preview?: boolean;
             exhausted?: number;
             clarification?: number;
+            clarification_reviewed?: number;
+            clarification_reasons?: Record<string, number>;
+            reviewed?: number;
+            deferred_unreviewed?: number;
             sources?: Record<
               string,
               { checked: number; filtered: number; held: number }
@@ -83,6 +88,8 @@ type Activity = {
             elapsed_ms?: number;
             rules_ms?: number;
             fallback?: string;
+            fast_error?: string;
+            invalid_streak?: number;
           };
           new: number;
           seen: number;
@@ -107,6 +114,12 @@ type Activity = {
       | null;
     error_code: string | null;
   }>;
+};
+
+const clarificationLabels: Record<string, string> = {
+  confirm_remote_eligibility: "remote eligibility in Canada",
+  confirm_location: "location",
+  confirm_salary: "salary",
 };
 
 const fallback: Record<string, string> = {
@@ -138,6 +151,88 @@ const capNames: Record<string, string> = {
   monthly_usd_cap: "Workspace monthly cost",
   discovery_disabled: "Fast scoring disabled",
 };
+
+function fastFailure(code: string) {
+  if (code === "no_valid_reviews")
+    return "The replies failed validation against the postings and verified claims. Try a different Fast model in Settings.";
+  if (code === "configuration")
+    return "Check the Fast model and connection in Settings.";
+  if (code === "output_limit") return "Fast reached its response length limit.";
+  if (code === "transport_error" || code === "connect_timeout")
+    return "The connection to Fast failed.";
+  if (code === "timeout") return "Fast timed out.";
+  if (code === "request_failed") return "The Fast request failed.";
+  if (code === "incomplete_stream")
+    return "The Fast response ended early or lacked usage data.";
+  if (/^http_\d{3}$/.test(code)) {
+    const status = Number(code.slice(5));
+    const advice = [401, 403, 428].includes(status)
+      ? "Check account access in Settings."
+      : status === 429 || status >= 500
+        ? "Try again later."
+        : "Check the selected model and request settings.";
+    return `Fast returned HTTP ${status}. ${advice}`;
+  }
+  return `Fast returned no usable reviews (${code.replaceAll("_", " ")}).`;
+}
+
+function RunWarnings({ run }: { run: Activity["runs"][number] }) {
+  const report = run.report;
+  if (report?.kind !== "discovery") return null;
+  const ranking = report.ranking;
+  const failed = report.results.filter((source) => source.error).length;
+  const skipped = report.results.reduce(
+    (sum, source) => sum + (source.skipped ?? 0),
+    0,
+  );
+  return (
+    <>
+      {ranking?.fallback && (
+        <p className="warning">
+          {ranking.fallback === "fast_unavailable" &&
+          ranking.mode === "opportunity" ? (
+            <>
+              {!!ranking.invalid_streak &&
+                `${ranking.invalid_streak} consecutive requests produced no valid reviews. `}
+              {ranking.fast_error
+                ? fastFailure(ranking.fast_error)
+                : run.last_fast_error
+                  ? `Last recorded attempt · ${fastFailure(run.last_fast_error)}`
+                  : "Fast stopped without a detailed error."}{" "}
+              Completed reviews are saved. Choose Rank unranked jobs to
+              continue.
+            </>
+          ) : ranking.fallback === "no_evidence" ? (
+            "Verify profile claims before running opportunity review."
+          ) : (
+            (fallback[ranking.fallback] ?? "Previous ranking was incomplete.")
+          )}
+          {ranking.fallback === "budget" &&
+            ranking.cap &&
+            ` ${capNames[ranking.cap] ?? ranking.cap}.`}
+        </p>
+      )}
+      {report.resume_daily && (
+        <p>Daily continuation requested for the next UTC day.</p>
+      )}
+      {!!ranking?.exhausted && (
+        <p className="warning">
+          {ranking.exhausted} reviews stopped after repeated failures. Request a
+          full review from the Inbox to retry.
+        </p>
+      )}
+      {run.status === "partial" && (failed > 0 || skipped > 0) && (
+        <p className="warning">
+          {failed > 0 &&
+            `${failed} ${failed === 1 ? "source" : "sources"} failed. `}
+          {skipped > 0 &&
+            `${skipped} ${skipped === 1 ? "posting was" : "postings were"} skipped. `}
+          Expand the source results below for details.
+        </p>
+      )}
+    </>
+  );
+}
 const errors: Record<string, string> = {
   stop_requested: "Stopping after the current request…",
   all_failed: "All sources failed. Expand the results for details.",
@@ -701,6 +796,7 @@ export function DiscoveryRuns({ run }: { run: Run }) {
             </strong>
             {date(r.queued_at)}
           </div>
+          <RunWarnings run={r} />
           {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
           {(r.status === "queued" || r.status === "running") &&
             r.report?.kind === "discovery" &&
@@ -764,12 +860,29 @@ export function DiscoveryRuns({ run }: { run: Run }) {
                   <summary>
                     Initial screening by source ·{" "}
                     {r.report.ranking.clarification} need clarification
+                    {r.report.ranking.clarification_reviewed != null &&
+                      !!r.report.ranking.clarification &&
+                      ` · ${r.report.ranking.clarification_reviewed} of these already reviewed`}
                   </summary>
+                  {!!r.report.ranking.clarification &&
+                    r.report.ranking.clarification_reasons && (
+                      <p>
+                        A job can have several open questions and still receive
+                        a review.{" "}
+                        {Object.entries(r.report.ranking.clarification_reasons)
+                          .map(
+                            ([reason, count]) =>
+                              `${count} need confirmation of ${clarificationLabels[reason] ?? reason.replaceAll("_", " ")}`,
+                          )
+                          .join(" · ")}
+                      </p>
+                    )}
                   {Object.entries(r.report.ranking.sources).map(
                     ([source, counts]) => (
                       <p key={source}>
                         {source}: {counts.checked} unique jobs ·{" "}
-                        {counts.filtered} excluded · {counts.held} held
+                        {counts.filtered} excluded · {counts.held} flagged for
+                        clarification
                       </p>
                     ),
                   )}
@@ -817,10 +930,14 @@ export function DiscoveryRuns({ run }: { run: Run }) {
                     `${r.report.ranking.filtered} filtered · `}
                   {r.report.ranking.mode === "opportunity" ? (
                     <>
-                      {r.report.ranking.computed} reviews ·{" "}
-                      {r.report.ranking.full ?? 0} full ·{" "}
-                      {r.report.ranking.cached} cached ·{" "}
-                      {r.report.ranking.pending} pending
+                      {r.report.ranking.reviewed != null
+                        ? `${r.report.ranking.reviewed} unique jobs reviewed`
+                        : `${r.report.ranking.computed} review actions`}{" "}
+                      · {r.report.ranking.pending} pending
+                      {!!r.report.ranking.deferred_unreviewed &&
+                        ` · ${r.report.ranking.deferred_unreviewed} Watch jobs deferred`}{" "}
+                      · {r.report.ranking.full ?? 0} full reviews this run ·{" "}
+                      {r.report.ranking.cached} cached
                       {!!r.report.ranking.raw_chars && (
                         <>
                           {" "}
@@ -842,9 +959,17 @@ export function DiscoveryRuns({ run }: { run: Run }) {
                   ) : (
                     "Previous ranking"
                   )}{" "}
-                  · {r.report.ranking.elapsed_ms} ms total ·{" "}
+                  {r.report.ranking.elapsed_ms != null && (
+                    <>
+                      · {r.report.ranking.elapsed_ms} ms{" "}
+                      {r.report.ranking.mode === "opportunity" &&
+                      r.report.ranking.reviewed == null
+                        ? "last worker slice"
+                        : "processing"}
+                    </>
+                  )}
                   {r.report.ranking.rules_ms != null && (
-                    <>{r.report.ranking.rules_ms} ms rules</>
+                    <> · {r.report.ranking.rules_ms} ms rules</>
                   )}
                 </p>
               )}
@@ -867,26 +992,6 @@ export function DiscoveryRuns({ run }: { run: Run }) {
                   ) : (
                     "No structured job descriptions available for section comparison."
                   )}
-                </p>
-              )}
-              {!!r.report.ranking.exhausted && (
-                <p className="warning">
-                  {r.report.ranking.exhausted} reviews stopped after repeated
-                  failures. Request a full review from the Inbox to retry.
-                </p>
-              )}
-              {r.report.ranking.cap && (
-                <p>{capNames[r.report.ranking.cap] ?? r.report.ranking.cap}</p>
-              )}
-              {r.report.resume_daily && (
-                <p>Daily continuation requested for the next UTC day.</p>
-              )}
-              {r.report.ranking.fallback && (
-                <p className="warning">
-                  {r.report.ranking.fallback === "no_evidence"
-                    ? "Verify profile claims before running opportunity review."
-                    : (fallback[r.report.ranking.fallback] ??
-                      "Previous ranking was incomplete.")}
                 </p>
               )}
             </>

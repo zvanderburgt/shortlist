@@ -492,9 +492,22 @@ async def check_sources(ctx, run_id: str):
         run = await db.get(DiscoveryRun, uid, with_for_update=True)
         if run and run.status == "running" and run.attempts == attempt:
             ranking = report["ranking"]
+            # A stop or settings change can preempt a slice before it rebuilds
+            # the queue. Keep the last coherent snapshot in that case.
+            previous = (run.report or {}).get("ranking") or {}
+            if previous.get("mode") == "opportunity" and "reviewed" not in ranking:
+                ranking = report["ranking"] = {
+                    **previous,
+                    "resume": bool(ranking.get("resume")),
+                    "fallback": ranking.get("fallback"),
+                }
             if run.error_code == "stop_requested":
                 run.error_code = None
-                if ranking.pop("resume", None) or ranking.get("pending"):
+                if (
+                    ranking.pop("resume", None)
+                    or ranking.get("pending")
+                    or ranking.get("fallback") == "profile_changed"
+                ):
                     ranking["fallback"] = "stopped"
             if not ranking.get("resume"):
                 report.pop("ranking_progress", None)

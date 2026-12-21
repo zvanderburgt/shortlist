@@ -194,6 +194,7 @@ async def test_daily_cap_continues_full_review_even_with_fit(test_env):
             )
         second = await ranking.rank(factory, owner.id, cfg, unranked_only=True)
         assert second["full"] == 1 and second["computed"] == 1, second
+        assert second["reviewed"] == second["cached"] == 5
         assert len(route.calls) == 2
 
 
@@ -260,6 +261,8 @@ async def test_uncertain_adjacent_roles_reviewed_and_unrelated_jobs_excluded(tes
         )
         result = await ranking.rank(factory, owner.id, cfg)
         assert result["computed"] == 2 and result["filtered"] == 4, result
+        assert result["clarification_reviewed"] == result["reviewed"] == 2
+        assert result["clarification_reasons"]["confirm_salary"] == 2
         assert len(route.calls) == 2
         for call in route.calls:
             content = call.request.content.decode()
@@ -432,8 +435,14 @@ async def test_worker_slice_resume_and_stale_evidence(test_env, monkeypatch):
         route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
         await client.put("/api/sources/matching", json=CONFIG)
         run = (await client.post("/api/sources/rank")).json()["id"]
-        for _ in range(3):
+        elapsed = 0
+        for i in range(3):
             await check_sources({"factory": factory, "settings": cfg}, run)
+            async with factory() as db:
+                stats = (await db.get(DiscoveryRun, UUID(run))).report["ranking"]
+                assert stats["reviewed"] == i + 1 and stats["cached"] == 0
+                assert stats["elapsed_ms"] > elapsed
+                elapsed = stats["elapsed_ms"]
         assert len(route.calls) == 3
         async with factory.begin() as db:
             record = await db.get(DiscoveryRun, UUID(run))
@@ -456,7 +465,9 @@ async def test_watch_manual_review_and_duplicate_cache(test_env):
         route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
         await client.put("/api/profile", json=dict(preferences=dict(require_salary=True)))
         await client.put("/api/sources/matching", json=dict(CONFIG, include_watch=False))
-        assert (await ranking.rank(factory, owner.id, cfg))["deferred"] == 2
+        stats = await ranking.rank(factory, owner.id, cfg)
+        assert stats["deferred"] == stats["deferred_unreviewed"] == 2
+        assert stats["clarification_reviewed"] == stats["pending"] == 0
         page = (await client.get("/api/sources/listings?fit=eligible")).json()
         assert not route.calls and page["opportunity_pending"] == 0
         assert (await client.get("/api/sources/listings?fit=awaiting")).json()["total"] == 0
@@ -508,6 +519,7 @@ async def test_budget_split_and_outage_do_not_exhaust_jobs(test_env, monkeypatch
             )
         first = await ranking.rank(factory, owner.id, cfg)
         assert first["fallback"] == "fast_unavailable" and not first.get("failed")
+        assert first["fast_error"] == "http_500"
         outage = False
         monkeypatch.setattr(ranking, "FAST_BATCH", 1)
         progress = {}
@@ -705,3 +717,102 @@ async def test_weak_review_stays_available_outside_recommendations(test_env):
                 db, owner.id, mail.Preferences(min_fit=0), now - timedelta(days=7), now
             )
             assert not report["top"] and not report["watch"]
+
+
+async def test_output_limit_splits_batch_without_penalizing_jobs(test_env):
+    factory, owner, _, cfg = test_env
+    await seed(factory, owner, 3)
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        await client.put("/api/sources/matching", json=dict(CONFIG, daily_requests=1))
+
+        def truncate(request):
+            if request.content.count(b"Product builder") > 1:
+                return httpx.Response(200, json={"choices": [{"finish_reason": "length"}]})
+            return reply(request)
+
+        route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=truncate)
+        for day in range(4):
+            result = await ranking.rank(factory, owner.id, cfg)
+            assert result["reviewed"] == day and not result.get("failed"), result
+            async with factory.begin() as db:
+                state = (await db.get(User, owner.id)).opportunity_state
+                assert ("output_batch" in state) == (day < 3)
+                await db.execute(
+                    update(LlmRun).values(created_at=datetime.now(UTC) - timedelta(days=1))
+                )
+        assert len(route.calls) == 4
+
+
+async def test_historical_fast_failure_uses_only_last_matching_attempt(test_env, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.db.models import DiscoveryRun
+
+    factory, owner, other, cfg = test_env
+    monkeypatch.setattr("app.api.sources.worker_status", AsyncMock(return_value="offline"))
+    start = datetime.now(UTC) - timedelta(minutes=5)
+    async with factory.begin() as db:
+        db.add(
+            DiscoveryRun(
+                user_id=owner.id,
+                trigger="ranking",
+                status="partial",
+                queued_at=start,
+                finished_at=start + timedelta(seconds=20),
+                report={
+                    "kind": "discovery",
+                    "results": [],
+                    "ranking": {"mode": "opportunity", "fallback": "fast_unavailable"},
+                },
+            )
+        )
+        for uid, offset, code in [
+            (owner.id, 1, "http_401"),
+            (owner.id, 2, "http_503"),
+            (other.id, 3, "http_403"),
+            (owner.id, 4, "budget_discovery_requests"),
+            (owner.id, 30, "http_400"),
+        ]:
+            db.add(
+                LlmRun(
+                    user_id=uid,
+                    task_type="discovery_opportunity",
+                    model_id="test",
+                    status="budget_blocked" if code.startswith("budget_") else "error",
+                    error_code=code,
+                    created_at=start + timedelta(seconds=offset),
+                )
+            )
+    async with _make_client_for_user(factory, owner, cfg) as client:
+        runs = (await client.get("/api/sources/runs")).json()["runs"]
+        assert runs[0]["last_fast_error"] == "http_503"
+
+
+async def test_changed_evidence_keeps_last_slice_summary(test_env, monkeypatch):
+    from uuid import UUID
+
+    from app.db.models import DiscoveryRun
+
+    factory, owner, _, cfg = test_env
+    await seed(factory, owner, 2)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 1)
+    monkeypatch.setattr(ranking, "FAST_BATCH", 1)
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
+        await client.put("/api/sources/matching", json=CONFIG)
+        run = (await client.post("/api/sources/rank")).json()["id"]
+        await check_sources({"factory": factory, "settings": cfg}, run)
+        async with factory.begin() as db:
+            before = (await db.get(DiscoveryRun, UUID(run))).report["ranking"]
+            await db.execute(
+                update(ProfileClaim)
+                .where(ProfileClaim.claim_text == CLAIM)
+                .values(verified_by_user=False)
+            )
+        await check_sources({"factory": factory, "settings": cfg}, run)
+        async with factory() as db:
+            record = await db.get(DiscoveryRun, UUID(run))
+            after = record.report["ranking"]
+            assert record.status == "partial" and after["fallback"] == "profile_changed"
+            assert after["reviewed"] == after["pending"] == len(route.calls) == 1
+            assert after["elapsed_ms"] == before["elapsed_ms"]

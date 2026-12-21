@@ -280,6 +280,30 @@ def take_batch(selected, rows, queue, deep, full, templates):
     return batch, jobs, original_chars
 
 
+def failure_code(code=None, status=None):
+    """Keep provider messages, prompts and arbitrary error strings out of run history."""
+    if isinstance(status, int) and 400 <= status <= 599:
+        return f"http_{status}"
+    if code and re.fullmatch(r"(?:http|chatgpt)_[45][0-9]{2}", code):
+        return code.replace("chatgpt_", "http_")
+    if code in {
+        "empty_choices",
+        "invalid_choice",
+        "missing_message",
+        "empty_content",
+        "output_limit",
+        "invalid_http_json",
+        "incomplete_stream",
+        "transport_error",
+        "connect_timeout",
+        "timeout",
+        "invalid_json",
+        "schema_validation_error",
+    }:
+        return code
+    return "request_failed"
+
+
 async def run(
     factory,
     owner,
@@ -326,9 +350,31 @@ async def run(
     if progress.get("opportunity_signature", signature) != signature:
         return report | {"fallback": "profile_changed"}
     progress["opportunity_signature"] = signature
-    report.update(progress.get("totals", {}))
+    # Truncation can spend the last request of the day. Remember the smaller
+    # size across runs, independently of temporary budget-based reductions.
+    limit = state.get("output_batch", {})
+    if limit.get("signature") != signature:
+        state.pop("output_batch", None)
+    prior = progress.get("totals", {})
+    report.update(prior)
     report.update(mode="opportunity", pending=0, cached=0, deferred=0, manual=bool(manual))
-    report["rules_ms"] = round((time.monotonic() - started) * 1000)
+    report["rules_ms"] = prior.get("rules_ms", 0) + round((time.monotonic() - started) * 1000)
+    report["clarification_reasons"] = dict(
+        Counter(reason for c in candidates for reason in c.values["fit_detail"]["clarification"])
+    )
+
+    def snapshot():
+        # Full reviews can upgrade initial reviews. Count each group once.
+        reviewed = [c for c in candidates if c.values["fit"] is not None]
+        return report | dict(
+            reviewed=len(reviewed),
+            clarification_reviewed=sum(
+                bool(c.values["fit_detail"]["clarification"]) for c in reviewed
+            ),
+            deferred_unreviewed=len(candidates) - len(reviewed) - report["pending"],
+            elapsed_ms=prior.get("elapsed_ms", 0) + round((time.monotonic() - started) * 1000),
+        )
+
     broad, deep = [], []
     now = time.time()
     skipped = set(progress.get("skip_reviews", []))
@@ -377,24 +423,27 @@ async def run(
             report["waiting"] = report.get("waiting", 0) + 1
             continue
         (deep if c.values["fit"] is not None else broad).append(c)
+    report["cached"] = max(0, report["cached"] - prior.get("computed", 0) + prior.get("full", 0))
     async with factory.begin() as db:
-        if not await active(db, owner, config, ctx, run_id, protections):
-            return report | {"fallback": "profile_changed"}
+        user = await active(db, owner, config, ctx, run_id, protections)
+        if not user:
+            return snapshot() | {"fallback": "profile_changed"}
+        if not manual and not report["pending"] and state.pop("output_batch", None):
+            user.opportunity_state = dict(state)
         if run_id:
             worker = await db.get(DiscoveryRun, run_id)
-            worker.report = {**worker.report, "ranking": dict(report)}
+            worker.report = {**worker.report, "ranking": snapshot()}
         changes = [dict(id=uid, **c.values) for c in candidates for uid in c.ids]
         for i in range(0, len(changes), 128):
             await db.execute(update(Listing), changes[i : i + 128])
     if not candidates or (
         not broad and not deep and not report.get("waiting") and not progress.get("budget_deferred")
     ):
-        report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
-        return report
+        return snapshot()
     if problem:
-        return report | {"fallback": "fast_unavailable"}
+        return snapshot() | {"fallback": "fast_unavailable", "fast_error": "configuration"}
     if not evidence_set(claims, bool(manual)):
-        return report | {"fallback": "no_evidence"}
+        return snapshot() | {"fallback": "no_evidence"}
     client = ranking.discovery_client(factory, cfg, run_id)
     windows = packed_windows(broad, state)
     attempts = 0
@@ -419,6 +468,7 @@ async def run(
                     queue,
                     min(
                         progress.get("batch_limit", MAX_BATCH),
+                        state.get("output_batch", {}).get("size", MAX_BATCH),
                         max(1, cfg.llm_extract_jd_tokens // 450),
                     ),
                 )
@@ -426,7 +476,7 @@ async def run(
         )
         async with factory() as db:
             if not await active(db, owner, config, ctx, run_id, protections):
-                return report | {"fallback": "stopped"}
+                return snapshot() | {"fallback": "stopped"}
             rows = {
                 r.id: r
                 for r in await db.execute(
@@ -460,6 +510,7 @@ async def run(
                     timeout_seconds=ranking.FAST_TIMEOUT,
                 )
             results = validated(answer.parsed.reviews, jobs, evidence, names, banned)
+            invalid_reason = "no_valid_reviews"
             if not full:
                 report["raw_chars"] = report.get("raw_chars", 0) + original_chars
                 compressed = sum(len(j["description"]) for j in jobs)
@@ -492,16 +543,30 @@ async def run(
             )
             break
         except StructuredOutputError as exc:
+            if exc.error_code == "output_limit" and len(batch) > 1:
+                state["output_batch"] = {"signature": signature, "size": len(batch) // 2}
+                async with factory.begin() as db:
+                    user = await active(db, owner, config, ctx, run_id, protections)
+                    if not user:
+                        return snapshot() | {"fallback": "stopped"}
+                    user.opportunity_state = dict(state)
+                queue.extendleft(reversed(batch))
+                continue
+            invalid_reason = failure_code(exc.error_code)
             if exc.error_code in {
                 "empty_choices",
                 "invalid_choice",
                 "missing_message",
                 "empty_content",
             }:
-                report["fallback"] = "fast_unavailable"
+                report.update(fallback="fast_unavailable", fast_error=invalid_reason)
                 break
             results = {}
         except (LLMError, PlanError, TimeoutError, ValueError) as exc:
+            report["fast_error"] = failure_code(
+                "timeout" if isinstance(exc, TimeoutError) else getattr(exc, "error_code", None),
+                getattr(exc, "status_code", None),
+            )
             # An outage is not a failed assessment of the individual postings.
             report["fallback"] = (
                 "rate_limited"
@@ -515,7 +580,7 @@ async def run(
         async with factory.begin() as db:
             user = await active(db, owner, config, ctx, run_id, protections)
             if not user:
-                return report | {"fallback": "profile_changed"}
+                return snapshot() | {"fallback": "profile_changed"}
             available = {
                 r.id: posting_key(r.posting)
                 for r in await db.execute(
@@ -557,24 +622,27 @@ async def run(
                 else:
                     state["broad"] = state.get("broad", 0) + len(batch)
                     state["window"] = [str(item.uid) for item in queue]
+                if not report["pending"]:
+                    state.pop("output_batch", None)
                 state["next_full"] = not full
                 user.opportunity_state = dict(state)
         if progress["streak"] >= ranking.MAX_FAILURE_STREAK:
-            report["fallback"] = "fast_unavailable"
+            report.update(
+                fallback="fast_unavailable",
+                fast_error=invalid_reason,
+                invalid_streak=progress["streak"],
+            )
             break
     if progress.get("budget_deferred") and not report.get("resume") and not report.get("fallback"):
         report.update(fallback="budget", cap=progress["size_cap"])
-    report["cached"] = max(
-        0,
-        report["cached"]
-        - progress.get("totals", {}).get("computed", 0)
-        + progress.get("totals", {}).get("full", 0),
-    )
+    report = snapshot()
     if report.get("resume"):
         progress["skip_reviews"] = sorted(skipped)
         progress["totals"] = {
             k: report[k]
             for k in (
+                "elapsed_ms",
+                "rules_ms",
                 "computed",
                 "full",
                 "raw_chars",
@@ -606,5 +674,4 @@ async def run(
                 ):
                     state["resume_after"] = datetime.now(UTC).date().isoformat()
                 user.opportunity_state = dict(state)
-    report["elapsed_ms"] = round((time.monotonic() - started) * 1000)
     return report
