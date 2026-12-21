@@ -26,7 +26,7 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
-from app.jobs import adzuna, finder, gaps, handled, workspace
+from app.jobs import adzuna, finder, gaps, handled, priorities, suggestions, workspace
 from app.jobs import search as search_api
 from app.jobs.discovery import (
     ACTIVE,
@@ -66,6 +66,16 @@ async def sources(
         )
     ).one()
     return view(owner, await schedule_rows(db, owner.id))
+
+
+@router.get("/suggestions")
+async def suggested_sources(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    owner = await db.get(User, user.id, populate_existing=True)
+    return await suggestions.suggest(
+        db, owner.id, Preferences.model_validate(owner.discovery_preferences or {})
+    )
 
 
 @router.put("")
@@ -264,7 +274,7 @@ async def listings(
         "awaiting",
     ] = "all",
     min_fit: int | None = Query(None, ge=0, le=100),
-    sort: Literal["fit", "newest", "company"] = "fit",
+    sort: Literal["fit", "priority", "qualification", "desirability", "newest", "company"] = "fit",
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -372,6 +382,21 @@ async def search_canada(body: adzuna.Search, user: User = Depends(get_current_us
         return {"items": await adzuna.search(body)}
     except adzuna.SearchError as exc:
         raise HTTPException(502, str(exc)) from None
+
+
+@router.put("/priorities")
+async def save_priorities(
+    body: priorities.Priorities,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        update(User)
+        .where(User.id == user.id)
+        .values(ranking_priorities=None if body.preset == "legacy" else body.model_dump())
+    )
+    await db.commit()
+    return body
 
 
 @router.get("/matching")

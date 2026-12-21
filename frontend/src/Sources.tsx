@@ -1,7 +1,7 @@
 import { SettingToggle } from "./SettingToggle";
 import { DigestSettings } from "./Digest";
 import { Discovery, Schedule } from "./Discovery";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Trail } from "./Trail";
 import { Building2, Plus, Search } from "lucide-react";
 import { api, Run } from "./api";
@@ -174,6 +174,179 @@ export function Sources({
   );
 }
 
+function prepareSuggestion(
+  form: HTMLFormElement | null,
+  draft: Record<string, string>,
+) {
+  if (!form) return false;
+  const fields = Object.entries(draft).map(([key, value]) => ({
+    input: form.elements.namedItem(key) as HTMLInputElement,
+    value,
+  }));
+  if (
+    fields.some(
+      ({ input, value }) =>
+        input.value !== input.defaultValue && input.value !== value,
+    ) &&
+    !window.confirm("Replace the current form entries with this suggestion?")
+  )
+    return false;
+  form.reset();
+  for (const { input, value } of fields) input.value = value;
+  fields[0].input.focus();
+  return true;
+}
+
+type Employer = {
+  name: string;
+  title: string;
+  source: string;
+  count: number;
+  url: string | null;
+};
+type SuggestedSources = {
+  employers: Employer[];
+  boards: Board[];
+  searches: { query: string; reason: string }[];
+};
+
+function Suggestions({
+  version,
+  find,
+  prepare,
+  follow,
+  finding,
+}: {
+  version: number;
+  find: (company: Employer) => void;
+  prepare: (query: string) => void;
+  follow: (board: Board) => void;
+  finding: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<SuggestedSources>();
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setData(undefined);
+    setFailed(false);
+    api<SuggestedSources>(
+      "/sources/suggestions",
+      undefined,
+      "GET",
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setData(result);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [open, version, attempt]);
+  return (
+    <details className="card" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Suggested employers and searches</summary>
+      <div className="stack">
+        <p>
+          Shortlist checks up to 500 active feed and Google Jobs listings
+          locally. Follow a board or save a search to include it in discovery.
+        </p>
+        {failed ? (
+          <div className="warning spread">
+            <p role="status">Couldn’t load suggestions.</p>
+            <button className="secondary" onClick={() => retry(attempt + 1)}>
+              Retry
+            </button>
+          </div>
+        ) : !data ? (
+          <p role="status">Checking stored jobs…</p>
+        ) : (
+          <>
+            <div className="setting-group">
+              <h3>From your discoveries</h3>
+              {!data.employers.length && (
+                <p>No new employers from your active sources yet.</p>
+              )}
+              {data.employers.map((item) => (
+                <div key={item.name} className="spread source-board">
+                  <div>
+                    <strong>{item.name}</strong>
+                    <p>
+                      {item.title} · {item.source}
+                      {item.count > 1 && ` · ${item.count} jobs`}
+                    </p>
+                    {item.url && <small>{item.url}</small>}
+                  </div>
+                  <button
+                    className="secondary"
+                    disabled={finding}
+                    aria-label={`Review board for ${item.name}`}
+                    onClick={() => find(item)}
+                  >
+                    Review in finder
+                  </button>
+                </div>
+              ))}
+            </div>
+            {!!data.searches.length && (
+              <div className="setting-group">
+                <h3>Broaden your Google Jobs search</h3>
+                <p>
+                  Review a role from Job Preferences before saving. Searches use
+                  your JSearch key when discovery runs.
+                </p>
+                {data.searches.map(({ query, reason }) => (
+                  <div key={query} className="spread source-board">
+                    <div>
+                      <strong>{query}</strong>
+                      <p>{reason} · Canada</p>
+                    </div>
+                    <button
+                      className="secondary"
+                      aria-label={`Review search for ${query}`}
+                      onClick={() => prepare(query)}
+                    >
+                      Review search
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {!!data.boards.length && (
+              <details className="inset">
+                <summary>
+                  Additional employer boards ({data.boards.length})
+                </summary>
+                <p>
+                  These public Greenhouse boards are available outside the
+                  automatic catalog.
+                </p>
+                {data.boards.map((b) => (
+                  <div key={b.url} className="spread source-board">
+                    <a href={b.url} target="_blank" rel="noreferrer">
+                      {b.name}
+                    </a>
+                    <button
+                      className="secondary"
+                      aria-label={`Follow ${b.name}`}
+                      onClick={() => follow(b)}
+                    >
+                      Follow
+                    </button>
+                  </div>
+                ))}
+              </details>
+            )}
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function SourceSettings({
   run,
   active,
@@ -192,6 +365,8 @@ function SourceSettings({
   const [providerFilter, setProviderFilter] = useState("");
   const [bulk, setBulk] = useState("");
   const [bulkNote, setBulkNote] = useState("");
+  const finder = useRef<HTMLFormElement>(null);
+  const searchesForm = useRef<HTMLFormElement>(null);
   const [finding, setFinding] = useState(false);
   const [findError, setFindError] = useState("");
   const [findCompany, setFindCompany] = useState("");
@@ -381,6 +556,30 @@ function SourceSettings({
             ))}
           </div>
         </section>
+        {active && panel === "boards" && (
+          <Suggestions
+            version={p.version}
+            finding={finding}
+            follow={(b) => save({ followed: [...p.followed, b] })}
+            find={(item) => {
+              if (
+                prepareSuggestion(finder.current, {
+                  find_company: item.name,
+                  find_website: item.url ?? "",
+                })
+              ) {
+                setFindResult(undefined);
+                setFindError("");
+              }
+            }}
+            prepare={(role) => {
+              prepareSuggestion(searchesForm.current, {
+                search_query: role,
+                search_country: "ca",
+              });
+            }}
+          />
+        )}
         <section className="card stack">
           <div className="setting-group">
             <h2>Google Jobs</h2>
@@ -497,6 +696,7 @@ function SourceSettings({
           )}
           {searches.length < 5 && (
             <form
+              ref={searchesForm}
               className="inset stack"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -564,6 +764,7 @@ function SourceSettings({
               </p>
             </div>
             <form
+              ref={finder}
               className="inset stack"
               onSubmit={async (e) => {
                 e.preventDefault();

@@ -361,3 +361,27 @@ catalog_path = Path(__file__).resolve().parent / "employers.json"
 CATALOG = [
     Board.model_validate(row) for row in json.loads(catalog_path.read_text(encoding="utf-8"))
 ]
+
+# These boards are available in the finder but never joined to scheduled discovery
+# until the user follows them. CATALOG, by contrast, runs by default.
+OPTIONAL_BOARDS = [
+    Board(name=name, url=f"https://job-boards.greenhouse.io/{slug}")
+    for name, slug in [
+        ("Block", "block"),
+        ("Brex", "brex"),
+        ("Cloudflare", "cloudflare"),
+        ("Discord", "discord"),
+        ("DoorDash Canada", "doordashcanada"),
+        ("Dropbox", "dropbox"),
+        ("Duolingo", "duolingo"),
+        ("Elastic", "elastic"),
+        ("Figma", "figma"),
+        ("Geotab", "geotab"),
+        ("Hootsuite", "hootsuite"),
+        ("Lyft", "lyft"),
+        ("Pinterest", "pinterest"),
+        ("Reddit", "reddit"),
+        ("Robinhood", "robinhood"),
+        ("Twilio", "twilio"),
+    ]
+]

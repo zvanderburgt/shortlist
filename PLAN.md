@@ -292,6 +292,57 @@ existing upgrade script. Check real resource use on the shared home server.
 reports per-source errors and usage, and produces an in-app digest. An opted-in SMTP
 recipient gets one report. A failed email or Fast call leaves the dashboard usable.
 
+### Phase 2 extension — Personal ranking and wider discovery
+
+The Opus 5.5, Neon 4 and Astra 6.3 council identified two separate needs.
+Find relevant employers outside the existing watchlist and let the candidate
+decide which eligible opportunities deserve attention first.
+
+1. **Ranking priorities.** Keep the existing order by default. Offer presets for
+   qualification, balance, remote work, pay and career growth, plus custom
+   weights. Keep mandatory constraints in Job Preferences and criteria. Save
+   soft priorities separately so adjustments leave paid review keys intact.
+2. **Explain each score.** Show verified requirement coverage when available,
+   preference alignment and review priority separately. Label local estimates
+   and opportunity tiers by their actual basis. Explain missing factors. Offer
+   independent sorts before pagination and use the chosen priority for new
+   digest selections. Preserve fit thresholds, Watch, hard exclusions, prior
+   reports, application snapshots and the opportunity exploration schedule.
+3. **Employer discovery.** Derive suggestions locally from discovered employers
+   and supported posting links. Show examples and why each employer appears.
+   Reuse the board finder and require an explicit follow before scheduling a
+   new board. Deduplicate against monitored employers and respect provider settings.
+4. **Filter diagnostics.** Compare current rules with temporary relaxations on
+   the same bounded, deduplicated set of available jobs. Show counts, primary
+   reasons, changed examples and any sampling limit. Reuse local eligibility and
+   criteria logic. Never save drafts, queue work or contact a provider in preview.
+5. **Dismissal feedback.** Collect optional structured reasons alongside private
+   notes. Keep future title or employer penalties explicit. Suggest adjustments
+   for recurring patterns and let the user decide whether to change preferences.
+6. **Source coverage.** Offer additional verified employer boards separately
+   from the automatically searched catalog. Support broader and adjacent role
+   searches using existing search controls. Check yield before adding new
+   provider adapters or background probes.
+7. **Outcome-informed recommendations.** Record dated application milestones
+   independently of archiving. Support corrections and removal. Count distinct
+   confirmed applications, separate pending results and suppress comparisons on
+   sparse data. Show local, advisory suggestions with supporting counts. Exports
+   and old completed jobs supply no evidence of submission.
+
+**Implementation status.** All seven changes are implemented with schema
+`0024_search_feedback`. The original ranking remains the default. The simulator
+checks up to 500 job groups and the 16 additional employer boards are opt-in.
+Outcome advice requires at least five known results in each comparison group.
+
+**Acceptance.** Test upgrades from 0023, per-user isolation, unknown facts,
+duplicate groups, mixed scoring modes, Inbox and Digest ordering, and reversible
+feedback. Editing priorities and previewing filters must spend no model requests.
+Suggestions must leave schedules untouched. Keep private notes and outcomes out
+of provider payloads and email.
+
+**Still to measure.** Compare useful jobs in the top five and new employers
+found on real saved searches at equal spend.
+
 ### Phase 3 (~16–18 hrs) — Grounding Guard & Apply Workspace
 - **Deliverables:**
   - Extend the Phase 1 provider settings to new writing tasks.

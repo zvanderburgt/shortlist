@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.jobs import dayforce, workday
 from app.jobs import search as search_api
 from app.jobs.boards import AGENT, BoardError, Boards, endpoint_for, parse, provider, public_client
-from app.jobs.sources import CATALOG, Board, Preferences, Source
+from app.jobs.sources import CATALOG, OPTIONAL_BOARDS, Board, Preferences, Source
 
 FIND_LOCK = asyncio.Semaphore(1)
 TOTAL_TIMEOUT = 25
@@ -427,6 +427,11 @@ async def find_boards(
         for board in [*prefs.followed, *CATALOG]:
             norm = _normalize_name(board.name)
             if norm == needle or (len(needle) >= 3 and (needle in norm or norm in needle)):
+                record(board, "catalog")
+        # A partial match on a generic optional name (e.g. Block) must not
+        # prevent discovery of a different employer's board.
+        for board in OPTIONAL_BOARDS:
+            if _normalize_name(board.name) == needle:
                 record(board, "catalog")
 
     reader = Boards()

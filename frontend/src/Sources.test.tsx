@@ -547,3 +547,81 @@ it("keeps the Usage overview compact and exposes older discovery runs", async ()
   await user.click(toggle);
   expect(screen.queryByText("Manual · completed")).toBeNull();
 });
+
+it("prepares suggested boards and role searches locally until the user saves", async () => {
+  const user = userEvent.setup();
+  const board = {
+    name: "Geotab",
+    url: "https://job-boards.greenhouse.io/geotab",
+  };
+  const employer = {
+    name: "Pine",
+    url: "https://jobs.lever.co/pine",
+    source: "Google Jobs",
+    title: "Developer",
+    count: 2,
+  };
+  let preferences = {
+    version: 0,
+    disabled: [],
+    followed: [],
+    schedule: {},
+    searches: [],
+  };
+  const request = vi.fn(async (url, init) => {
+    if (url === "/api/sources/suggestions")
+      return Response.json({
+        employers: [employer],
+        boards: preferences.followed.length ? [] : [board],
+        searches: preferences.searches.length
+          ? []
+          : [{ query: "Technical Lead", reason: "Adjacent role" }],
+      });
+    expect(url).toBe("/api/sources");
+    if (init.method === "PUT")
+      preferences = {
+        ...JSON.parse(init.body),
+        version: preferences.version + 1,
+      };
+    return Response.json({
+      preferences,
+      catalog: [],
+      hosts: { "job-boards.greenhouse.io": "Greenhouse" },
+      search_key: true,
+    });
+  });
+  vi.stubGlobal("fetch", request);
+  render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(await screen.findByText("Suggested employers and searches"));
+  await user.click(
+    await screen.findByRole("button", { name: "Review board for Pine" }),
+  );
+  expect(
+    (screen.getByLabelText("Company to find") as HTMLInputElement).value,
+  ).toBe("Pine");
+  expect(
+    (screen.getByLabelText(/Company website/) as HTMLInputElement).value,
+  ).toBe(employer.url);
+  await user.click(
+    screen.getByRole("button", { name: "Review search for Technical Lead" }),
+  );
+  expect(
+    (screen.getByLabelText("Search query") as HTMLInputElement).value,
+  ).toBe("Technical Lead");
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    "/api/sources",
+    "/api/sources/suggestions",
+  ]);
+  await user.click(
+    screen.getByRole("button", { name: "Add Google Jobs search" }),
+  );
+  await waitFor(() =>
+    expect(preferences.searches).toEqual([
+      { query: "Technical Lead", country: "ca" },
+    ]),
+  );
+  await user.click(await screen.findByText(/Additional employer boards/));
+  await user.click(screen.getByRole("button", { name: "Follow Geotab" }));
+  await screen.findByRole("button", { name: "Unfollow Geotab" });
+  expect(preferences.followed).toEqual([board]);
+});

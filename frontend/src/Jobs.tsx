@@ -1,6 +1,7 @@
 import { useUnsaved } from "./hooks/useUnsaved";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import type { Navigate } from "./hooks/useNavigation";
+import { FeedbackReport, HistoryEditor, latestMilestone } from "./Outcomes";
 import { JobDescription } from "./JobDescription";
 import { Evidence, Rating } from "./Assessment";
 import { Inbox } from "./Inbox";
@@ -235,6 +236,17 @@ export function Jobs({
                 <FeedbackNote feedback={job.dismissal} />
               </>
             )}
+            <HistoryEditor
+              key={job.id}
+              job={job}
+              run={run}
+              saved={(saved) => {
+                patch({
+                  jobs: data.jobs.map((j) => (j.id === job.id ? saved : j)),
+                });
+                show({ ...job, ...saved });
+              }}
+            />
             <p>Profile v{job.score.profile_version} · Saved at intake</p>
             {b.preflight?.outcome === "overridden" && (
               <p className="warning">
@@ -427,6 +439,9 @@ export function Jobs({
                 ? "Archived applications"
                 : "Applications in progress"}
           </h2>
+          {!adding && !inbox && !isDetail && (
+            <FeedbackReport run={run} navigate={navigate} />
+          )}
           <form
             hidden={!adding}
             onChange={() => markDirty(true)}
@@ -532,6 +547,9 @@ export function Jobs({
                     <span className="tag capitalize">
                       {item.application_state}
                     </span>
+                  )}
+                  {latestMilestone(item) && (
+                    <span className="tag">{latestMilestone(item)}</span>
                   )}
                   {item.package_built && (
                     <span className="tag">Package built</span>

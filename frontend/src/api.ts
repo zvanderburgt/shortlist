@@ -109,11 +109,34 @@ export interface Assessment {
   preferred: Skills;
   unknowns?: string[];
 }
+export const dismissalReasons = {
+  role: "Wrong role",
+  seniority: "Wrong seniority",
+  skills: "Skills mismatch",
+  compensation: "Compensation too low",
+  commute: "Commute too far",
+  work_mode: "Work arrangement",
+  management: "Too much management",
+  industry: "Wrong industry",
+  timing: "Bad timing",
+  other: "Other",
+};
+export const milestones = {
+  applied: "Applied",
+  screen: "Screening",
+  interview: "Interview",
+  offer: "Offer",
+  accepted: "Accepted",
+  rejected: "Rejected",
+  withdrawn: "Withdrawn",
+};
 export interface Feedback {
+  reason?: keyof typeof dismissalReasons;
   note: string;
   lower: "company" | "title" | null;
 }
 export interface Job {
+  outcomes?: Partial<Record<keyof typeof milestones, string>>;
   application_state?: "in_progress" | "completed" | "dismissed";
   dismissal?: Feedback | null;
   package_built?: boolean;

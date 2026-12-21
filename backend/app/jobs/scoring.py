@@ -220,7 +220,7 @@ def qualification_coverage(required, preferred, skill_aliases, claims, *, compon
     return skills(required), skills(preferred)
 
 
-def _salary_fit(job, prefs):
+def salary_fit(job, prefs):
     low, high = prefs.target_salary_min_cad, prefs.target_salary_max_cad
     if low is None and high is None:
         low = prefs.min_salary_cad
@@ -278,7 +278,7 @@ def baseline(
         "location": geography(job, prefs),
         "canada_eligible": job.canada_eligible,
         "work_mode": job.work_mode in modes if job.work_mode and modes else None,
-        "salary": _salary_fit(job, prefs),
+        "salary": salary_fit(job, prefs),
     }
     commute = commute_fit(job, prefs, posting)
     # A soft commute replaces a missing city match. Keep positive matches.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Feedback } from "./api";
+import { dismissalReasons, type Feedback } from "./api";
 
 export function DismissJob({
   dismiss,
@@ -51,6 +51,8 @@ export function DismissJob({
               report(false);
               dismiss(
                 {
+                  reason: (values.get("reason") ||
+                    undefined) as Feedback["reason"],
                   note: String(values.get("note")).trim(),
                   lower: (values.get("lower") || null) as Feedback["lower"],
                 },
@@ -66,6 +68,17 @@ export function DismissJob({
           >
             <fieldset className="stack" disabled={saving}>
               <h2>Dismiss {title}?</h2>
+              <label>
+                Main reason (optional)
+                <select name="reason">
+                  <option value="">Choose a reason</option>
+                  {Object.entries(dismissalReasons).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <label>
                 Why skip this job? (optional)
                 <textarea
@@ -84,9 +97,9 @@ export function DismissJob({
                 </select>
               </label>
               <small>
-                Only your selection affects ranking. An exact match loses up to
-                10 fit points on the next ranking run. Restoring the job removes
-                this preference.
+                Reasons help identify patterns locally. Choosing a lower ranking
+                reduces priority for exact matches by up to 10 points on the
+                next ranking run. Restoring the job removes this preference.
               </small>
               <div className="end">
                 <button
@@ -115,6 +128,7 @@ export function FeedbackNote({ feedback }: { feedback?: Feedback | null }) {
   if (!feedback) return null;
   return (
     <>
+      {feedback.reason && <small>{dismissalReasons[feedback.reason]}</small>}
       {feedback.note && (
         <p className="feedback-note">Your note · {feedback.note}</p>
       )}

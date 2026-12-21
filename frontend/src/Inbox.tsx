@@ -1,6 +1,14 @@
 import { Bookmark, ChevronDown, RotateCcw } from "lucide-react";
+import {
+  RankingPriorities,
+  FactorDetails,
+  type Factors,
+  type Priorities,
+  type Presets,
+} from "./RankingPriorities";
 import { JobDescription } from "./JobDescription";
 import { DiscoveryHistory } from "./DiscoveryHistory";
+import { FilterSimulation } from "./FilterSimulation";
 import { Adzuna } from "./Adzuna";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DismissJob, FeedbackNote } from "./DismissJob";
@@ -37,6 +45,8 @@ const defaults = {
 };
 type Evidence = { id: string; context: string; text: string; alias: boolean };
 type Page = {
+  priorities?: Priorities;
+  priority_presets?: Presets;
   opportunity_pending?: number;
   run_active: boolean;
   total?: number;
@@ -72,7 +82,9 @@ type Page = {
     } | null;
     fit?: number | null;
     queued?: boolean;
+    scores?: { priority: number; desirability: number | null } | null;
     fit_detail?: {
+      factors?: Factors;
       opportunity?: {
         tier: string;
         reason: string;
@@ -440,6 +452,9 @@ export function Inbox({
           onChange={(e) => filter({ q: e.target.value })}
         />
       </label>
+      {score && view === "inbox" && (
+        <FilterSimulation key={`simulation-${clears}`} navigate={navigate} />
+      )}
       <details ref={filterPanel}>
         <summary>
           Filters &amp; sorting {filtered && " · Active"}
@@ -547,13 +562,38 @@ export function Inbox({
               value={filters.sort}
               onChange={(e) => filter({ sort: e.target.value })}
             >
-              <option value="fit">Best fit</option>
+              <option value="fit">
+                {data?.priorities && data.priorities.preset !== "legacy"
+                  ? "Saved priority"
+                  : "Best fit"}
+              </option>
+              {(data?.priorities?.preset === "legacy" ||
+                filters.sort === "priority") && (
+                <option value="priority">
+                  {data?.priorities?.preset === "legacy"
+                    ? "Priority (balanced)"
+                    : "Overall priority"}
+                </option>
+              )}
+              <option value="qualification">Qualification</option>
+              <option value="desirability">Desirability</option>
               <option value="newest">Newest first</option>
               <option value="company">Company</option>
             </select>
           </label>
         </div>
       </details>
+      {score && data?.priorities && data.priority_presets && (
+        <RankingPriorities
+          navigate={navigate}
+          saved={data.priorities}
+          presets={data.priority_presets}
+          refresh={() => {
+            filter({ sort: "fit" });
+            refresh((v) => v + 1);
+          }}
+        />
+      )}
       <div className="spread">
         <small>
           {[
@@ -688,6 +728,7 @@ export function Inbox({
             last_seen,
             fit,
             fit_detail: detail,
+            scores,
             queued,
             dismissal,
             decision,
@@ -772,6 +813,20 @@ export function Inbox({
                   )}
                 </div>
               </div>
+              {scores && (
+                <div className="row">
+                  <strong>Priority · {scores.priority}/100</strong>
+                  <span>
+                    Desirability ·{" "}
+                    {scores.desirability == null
+                      ? "Unknown"
+                      : scores.desirability + "/100"}
+                  </span>
+                  {data.priorities?.preset === "legacy" && (
+                    <small>Balanced preview</small>
+                  )}
+                </div>
+              )}
               {detail?.mode === "opportunity" && (
                 <div className="stack">
                   {detail.deferred && detail.opportunity?.depth !== "full" && (
@@ -972,6 +1027,7 @@ export function Inbox({
                               : "Provisional estimate"}{" "}
                         · Profile v{detail.profile_version}
                       </strong>
+                      {scores && <FactorDetails factors={detail.factors} />}
                       {!!detail.filters?.length && (
                         <p>
                           Filtered ·{" "}

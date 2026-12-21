@@ -25,9 +25,14 @@ from app.db.models import (
 from app.jobs import compression, extraction, gaps, handled, local_model, opportunity, related
 from app.jobs.commute import commute_fit, office_mode, office_place
 from app.jobs.decisions import EVALUATOR_VERSION, evaluate, fingerprint, known_skills
-from app.jobs.eligibility import clarification_reasons, context_overlap, occupations
+from app.jobs.eligibility import (
+    clarification_reasons,
+    context_overlap,
+    effective_facts,
+    occupations,
+)
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
-from app.jobs.scoring import baseline, geography, hard_rules
+from app.jobs.scoring import baseline, geography, hard_rules, salary_fit
 from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError, LLMRequestError
 from app.llm.ledger import LlmBudgetLedger, discovery_settings, request_limit
@@ -167,6 +172,16 @@ def filter_preferences(prefs, adjacent):
     return prefs.model_copy(update={"target_roles": [*prefs.target_roles, *roles]})
 
 
+def practical_factors(mode, location, commute, salary):
+    if commute and commute["credit"] is not None:
+        location = commute["credit"]
+    return {
+        "remote": 100 * (mode == "remote") if mode else None,
+        "location": round(100 * location) if location is not None else None,
+        "pay": 100 * salary if salary is not None else None,
+    }
+
+
 def estimate(posting, ctx, today, decision=None, metadata=None):
     prefs, adjacent, vocab, _, version = ctx[:5]
     job = restore_posting(posting)
@@ -180,11 +195,15 @@ def estimate(posting, ctx, today, decision=None, metadata=None):
     else:
         reasons = hard_rules(job, job, gates, today, discovery=True, metadata=metadata)
     role, role_fit = "", 0.0
+    growth = None
     for roles, weight in [(prefs.target_roles, 1), (adjacent, 0.8)]:
         for role_name in roles:
             tokens = terms(role_name, role=True)
             if tokens:
-                value = weight * len(tokens & title) / len(tokens)
+                overlap = len(tokens & title) / len(tokens)
+                if roles is adjacent:
+                    growth = max(growth or 0, round(100 * overlap))
+                value = weight * overlap
                 if value > role_fit:
                     role, role_fit = role_name, value
     if not prefs.target_roles and not adjacent:
@@ -207,6 +226,18 @@ def estimate(posting, ctx, today, decision=None, metadata=None):
     }
     return {
         "mode": "provisional",
+        "factors": {
+            **practical_factors(
+                effective_facts(job, job, metadata).work_mode,
+                location,
+                commute,
+                salary_fit(job, prefs),
+            ),
+            "role": round(100 * points["role"] / 45)
+            if prefs.target_roles or adjacent or context_fit is not None
+            else None,
+            "growth": growth,
+        },
         "clarification": [] if reasons else clarification_reasons(job, job, prefs, metadata),
         "rules": sum(points.values()),
         "points": points,
@@ -314,6 +345,15 @@ def apply_fast(candidate, posting, metadata, extracted, ctx, today):
         return
     unclear = clarification_reasons(job, facts, prefs, metadata)
     result = baseline(facts, ctx.profile, ctx.claims, posting=job)
+    practical = result["practical"]
+    detail.setdefault("factors", {}).update(
+        practical_factors(
+            effective_facts(job, facts, metadata).work_mode,
+            practical["location"],
+            result["commute"],
+            practical["salary"],
+        )
+    )
     score = result["qualification"]
     detail["assessment"] = {**result, "score": score}
     if score is None:

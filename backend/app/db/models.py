@@ -64,6 +64,7 @@ class User(Base):
     search_secret: Mapped[str | None] = mapped_column(Text)
     next_digest_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     matching: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
+    ranking_priorities: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     opportunity_state: Mapped[dict[str, Any] | None] = mapped_column(JSONBType)
     embedding_secret: Mapped[str | None] = mapped_column(Text)
     next_discovery_at: Mapped[datetime | None] = mapped_column(
@@ -214,6 +215,7 @@ class Job(Base):
 
     __tablename__ = "jobs"
     application_state: Mapped[str] = mapped_column(String(16), server_default="in_progress")
+    outcomes: Mapped[dict[str, str] | None] = mapped_column(JSONBType)
     dismissal: Mapped[dict | None] = mapped_column(JSONBType)
     __table_args__ = (
         CheckConstraint(

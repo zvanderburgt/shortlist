@@ -6,7 +6,7 @@ import json
 import unicodedata
 import uuid
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup
@@ -197,6 +197,43 @@ class Dismissal(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     note: str = Field(default="", max_length=500)
     lower: Literal["title", "company"] | None = None
+    reason: (
+        Literal[
+            "role",
+            "seniority",
+            "skills",
+            "compensation",
+            "commute",
+            "work_mode",
+            "management",
+            "industry",
+            "timing",
+            "other",
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+
+
+Milestone = Literal["applied", "screen", "interview", "offer", "accepted", "rejected", "withdrawn"]
+
+
+class OutcomeUpdate(BaseModel):
+    """A replacement timeline. Omitting a date clears it, and gaps are allowed."""
+
+    model_config = ConfigDict(extra="forbid")
+    outcomes: dict[Milestone, date]
+
+    @field_validator("outcomes")
+    @classmethod
+    def chronological(cls, dates):
+        if len(dates.keys() & {"accepted", "rejected", "withdrawn"}) > 1:
+            raise ValueError("Choose only one final outcome.")
+        ordered = [dates[k] for k in get_args(Milestone) if k in dates]
+        if any(d > date.today() for d in ordered):
+            raise ValueError("Record only milestones that have already happened.")
+        if ordered != sorted(ordered):
+            raise ValueError("Check the order of the application dates.")
+        return dates
 
 
 class ApplicationUpdate(BaseModel):
@@ -205,6 +242,7 @@ class ApplicationUpdate(BaseModel):
 
 
 class JobView(BaseModel):
+    outcomes: dict[Milestone, date] = Field(default_factory=dict)
     application_state: Literal["in_progress", "completed", "dismissed"]
     dismissal: Dismissal | None
     package_built: bool = False

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import CandidateProfile, CriteriaPreset, ProfileClaim, User
 from app.db.session import get_db
+from app.jobs import simulation
 from app.jobs.commute import CITIES
 from app.jobs.criteria import SOFTWARE, Criteria, PresetUpdate, PresetView, PresetWrite, name_key
 from app.jobs.decisions import evaluate, known_skills
@@ -25,6 +26,15 @@ from app.resume.schemas import (
 )
 
 router = APIRouter(prefix="/api/profile", tags=["profile"])
+
+
+@router.post("/simulate")
+async def simulate_filters(
+    body: simulation.Scenario,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await simulation.simulate(db, user.id, body)
 
 
 def _to_profile_response(profile: CandidateProfile) -> CandidateProfileResponse:

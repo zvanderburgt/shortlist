@@ -535,8 +535,11 @@ All six service memory limits total 1,424 MiB. Actual usage varies and can
 be checked with `docker stats --no-stream`.
 
 Let active discovery runs finish before upgrading. The API and worker use
-schema `0019_fast_discovery`. For a source install, run
+schema `0024_search_feedback`. For a source install, run
 `uv run alembic upgrade head` in `backend/` before starting either process.
+The upgrade adds optional ranking settings and application dates without
+reranking existing jobs. Downgrading to `0023_opportunities` deletes those
+settings and dates.
 Keep the [pre-upgrade backup](#test-an-upgrade-backup) private. For rollback,
 stop the worker and follow the [recovery instructions](#upgrade-an-existing-github-checkout)
 to restore into a separate database. Downgrading drops new discovery data.
@@ -579,6 +582,13 @@ from completed board and feed URLs. Check
 `docker compose logs --tail=50 worker redis` if runs stay queued.
 
 ## Discovery setup
+
+**Settings → Boards & feeds → Suggested employers and searches** shows up to
+eight employers drawn from 500 active feed and Google Jobs listings. Review a
+suggestion in the board finder, choose from 16 additional Greenhouse boards,
+or prepare a Canadian search from your target and adjacent roles. Opening
+suggestions is local. Only following a board or saving a search changes future
+discovery. Google Jobs searches use your JSearch key.
 
 The starter catalog lives in `backend/app/jobs/employers.json`. To contribute,
 add the public employer name and canonical HTTPS board URL, in alphabetical
@@ -638,14 +648,55 @@ counter. A posting reappears if seen again. A group remains visible while any
 source still lists it. A rolling feed can drop an open position, so disappearance
 does not prove that the employer closed it.
 
-### Dismissal feedback
+### Preview filters and personalize ranking
+
+In **Shortlist → Inbox**, expand **Why jobs are filtered** to preview current
+rules or relax selected restrictions together. The preview checks up to 500
+distinct available jobs for up to three seconds, including saved jobs and
+excluding dismissals and handled groups. It shows the first reason per job
+and examples that would change groups. It uses local facts only and saves no
+changes. Fast may uncover additional restrictions.
+
+**Ranking priorities** controls default ordering and future digest selections.
+Existing accounts keep **Original fit order**. Try **Balanced**, **Best
+qualified**, **Remote first**, **Compensation first**, **Career growth** or
+custom weights. Changes apply to stored results without a scan or model call.
+Set mandatory constraints under **Experience → Job Preferences**.
+
+- **Qualification** measures required skills supported by confirmed experience.
+  Local estimates and opportunity tiers keep their own labels.
+- **Desirability** combines weighted preferences for role and work context,
+  remote work, location and commute, annual CAD pay and adjacent roles.
+  Unknown factors receive half credit. Desirability is unavailable if every
+  weighted preference is unknown or disabled.
+- **Priority** combines these preferences with discovery fit. Higher weights
+  count more. Priority helps order reviews and does not predict interview
+  chances. Minimum fit still uses discovery fit. Earlier listings have fewer
+  factors until their next normal ranking run.
+
+Use **Filters & sorting** to compare orders. With original ordering active,
+priority and desirability use the Balanced preset for preview.
+
+### Dismissal feedback and application results
+
+Choose an optional reason when dismissing a job. In **In progress** or
+**Archive**, open a job's **Application history** to enter or correct milestone
+dates. Clear a date to remove it. Only an explicit application date counts as
+a submission. Archiving and reopening leave milestones intact.
+
+Open **Application results and dismissal patterns** in either list. Shortlist
+suggests reviewing a preference after three related dismissals. Comparisons
+by work arrangement or intake qualification require at least five known
+results per group. Pending and withdrawn applications are excluded from
+comparisons. These suggestions stay local and never change your settings.
 
 When dismissing a listing or application, you can keep a private note of up
 to 500 characters. Shortlist stores it with your decision and excludes it from
 model prompts. By default dismissal only affects that job. You can also lower
 future discovery fit for the same title or employer. Matching ignores case
-and extra spaces. The next ranking run subtracts 10 points once, with a floor
-of zero. This leaves eligibility, Match/Watch/Reject and saved scores intact.
+and extra spaces. On the next ranking run, a matching dismissal lowers the
+local estimate and weighted priority by up to 10 points each, once per job.
+This leaves eligibility, Match/Watch/Reject and saved scores intact.
 Restoring or reopening clears that dismissal and its note. Rerank to see the
 updated estimates.
 

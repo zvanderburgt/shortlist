@@ -17,7 +17,7 @@ from app.db.models import (
     LlmRun,
     User,
 )
-from app.jobs import gaps, handled, mail
+from app.jobs import gaps, handled, mail, priorities
 from app.jobs.sources import source_for_url
 from app.jobs.workspace import current_evidence, fit_order
 
@@ -79,13 +79,14 @@ async def summary(db, owner, prefs, start, end, *, record=False):
     watching = (watching & ~promoted) | (reviewed_opportunity & uncertain)
     eligible = (eligible & ~uncertain) | promoted
     section = case((watching, "watch"), else_="match")
+    config = await priorities.settings(db, owner)
     ranked = (
         select(
             Listing.id,
             section.label("section"),
             func.count().over(partition_by=section).label("total"),
             func.row_number()
-            .over(partition_by=section, order_by=(*fit_order(), Listing.id))
+            .over(partition_by=section, order_by=(*fit_order(config), Listing.id))
             .label("position"),
         )
         .join(groups, Listing.id == groups.c.id)

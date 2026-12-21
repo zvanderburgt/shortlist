@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import and_, false, func, or_, select
 
 from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
-from app.jobs import handled
+from app.jobs import handled, priorities
 from app.jobs.ranking import clean, expand_terms, terms
 from app.jobs.schemas import Dismissal
 from app.jobs.sources import FEED_HOSTS, HOSTS, SEARCH_HOST, source_for_url
@@ -37,9 +37,9 @@ def source_clause(source: str):
     return or_(*clauses) if clauses else false()
 
 
-def fit_order():
+def fit_order(config=None, sort="fit"):
     assessment = Listing.fit_detail["assessment"]
-    return (
+    legacy = (
         Listing.fit_detail["opportunity"]["tier"].as_string().is_not(None).desc(),
         assessment["qualification"].as_float().desc().nulls_last(),
         func.coalesce(Listing.fit, -0.5).desc(),
@@ -48,6 +48,15 @@ def fit_order():
         assessment["preference_fit"].as_float().desc().nulls_last(),
         Listing.fit_detail["lowered_for"].as_string().is_not(None),
     )
+
+    if sort == "fit" and (config is None or config.preset == "legacy"):
+        return legacy
+    if sort == "qualification":
+        key = assessment["qualification"].as_float()
+    else:
+        priority, desirability = priorities.measures(config)
+        key = desirability if sort == "desirability" else priority
+    return (key.desc().nulls_last(), *legacy)
 
 
 class Decision(BaseModel):
@@ -216,15 +225,26 @@ async def page(
     total = await db.scalar(
         select(func.count()).select_from(grouped).where(grouped.c.position == 1)
     )
-    if sort == "fit":
-        stmt = stmt.order_by(*fit_order())
+    config = await priorities.settings(db, owner)
+    if sort in ("fit", "priority", "qualification", "desirability"):
+        stmt = stmt.order_by(*fit_order(config, sort))
     elif sort == "company":
         stmt = stmt.order_by(func.lower(Listing.posting["company"].as_string()))
-    rows = list(
-        await db.scalars(
-            stmt.order_by(Listing.first_seen_at.desc(), Listing.id).offset(offset).limit(10)
-        )
-    )
+    measures = {}
+    stmt = stmt.order_by(Listing.first_seen_at.desc(), Listing.id).offset(offset).limit(10)
+    if config.preset != "legacy" or sort in {"priority", "desirability"}:
+        rows = []
+        for row, priority, desirability in await db.execute(
+            stmt.add_columns(*priorities.measures(config))
+        ):
+            rows.append(row)
+            if priority is not None:
+                measures[row.id] = {
+                    "priority": round(priority, 1),
+                    "desirability": round(desirability, 1) if desirability is not None else None,
+                }
+    else:
+        rows = list(await db.scalars(stmt))
     groups = [r.group_id for r in rows]
     feedback = {}
     if groups and view == "dismissed":
@@ -273,6 +293,8 @@ async def page(
                     dict(source=source_for_url(board) or "Unknown", url=url)
                 )
     return dict(
+        priorities=config,
+        priority_presets=priorities.PRESETS,
         opportunity_pending=pending_count,
         total=total,
         more=offset + len(rows) < total,
@@ -284,6 +306,7 @@ async def page(
                 source_metadata=r.source_metadata,
                 expires_at=r.expires_at,
                 fit=r.fit,
+                scores=measures.get(r.id),
                 fit_detail=r.fit_detail,
                 queued=active_run is not None
                 and (r.fit_detail or {}).get("queued_run") == str(active_run),

@@ -26,7 +26,7 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
-from app.jobs import related
+from app.jobs import feedback, related
 from app.jobs.decisions import evaluate, fingerprint
 from app.jobs.extraction import cached as cached_extraction
 from app.jobs.extraction import extract, merge
@@ -38,6 +38,7 @@ from app.jobs.schemas import (
     JobDetail,
     JobView,
     ManualSubmission,
+    OutcomeUpdate,
     ScoringWarning,
 )
 from app.jobs.scoring import baseline, hard_rules
@@ -54,8 +55,8 @@ _locks = [asyncio.Lock() for _ in range(128)]
 def owned(user_id: uuid.UUID):
     return (
         select(Job, JobScore, built(user_id))
-        .join(JobScore, Job.id == JobScore.job_id)
-        .where(Job.user_id == user_id, JobScore.user_id == user_id)
+        .join(JobScore, feedback.intake_score(user_id))
+        .where(Job.user_id == user_id)
     )
 
 
@@ -63,6 +64,7 @@ def summary(job: Job, score: JobScore, package_built: bool = False) -> JobView:
     return JobView(
         id=job.id,
         application_state=job.application_state,
+        outcomes=job.outcomes or {},
         dismissal=job.dismissal,
         package_built=package_built,
         title=job.title,
@@ -102,6 +104,13 @@ async def ranked_jobs(
     return [summary(*row) for row in await db.execute(stmt)]
 
 
+@router.get("/feedback")
+async def feedback_report(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    return await feedback.report(db, user.id)
+
+
 @router.get("/{job_id}")
 async def job_detail(
     job_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
@@ -110,6 +119,25 @@ async def job_detail(
     if row is None:
         raise HTTPException(404, "Job not found.")
     return detail(*row)
+
+
+@router.put("/{job_id}/outcomes")
+async def update_outcomes(
+    job_id: uuid.UUID,
+    body: OutcomeUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobView:
+    row = (
+        await db.execute(owned(user.id).where(Job.id == job_id).with_for_update(of=Job))
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Job not found.")
+    job = row[0]
+    job.outcomes = body.model_dump(mode="json")["outcomes"] or None
+    result = summary(*row)
+    await db.commit()
+    return result
 
 
 @router.put("/{job_id}/application")
