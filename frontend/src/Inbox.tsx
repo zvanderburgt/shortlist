@@ -93,6 +93,7 @@ type Page = {
       closest_title_role?: string;
       description_boost?: boolean;
       retry?: boolean;
+      failures?: number;
       similarity?: number;
       clarification?: string[];
       assessment?:
@@ -507,8 +508,11 @@ export function Inbox({
             >
               <option value="location">Hide location conflicts</option>
               <option value="all">All results</option>
-              <option value="eligible">Passed filters</option>
+              <option value="eligible">
+                Passed filters except weak opportunities
+              </option>
               <option value="filtered">Filtered out</option>
+              <option value="awaiting">Awaiting opportunity review</option>
               <option value="pending">Pending score (all)</option>
               <option value="queued">Fast queued</option>
               <option value="deferred">Deferred</option>
@@ -524,6 +528,7 @@ export function Inbox({
               placeholder="Any"
               disabled={[
                 "pending",
+                "awaiting",
                 "queued",
                 "deferred",
                 "retry",
@@ -582,7 +587,7 @@ export function Inbox({
           {data.opportunity_pending} awaiting opportunity review.{" "}
           <button
             className="secondary"
-            onClick={() => filter({ fit: "pending", min_fit: "" })}
+            onClick={() => filter({ fit: "awaiting", min_fit: "" })}
           >
             Show pending jobs
           </button>
@@ -747,7 +752,9 @@ export function Inbox({
                         : detail.deferred
                           ? "Automatic review off"
                           : detail.retry
-                            ? "Review incomplete"
+                            ? (detail.failures ?? 0) >= 3
+                              ? "Automatic retries stopped"
+                              : "Review incomplete"
                             : "Awaiting review"}
                     </span>
                   ) : (
@@ -767,6 +774,19 @@ export function Inbox({
               </div>
               {detail?.mode === "opportunity" && (
                 <div className="stack">
+                  {detail.deferred && detail.opportunity?.depth !== "full" && (
+                    <p>
+                      Automatic Watch reviews are off. You can still request a
+                      full review.
+                    </p>
+                  )}
+                  {detail.retry && !detail.deferred && (
+                    <p className="warning">
+                      {(detail.failures ?? 0) >= 3
+                        ? "Three review attempts failed. Request a full review to try again."
+                        : "Fast couldn't complete the review. A later ranking run can retry it."}
+                    </p>
+                  )}
                   {detail.opportunity && (
                     <>
                       <p>{detail.opportunity.reason}</p>
@@ -831,8 +851,24 @@ export function Inbox({
               )}
               {!!detail?.clarification?.length && (
                 <p className="warning">
-                  Needs clarification ·{" "}
-                  {detail.clarification.map(readable).join(", ")}
+                  {detail.mode === "fast" || detail.opportunity
+                    ? "Reviewed · "
+                    : ""}
+                  {detail.clarification
+                    .map(
+                      (reason) =>
+                        (
+                          ({
+                            confirm_remote_eligibility:
+                              "Confirm whether you can work remotely from Canada",
+                            confirm_location: "Confirm the office location",
+                            confirm_salary: "Confirm the posted salary",
+                            insufficient_requirements:
+                              "Too few requirements to score",
+                          }) as Record<string, string>
+                        )[reason] ?? readable(reason),
+                    )
+                    .join(" · ")}
                 </p>
               )}
               {result && !detail?.clarification?.length && (

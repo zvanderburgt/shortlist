@@ -39,6 +39,46 @@ def geography(job: Facts, prefs: ProfilePreferencesSchema) -> bool | None:
     return None
 
 
+# Identify the advertised position, not a manager or office named in its title.
+_EXECUTIVE = re.compile(
+    r"\b(?:[ase]?vp|vice president|president|chief (?:[\w&]+ ){1,4}officer|chief of staff|"
+    r"ceo|cto|cfo|coo|cio|cmo|cpo|ciso|dean|provost|chancellor|"
+    r"(?:executive|managing) director|head of)\b(?!['’]s\b)"
+)
+
+
+def position_title(title):
+    title = re.sub(
+        r"\b(assistant|support|coordinator|administrator|secretary)"
+        r"(?:\s+(?:to|for)\b|\s*[,|–—-]).*",
+        r"\1",
+        title.casefold(),
+    )
+    title = re.split(r"\b(?:reporting to|office of)\b", title, maxsplit=1)[0]
+    title = normalize(title.replace("’", "'"))
+    # A team reporting into the CTO's office is not itself an executive role.
+    return re.sub(_EXECUTIVE.pattern + r" office\b", "", title).strip()
+
+
+def title_level(title):
+    title = position_title(title)
+    if _EXECUTIVE.search(title):
+        return "executive"
+    if re.search(
+        r"^(?:(?:senior|sr|associate|assistant) )?director\b|"
+        r"\b(?:engineering|technology|software) (?:director|manager)\b|"
+        r"\bmanager (?:of )?engineering\b",
+        title,
+    ):
+        return "lead"
+    title = re.sub(r"\blead generation\b", " ", title)
+    if title in {"executive", "executive management"}:
+        return "executive"
+    if contains(title, "sr"):
+        return "senior"
+    return next((s for s in LEVELS if s != "executive" and contains(title, s)), None)
+
+
 def effective_facts(job: ManualJob, facts: Facts, metadata: dict | None) -> Facts:
     posting = job.model_copy(update=facts.model_dump(include=set(Facts.model_fields)))
     mode = office_mode(posting) or facts.work_mode
@@ -48,9 +88,7 @@ def effective_facts(job: ManualJob, facts: Facts, metadata: dict | None) -> Fact
         or re.search(r"\b(?<!not )fully remote\b|\bremote across Canada\b", job.description, re.I)
     ):
         mode = "remote"
-    level = facts.seniority or next((s for s in LEVELS if contains(job.title, s)), None)
-    if not level and contains(job.title, "sr"):
-        level = "senior"
+    level = facts.seniority or title_level(job.title)
     return facts.model_copy(update={"work_mode": mode, "seniority": level})
 
 
@@ -79,10 +117,17 @@ def country(job: ManualJob, facts: Facts, metadata: dict | None) -> bool | None:
     if (
         facts.canada_eligible
         or "CA" in countries
-        or "worldwide" in locations
+        or any(
+            re.fullmatch(
+                r"(?:remote )?(?:worldwide|global|anywhere in the world)(?: remote)?", site
+            )
+            for site in locations
+        )
         or any(re.search(r"\bcanada\b", site) or office_place(site)[1] for site in locations)
         or re.search(
-            r"\b(remote (in |across )?(canada|ontario)|open to canadian residents)\b", description
+            r"\b(remote (in |across )?(canada|ontario)|open to canadian residents|"
+            r"(?:work from|based|located|candidates) anywhere in canada)\b",
+            description,
         )
     ):
         return True
@@ -122,11 +167,15 @@ OCCUPATIONS = (
     r"accountant|bookkeeper|financial analyst",
     r"recruiter|human resources|talent acquisition",
     r"chef|bartender|cook|waiter",
+    r"dean(?!'s)|provost|professor|lecturer|school teacher",
+    r"product designer|ux designer|ui designer",
+    r"copywriter|content writer|marketing manager",
+    r"product manager|program manager|project manager",
 )
 
 
 def occupations(title: str) -> set[str]:
-    title = normalize(title)
+    title = position_title(title)
     return {group for group in OCCUPATIONS if re.search(rf"\b(?:{group})\b", title)}
 
 

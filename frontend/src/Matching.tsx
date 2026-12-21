@@ -158,7 +158,7 @@ export function Matching({
                 title="Include Watch jobs in automatic review"
                 name="include_watch"
                 defaultChecked={config.include_watch ?? true}
-                description="Applies to screening and opportunity review."
+                description="Fast can check jobs with missing location or salary details. Turning this off skips new automatic Watch requests. Cached results are still used."
               />
             </div>
             <section className="inset setting-group">

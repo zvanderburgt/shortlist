@@ -100,7 +100,11 @@ def append_items(lines, items):
         if item.get("tier"):
             rating = f"Opportunity · {item['tier'].title()}"
         if item.get("held"):
-            rating = "Needs clarification"
+            rating = (
+                f"{rating} · Needs clarification"
+                if item["fit"] is not None or item.get("tier")
+                else "Needs clarification"
+            )
         elif item.get("provisional"):
             rating = f"Provisional estimate · {rating}"
         lines.extend(

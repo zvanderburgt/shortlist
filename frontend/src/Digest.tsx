@@ -133,6 +133,7 @@ function Recommendations({ items }: { items: Recommendation[] }) {
           <span className="score">
             {item.provisional && "Provisional estimate · "}
             {item.fit}/100
+            {item.held && " · Needs clarification"}
           </span>
         )}
       </div>

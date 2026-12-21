@@ -24,8 +24,8 @@ from app.db.models import (
 )
 from app.jobs import compression, extraction, gaps, handled, local_model, opportunity, related
 from app.jobs.commute import commute_fit, office_mode, office_place
-from app.jobs.decisions import evaluate, fingerprint, known_skills
-from app.jobs.eligibility import clarification_reasons, contains, context_overlap
+from app.jobs.decisions import EVALUATOR_VERSION, evaluate, fingerprint, known_skills
+from app.jobs.eligibility import clarification_reasons, context_overlap, occupations
 from app.jobs.schemas import ExtractedJob, Facts, ManualJob
 from app.jobs.scoring import baseline, geography, hard_rules
 from app.llm.connection import resolve
@@ -159,17 +159,26 @@ def restore_posting(posting):
 LOCATION_FILTERS = {"location_conflict", "outside_commute_band", "canada_ineligible"}
 
 
+def filter_preferences(prefs, adjacent):
+    # Do not accidentally block an explicitly selected adjacent occupation.
+    roles = [r for r in adjacent if occupations(r)]
+    if not roles or not prefs.target_roles:
+        return prefs
+    return prefs.model_copy(update={"target_roles": [*prefs.target_roles, *roles]})
+
+
 def estimate(posting, ctx, today, decision=None, metadata=None):
     prefs, adjacent, vocab, _, version = ctx[:5]
     job = restore_posting(posting)
     title = terms(job.title, role=True)
+    gates = filter_preferences(prefs, adjacent)
     if prefs.criteria:
-        decision = decision or evaluate(job, prefs.criteria, prefs, ctx.skills, today, metadata)
+        decision = decision or evaluate(job, prefs.criteria, gates, ctx.skills, today, metadata)
         reasons = []
         if decision["decision"] == "reject":
             reasons = decision["reasons"] or [decision["reason"]]
     else:
-        reasons = hard_rules(job, job, prefs, today, discovery=True, metadata=metadata)
+        reasons = hard_rules(job, job, gates, today, discovery=True, metadata=metadata)
     role, role_fit = "", 0.0
     for roles, weight in [(prefs.target_roles, 1), (adjacent, 0.8)]:
         for role_name in roles:
@@ -274,7 +283,7 @@ def apply_fast(candidate, posting, metadata, extracted, ctx, today):
         city, _ = office_place(job.location or "")
         if job.work_mode == "remote" or not city:
             facts.location = extracted.location
-    prefs = ctx.preferences
+    prefs = filter_preferences(ctx.preferences, ctx.adjacent)
     values = candidate.values
     detail = values["fit_detail"]
     if prefs.criteria:
@@ -291,22 +300,27 @@ def apply_fast(candidate, posting, metadata, extracted, ctx, today):
             else []
         )
     else:
+        # Clear the preflight Watch decision before rechecking extracted facts.
+        values.update(decision=None, decision_detail=None, decision_hash=None)
         reasons = hard_rules(job, facts, prefs, today, discovery=True, metadata=metadata)
     detail.update(
-        mode="fast", filters=reasons, location_conflict=bool(LOCATION_FILTERS.intersection(reasons))
+        mode="fast",
+        clarification=[],
+        filters=reasons,
+        location_conflict=bool(LOCATION_FILTERS.intersection(reasons)),
     )
     if reasons:
         values["fit"] = -1
         return
-    if unclear := clarification_reasons(job, facts, prefs, metadata):
-        hold_for_review(values, unclear)
-        return
+    unclear = clarification_reasons(job, facts, prefs, metadata)
     result = baseline(facts, ctx.profile, ctx.claims, posting=job)
     score = result["qualification"]
     detail["assessment"] = {**result, "score": score}
     if score is None:
-        hold_for_review(values, ["insufficient_requirements"])
-    else:
+        unclear.append("insufficient_requirements")
+    if unclear:
+        hold_for_review(values, unclear)
+    if score is not None:
         values["fit"] = round(score)
 
 
@@ -434,13 +448,24 @@ async def screen(pending, ctx, config, report, slots):
     return selected
 
 
-async def enrich(db, owner, candidates, client, model, report, deadline):
+async def enrich(db, owner, candidates, client, model, report, deadline, *, include_watch):
     pairs = [(c, a) for c in candidates if (a := c.values["fit_detail"].get("assessment"))]
     if not pairs:
         return []
+    # A cached extraction or a fresh review may still have Watch-only gaps.
+    # Look those up locally without adding them to paid skill requests.
+    automatic, cached_only = [], []
+    for candidate, assessment in pairs:
+        decision = candidate.values.get("decision")
+        if decision == "watch" and not include_watch:
+            cached_only.append(assessment)
+        else:
+            automatic.append(assessment)
     evidence = await related.resolve(
-        db, owner, [a for _, a in pairs], client, model, deadline=deadline, report=report
+        db, owner, automatic, client, model, deadline=deadline, report=report
     )
+    if cached_only and report.get("fallback") != "stopped":
+        evidence.update(await related.resolve(db, owner, cached_only, None, model))
     changed = []
     for candidate, assessment in pairs:
         related.apply(assessment, evidence)
@@ -549,7 +574,12 @@ async def score_pending(
                 return
             candidate.values["fit_detail"].pop("queued_run", None)
             candidate.values["fit_detail"].pop("retry", None)
+            was_unclear = bool(candidate.values["fit_detail"].get("clarification"))
             apply_fast(candidate, posting, metadata, facts, ctx, today)
+            report["clarification"] += int(
+                bool(candidate.values["fit_detail"]["clarification"])
+            ) - int(was_unclear)
+            report["filtered"] += int(candidate.values["fit"] == -1)
             await db.execute(
                 update(Listing)
                 .where(Listing.user_id == owner, Listing.id.in_(candidate.ids))
@@ -586,7 +616,7 @@ async def resume_batch(db, owner, progress, model, ctx, today):
         # A long queue can cross the UTC posting-age cutoff between slices.
         job = restore_posting(row.posting)
         if job.posted_at and (today - job.posted_at).days > 30:
-            prefs = ctx.preferences
+            prefs = filter_preferences(ctx.preferences, ctx.adjacent)
             decision = (
                 evaluate(job, prefs.criteria, prefs, ctx.skills, today, row.source_metadata)
                 if prefs.criteria
@@ -606,7 +636,11 @@ async def resume_batch(db, owner, progress, model, ctx, today):
                 )
             )
             continue
-        values = dict(fit_detail=row.fit_detail, decision_detail=row.decision_detail)
+        values = dict(
+            fit_detail=row.fit_detail,
+            decision_detail=row.decision_detail,
+            decision=(row.decision_detail or {}).get("decision"),
+        )
         candidates.append(
             Candidate(uid, extraction.input_hash(row.posting, model), values, copies[row.group_id])
         )
@@ -657,6 +691,7 @@ async def rank(
             cfg, problem = resolve(user, settings)
         today = datetime.now(UTC).date()
         queue_signature = fingerprint(
+            EVALUATOR_VERSION,
             ctx.signature,
             ctx.version,
             config.model_dump(mode="json"),
@@ -705,7 +740,7 @@ async def rank(
         observations = []
         now = datetime.now(UTC)
         today = now.date()
-        prefs = ctx.preferences
+        prefs = filter_preferences(ctx.preferences, ctx.adjacent)
         async for (
             uid,
             group,
@@ -727,7 +762,9 @@ async def rank(
                 if prefs.criteria:
                     job = restore_posting(posting)
                     stale = bool(job.posted_at and (today - job.posted_at).days > 30)
-                    signature = fingerprint(ctx.signature, str(uid), posting, metadata, stale)
+                    signature = fingerprint(
+                        EVALUATOR_VERSION, ctx.signature, str(uid), posting, metadata, stale
+                    )
                     if signature == prior_hash and prior:
                         result, stamp = prior, evaluated_at
                     else:
@@ -737,21 +774,6 @@ async def rank(
                         example = {k: posting.get(k) for k in ("title", "company", "url")}
                         observations.append((group, result["gaps"], example))
                 detail = estimate(posting, ctx, today, result, metadata)
-                # Inferred career-family mismatches are weak evidence. Explicit
-                # user exclusions and configured title filters still apply.
-                if (
-                    opportunities
-                    and "role_conflict" in detail["filters"]
-                    and not any(contains(posting["title"], role) for role in prefs.avoid_roles)
-                ):
-                    detail["filters"] = [x for x in detail["filters"] if x != "role_conflict"]
-                    if result and not detail["filters"]:
-                        result = dict(result, decision="watch", reason="role_conflict", reasons=[])
-                        signature = None
-                    if not detail["filters"]:
-                        detail["clarification"] = clarification_reasons(
-                            restore_posting(posting), restore_posting(posting), prefs, metadata
-                        )
                 source = urlsplit(board_url).hostname or "other"
                 counts = sources.setdefault(source, {"checked": 0, "filtered": 0, "held": 0})
                 counts["checked"] += 1
@@ -803,7 +825,7 @@ async def rank(
                             company=compression.employer(posting["company"]),
                         )
                     )
-                elif fast and local["fit"] is not None and local["fit"] >= 0:
+                elif fast and not detail["filters"]:
                     detail["mode"] = "pending"
                     if (old_detail or {}).get("retry"):
                         detail["retry"] = True
@@ -888,6 +910,12 @@ async def rank(
             cached=len(candidates) - len(pending),
             pending=len(pending),
         )
+        if not config.include_watch and not (config.semantic or preview):
+            for item in pending:
+                if item.values["decision"] == "watch":
+                    item.values["fit_detail"].update(deferred=True, deferred_reason="watch")
+            pending = [item for item in pending if item.values["decision"] != "watch"]
+            report["deferred"] = report["pending"] - len(pending)
         if (config.semantic or preview) and pending:
             allowance = await LlmBudgetLedger.discovery_allowance(db, owner, cfg, config)
             # Keep previews useful even after today's requests have been exhausted.
@@ -920,6 +948,7 @@ async def rank(
                 cfg.llm_fast_model,
                 report,
                 started + (SLICE_SECONDS / 2 if pending else SLICE_SECONDS),
+                include_watch=config.include_watch,
             )
             if report.get("fallback") == "stopped":
                 return report
@@ -963,6 +992,7 @@ async def enrich_completed(factory, owner, candidates, ctx, cfg, report, started
             cfg.llm_fast_model,
             report,
             max(started + SLICE_SECONDS, time.monotonic() + 20),
+            include_watch=config.include_watch,
         )
         if report.get("fallback") == "stopped":
             return

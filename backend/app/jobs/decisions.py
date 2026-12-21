@@ -17,11 +17,13 @@ from app.jobs.eligibility import (
 from app.jobs.schemas import ManualJob
 from app.resume.schemas import ProfilePreferencesSchema
 
-EVALUATOR_VERSION = 3
+EVALUATOR_VERSION = 4
+# Independent of local filter revisions. Also used by paid review caches.
+FINGERPRINT_VERSION = 3
 
 
 def fingerprint(*values) -> str:
-    payload = json.dumps([EVALUATOR_VERSION, *values], sort_keys=True, separators=(",", ":"))
+    payload = json.dumps([FINGERPRINT_VERSION, *values], sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
 
 

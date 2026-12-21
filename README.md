@@ -704,6 +704,17 @@ fetching boards, or wait for the next search. New and upgraded accounts use
 Local estimates use title, shared terms, location and work mode, not extracted
 requirements. They can differ substantially from application scores.
 
+The maximum seniority setting excludes higher-level titles such as VP, dean
+and head of engineering. Desired seniority is a preference. Identifiable
+occupation conflicts are filtered across discovery modes. Unfamiliar titles
+remain eligible without having to match the exact wording of a target role.
+
+With **Include Watch jobs in automatic review** enabled, Fast can extract
+missing remote eligibility, location or salary details. It rechecks filters
+after extraction. Jobs with unresolved details stay in Watch and can still
+show a qualification score. An unanswered question is separate from a failed
+request. Disabling Watch skips new automatic reviews but keeps cached results.
+
 Discovery groups duplicates and filters locally before sending eligible job
 titles, companies and descriptions to your Fast connection. Shortlist compares
 extracted requirements with your profile locally. Required coverage determines
@@ -721,8 +732,7 @@ number of years. Full credit requires enough verified, dated experience.
 
 #### Opportunity review (experimental)
 
-In **Discovery scoring**, select **Fast** and enable **Review eligible jobs
-in batches with Fast**. Review the consent and budget, save, then use
+In **Discovery scoring**, select **Fast** and enable **Opportunity review · Experimental**. Review the consent and budget, save, then use
 **Rank existing jobs**. The switch starts off. Turning it off clears the
 opportunity results. Rerank to restore estimates or standard Fast scores.
 
@@ -752,7 +762,8 @@ token and spend caps apply, so a job may expire before review.
 
 Each five initial results fund one automatic full review within the same
 limits. You can also choose **Request full review with Fast** in the Inbox.
-The recommendation includes a passage and, when available, a verified claim.
+Weak opportunities remain available in **All results** and are omitted from the
+default Inbox and digest. The recommendation includes a passage and, when available, a verified claim.
 The minimum fit filter and digest use Strong 100, Good 75, Stretch 50, Unclear
 25 and Weak 0 as ordering values. These are tiers, not probabilities. Full
 reviews replace initial results. Application scoring and tailoring continue

@@ -136,7 +136,7 @@ def validated(reviews, jobs, claims, names, banned):
         ):
             continue
         result = r.model_dump(exclude={"index", "claim", "evidence"})
-        if r.claim == -1 and r.tier == "unclear" and not r.evidence:
+        if r.claim == -1 and r.tier in {"weak", "unclear"} and not r.evidence:
             results[r.index] = result
         elif 0 <= r.claim < len(claims) and r.evidence.strip():
             uid, text = claims[r.claim]

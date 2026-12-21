@@ -92,6 +92,7 @@ async def summary(db, owner, prefs, start, end, *, record=False):
         .where(
             groups.c.pos == 1,
             opportunity.is_not(True) | reviewed_opportunity,
+            Listing.fit_detail["opportunity"]["tier"].as_string().is_distinct_from("weak"),
             (eligible & (Listing.fit >= prefs.min_fit))
             | (watching & ((Listing.fit >= 0) | Listing.fit.is_(None))),
         )

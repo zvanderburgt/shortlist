@@ -71,7 +71,7 @@ it("separates qualification from estimates and only shows confirmed evidence", a
   screen.getByText("Provisional estimate · 75/100");
   screen.getByText("Excluded");
   screen.getByText(/Not enough information/);
-  screen.getByText(/Needs clarification · insufficient requirements/);
+  screen.getByText(/Reviewed · Too few requirements to score/);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "Job 0" }));
   screen.getAllByText("Preference fit · 90/100");
@@ -445,6 +445,7 @@ it("shows opportunity evidence and allows requesting a full review below the pre
           last_seen: "2026-01-01",
           fit_detail: {
             mode: "opportunity",
+            clarification: ["confirm_remote_eligibility"],
             opportunity: {
               tier: "unclear",
               depth: "initial",
@@ -461,6 +462,9 @@ it("shows opportunity evidence and allows requesting a full review below the pre
   render(<Inbox />);
   await screen.findByText("Check product scope");
   screen.getByText(/1 awaiting opportunity review/);
+  screen.getByText(
+    /Reviewed · Confirm whether you can work remotely from Canada/,
+  );
   expect(screen.queryByText(/25\/100/)).toBeNull();
   await user.click(
     screen.getByRole("button", { name: "Request full review with Fast" }),

@@ -216,7 +216,15 @@ async def listings(
     source: Source | None = None,
     work_mode: Literal["remote", "hybrid", "onsite"] | None = None,
     fit: Literal[
-        "all", "location", "eligible", "filtered", "pending", "queued", "deferred", "retry"
+        "all",
+        "location",
+        "eligible",
+        "filtered",
+        "pending",
+        "queued",
+        "deferred",
+        "retry",
+        "awaiting",
     ] = "all",
     min_fit: int | None = Query(None, ge=0, le=100),
     sort: Literal["fit", "newest", "company"] = "fit",

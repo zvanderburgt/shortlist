@@ -71,3 +71,48 @@ def test_role_conflict_requires_positive_evidence():
     for title in ["Platform Engineer", "Backend Engineer", "Developer, Warehouse Operations"]:
         job = posting(title)
         assert not hard_rules(job, job, prefs, date.today())
+
+
+def test_executive_titles_and_role_context():
+    prefs = ProfilePreferencesSchema(max_seniority="intermediate")
+    for title in (
+        "VP, Engineering",
+        "SVP of Product",
+        "Vice-President",
+        "Chief Technology Officer",
+        "CTO",
+        "Head of Engineering",
+        "Director of Engineering",
+        "Engineering Manager",
+        "Dean of Faculty of Music",
+        "Associate Dean",
+        "Assistant Vice President",
+        "Provost",
+    ):
+        job = posting(title)
+        assert "above_max_seniority" in hard_rules(job, job, prefs, date.today()), title
+    for title in (
+        "Executive Assistant to the VP",
+        "Executive Assistant, CEO",
+        "Executive Assistant - VP Sales",
+        "Administrative Assistant – Dean of Science",
+        "Software Engineer - CTO Office",
+        "Account Executive",
+        "Lead Generation Specialist",
+        "Office of the Dean",
+        "Dean’s Assistant",
+        "Crew Chief",
+        "Platform Engineer",
+        "Art Director",
+    ):
+        job = posting(title)
+        assert not hard_rules(job, job, prefs, date.today()), title
+
+
+def test_explicit_global_remote_scope_does_not_require_confirmation():
+    prefs = ProfilePreferencesSchema()
+    for loc in ("Anywhere in the World", "Remote, Global", "Worldwide"):
+        job = posting(location=loc, work_mode="remote")
+        assert not clarification_reasons(job, job, prefs)
+    job = posting(location="Remote, Global", work_mode="remote", canada_eligible=False)
+    assert "canada_ineligible" in hard_rules(job, job, prefs, date.today())

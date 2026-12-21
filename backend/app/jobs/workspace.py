@@ -162,24 +162,31 @@ async def page(
         query = query.where(source_clause(source))
     if work_mode:
         query = query.where(Listing.posting["work_mode"].as_string() == work_mode)
+    waiting = (
+        opportunity
+        & Listing.fit.is_(None)
+        & Listing.fit_detail["deferred"].as_boolean().is_not(True)
+        & (func.coalesce(Listing.fit_detail["failures"].as_integer(), 0) < 3)
+    )
     pending_count = 0
     if view == "inbox":
         pending_count = await db.scalar(
             query.with_only_columns(func.count(func.distinct(Listing.group_id))).where(
-                opportunity,
-                Listing.fit.is_(None),
-                Listing.fit_detail["deferred"].as_boolean().is_not(True),
-                func.coalesce(Listing.fit_detail["failures"].as_integer(), 0) < 3,
+                waiting,
             )
         )
     if fit == "location":
         query = query.where(Listing.fit_detail["location_conflict"].as_boolean().is_not(True))
     if fit == "filtered":
         query = query.where(Listing.fit < 0)
+    elif fit == "awaiting":
+        query = query.where(waiting)
     elif fit in ("pending", "deferred", "retry", "queued"):
         query = query.where(
             Listing.fit.is_(None),
-            opportunity | Listing.fit_detail["clarification"][0].as_string().is_(None),
+            opportunity
+            | (Listing.fit_detail["mode"].as_string() == "pending")
+            | Listing.fit_detail["clarification"][0].as_string().is_(None),
         )
         deferred = Listing.fit_detail["deferred"].as_boolean()
         queued = (
@@ -199,6 +206,10 @@ async def page(
         passed = Listing.fit >= (min_fit or 0)
         if min_fit is None:
             passed = passed | (opportunity & Listing.fit.is_(None))
+        if fit == "eligible":
+            passed = passed & Listing.fit_detail["opportunity"][
+                "tier"
+            ].as_string().is_distinct_from("weak")
         query = query.where(passed)
     grouped = query.subquery()
     stmt = select(Listing).join(grouped, Listing.id == grouped.c.id).where(grouped.c.position == 1)

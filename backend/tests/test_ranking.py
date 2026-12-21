@@ -98,9 +98,14 @@ async def test_rules_and_rank_only(test_env, monkeypatch):
         assert (await ranking.rank(factory, other.id))["count"] == 0
 
 
-async def test_preflight_holds_unknowns_and_skips_unrelated_jobs(test_env):
+async def test_fast_rechecks_unknowns_without_sending_excluded_roles(test_env, monkeypatch):
     factory, owner, _, settings = test_env
-    base = ManualJob(title="Warehouse Supervisor", company="Example", description="Manage a team")
+    base = ManualJob(
+        title="Warehouse Supervisor",
+        company="Example",
+        description="Manage a team",
+        work_mode="remote",
+    )
     async with factory.begin() as db:
         await store_board(
             db,
@@ -108,18 +113,48 @@ async def test_preflight_holds_unknowns_and_skips_unrelated_jobs(test_env):
             CATALOG[0],
             {
                 "unrelated": base.model_copy(update={"title": "Plumber"}),
-                "unclear": base.model_copy(update={"work_mode": "remote"}),
+                "vp": base.model_copy(update={"title": "VP, Logistics"}),
+                "unclear": base,
+                "resolved": base.model_copy(update={"description": "Canada permitted"}),
+                "excluded": base.model_copy(update={"description": "Not eligible"}),
             },
         )
+    calls = []
+
+    async def extract(job, *args, **kwargs):
+        calls.append(job.description)
+        assert job.title == base.title
+        return ExtractedJob(
+            required_skills=["Inventory"],
+            preferred_skills=[],
+            role_family=None,
+            canada_eligible={"Canada permitted": True, "Not eligible": False}.get(job.description),
+        )
+
+    monkeypatch.setattr(ranking.extraction, "extract", extract)
     async with _make_client_for_user(factory, owner, settings) as client:
         await profile(client)
+        await client.put(URL, json={"mode": "fast", "include_watch": False})
+        deferred = await ranking.rank(factory, owner.id, settings)
+        assert deferred["deferred"] == 3 and not calls
+        assert (await client.get("/api/sources/listings?fit=deferred")).json()["total"] == 3
         await client.put(URL, json={"mode": "fast"})
         report = await ranking.rank(factory, owner.id, settings)
-        assert report["filtered"] == report["clarification"] == 1
-        assert report["pending"] == report["computed"] == 0
+        assert report["filtered"] == 3 and report["clarification"] == 1
+        assert report["pending"] == 0 and report["computed"] == 3
         assert (await client.get("/api/sources/listings?fit=pending")).json()["total"] == 0
         held = (await client.get("/api/sources/listings?decision=watch")).json()["items"]
+        assert len(held) == 1 and held[0]["fit_detail"]["mode"] == "fast"
         assert held[0]["fit_detail"]["clarification"] == ["confirm_remote_eligibility"]
+        assert held[0]["fit"] is not None
+        await client.put(URL, json={"mode": "fast", "include_watch": False})
+        cached = await ranking.rank(factory, owner.id, settings)
+        assert len(calls) == cached["cached"] == 3 and cached["clarification"] == 1
+        async with factory() as db:
+            rows = {r.external_id: r for r in await db.scalars(select(Listing))}
+            assert rows["resolved"].decision is None and rows["resolved"].fit is not None
+            assert not rows["resolved"].fit_detail["clarification"]
+            assert rows["excluded"].fit == -1 and not rows["excluded"].fit_detail["clarification"]
 
 
 async def test_decisions_precede_fast_and_survive_failure(test_env, monkeypatch):
@@ -480,6 +515,21 @@ async def test_related_skills_batched_cached_dismissible_and_scoped(test_env):
         path = f"/api/jobs/related/{match['key']}/dismiss"
         async with _make_client_for_user(factory, other, settings) as outsider:
             assert (await outsider.post(path)).status_code == 404
+
+        # Cached Watch jobs retain prior evidence but cannot spend on the
+        # uncached technical writing gap while automatic Watch review is off.
+        await client.put(
+            "/api/profile",
+            json={"preferences": {"max_seniority": "intermediate", "require_salary": True}},
+        )
+        await client.put(URL, json=dict(mode="fast", related_experience=True, include_watch=False))
+        cached = await ranking.rank(factory, owner.id, settings)
+        assert cached["cached"] == 3 and len(route.calls) == 4
+        async with factory() as db:
+            watch = await db.get(Listing, row.id)
+            assert watch.decision == "watch" and watch.fit == 25
+        await profile(client)
+        await client.put(URL, json={"mode": "fast", "related_experience": True})
 
         # Invalid provider citations are discarded and retried independently.
         def retry(request):

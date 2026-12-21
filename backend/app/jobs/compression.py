@@ -4,7 +4,7 @@ import re
 from collections import Counter, defaultdict
 from hashlib import blake2b
 
-VERSION = 3
+VERSION = 4
 # Remove complete, recognisable passages only. A heading alone cannot classify
 # the rest of a flattened description. Preserve unknown prose by default.
 _SECTION = re.compile(
@@ -73,7 +73,9 @@ def lines_for(original, blocks):
 
 
 _ROLE_HEADING = re.compile(
-    r"responsibilities|requirements|qualifications|about the role|what you.ll do", re.I
+    r"responsibilities|requirements|qualifications|about the role|what you.ll do"
+    r"|the role|who you are|compensation|what we.re looking for",
+    re.I,
 )
 
 
@@ -123,7 +125,7 @@ class SectionHistory:
             if len(keys) > 32:
                 self.limited = True
                 return
-        if len(self.counts) + len(keys) > 40000:
+        if len(self.counts) + sum(key not in self.counts for key in keys) > 40000:
             self.limited = True
             return
         self.titles[company].add(title)
@@ -163,7 +165,7 @@ class Templates:
 
     def observe(self, posting, blocks=None):
         self.sections.observe(posting, blocks)
-        company = posting["company"]
+        company = employer(posting["company"])
         title = posting["title"].casefold()
         titles = self.titles[company]
         if len(titles) >= 64 or title in titles or len(self.frequency) >= 40000:
@@ -180,6 +182,7 @@ class Templates:
         self.frequency.update(keys)
 
     def recognized(self, company, s):
+        company = employer(company)
         return self.frequency[company, digest(s)] >= max(5, len(self.titles[company]) * 0.4)
 
 
