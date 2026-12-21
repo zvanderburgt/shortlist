@@ -356,6 +356,11 @@ export function Inbox({
       controller.abort();
     };
   }, [filters, fitFilter, view, offset, retry, active]);
+  const fitOnly =
+    data?.priorities?.preset === "custom" &&
+    !Object.entries(data.priorities.weights ?? {}).some(
+      ([key, weight]) => key !== "fit" && weight > 0,
+    );
   const filtered =
     Object.entries(filters).some(
       ([k, v]) => k !== "fit" && v !== defaults[k as keyof typeof defaults],
@@ -452,7 +457,7 @@ export function Inbox({
           onChange={(e) => filter({ q: e.target.value })}
         />
       </label>
-      {score && view === "inbox" && (
+      {active && score && view === "inbox" && (
         <FilterSimulation key={`simulation-${clears}`} navigate={navigate} />
       )}
       <details ref={filterPanel}>
@@ -818,9 +823,11 @@ export function Inbox({
                   <strong>Priority · {scores.priority}/100</strong>
                   <span>
                     Desirability ·{" "}
-                    {scores.desirability == null
-                      ? "Unknown"
-                      : scores.desirability + "/100"}
+                    {fitOnly
+                      ? "Not weighted"
+                      : scores.desirability == null
+                        ? "Unknown"
+                        : scores.desirability + "/100"}
                   </span>
                   {data.priorities?.preset === "legacy" && (
                     <small>Balanced preview</small>

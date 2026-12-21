@@ -1,5 +1,6 @@
 """Suggestions use local records and never change who is monitored."""
 
+import pytest
 import respx
 from sqlalchemy import select
 
@@ -79,6 +80,71 @@ async def test_local_suggestions_are_scoped_grouped_and_opt_in(test_env):
         updated = dict(initial["preferences"], followed=[board.model_dump()], followed_only=True)
         await client.put("/api/sources", json=updated)
         assert (await client.get(PATH)).json()["employers"] == []
+
+
+async def test_followed_only_search_suggests_inactive_boards_without_queries(test_env):
+    factory, owner, _, settings = test_env
+    search = SavedSearch(query="Developer")
+    links = {
+        "Pine": "https://boards.greenhouse.io/embed/job_board?tracking=private&for=pine",
+        "Birch": "https://boards.greenhouse.io/embed/job_app?for=birch&token=12345",
+        "Another name": "https://boards.greenhouse.io/embed/job_app?for=affirm&token=42",
+        "Oak": "https://oak.wd1.myworkdayjobs.com/External/job/123?q=private",
+        "1Password": "https://example.org/1",
+        "Affirm": "https://example.org/2",
+        "Hugging Face": "https://example.org/3",
+    }
+    async with factory.begin() as db:
+        await store_board(
+            db,
+            owner.id,
+            search,
+            {
+                name: ManualJob(company=name, title="Developer", description="Build apps", url=url)
+                for name, url in links.items()
+            },
+        )
+    prefs = Preferences(
+        searches=[search],
+        followed_only=True,
+        followed=[Board(name="Custom label", url="https://boards.greenhouse.io/affirm")],
+        disabled=["Workable"],
+    )
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as calls:
+        (await client.put("/api/sources", json=prefs.model_dump())).raise_for_status()
+        result = (await client.get(PATH)).raise_for_status().json()
+        assert {item["name"]: item["url"] for item in result["employers"]} == {
+            "Pine": "https://job-boards.greenhouse.io/pine",
+            "Birch": "https://job-boards.greenhouse.io/birch",
+            "Oak": "https://oak.wd1.myworkdayjobs.com/External",
+            "1Password": "https://jobs.ashbyhq.com/1password",
+        }
+        assert not calls.calls
+
+
+@pytest.mark.parametrize("ats_first", [True, False])
+async def test_mixed_links_do_not_bypass_followed_or_disabled_boards(test_env, ats_first):
+    factory, owner, _, settings = test_env
+    followed = Board(name="Custom label", url="https://jobs.lever.co/pine")
+    jobs = {}
+    for name, url in [
+        ("Pine", followed.url + "/jobs/1"),
+        ("Oak", "https://boards.greenhouse.io/oak/jobs/1"),
+        ("Birch", "https://boards.greenhouse.io/embed/job_app?token=12345"),
+    ]:
+        for kind, link in [("ats", url), ("generic", f"https://example.org/{name}")]:
+            jobs[f"{kind}-{name}"] = ManualJob(
+                company=name, title="Developer", description="Build apps", url=link
+            )
+    async with factory.begin() as db:
+        await store_board(db, owner.id, FEEDS[0], jobs)
+        await db.flush()
+        for row in await db.scalars(select(Listing)):
+            row.fit = 90 if row.external_id.startswith("ats") == ats_first else 80
+    prefs = Preferences(followed=[followed], disabled=["Greenhouse"])
+    async with _make_client_for_user(factory, owner, settings) as client:
+        (await client.put("/api/sources", json=prefs.model_dump())).raise_for_status()
+        assert not (await client.get(PATH)).raise_for_status().json()["employers"]
 
 
 async def test_suggestions_omit_disabled_followed_expired_and_dismissed(test_env):

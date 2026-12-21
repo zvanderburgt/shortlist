@@ -79,7 +79,8 @@ ATS_URL_PATTERNS = (
     ),
 )
 GREENHOUSE_EMBED = re.compile(
-    r"https://(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io/embed/job_board(?:/js)?\?[^\s\"'<>)]+",
+    r"https://(?:job-boards|boards)(?:\.eu)?\.greenhouse\.io(?::443)?"
+    r"/embed/job_(?:board|app)(?:/js)?/?\?[^\s\"'<>)]+",
     re.IGNORECASE,
 )
 
@@ -242,10 +243,19 @@ async def _robots_allowed(
     return cache[host].can_fetch(AGENT, url)
 
 
-def try_board(company: str, raw_url: str) -> Board | None:
+def try_board(company: str, raw_url: str, *, strip_query: bool = False) -> Board | None:
     cleaned = html.unescape(raw_url).rstrip("),.;:'\"")
     try:
-        return Board(name=company, url=cleaned)
+        board = Board(name=company, url=cleaned.partition("?")[0] if strip_query else cleaned)
+        if board.url.casefold().endswith("/embed") and provider(board) == "Greenhouse":
+            if not GREENHOUSE_EMBED.match(cleaned):
+                return None
+            parts = urlsplit(cleaned)
+            slug = parse_qs(parts.query).get("for", [""])[0]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", slug) or slug.casefold() == "embed":
+                return None
+            return Board(name=company, url=f"https://{parts.hostname}/{slug}")
+        return board
     except ValueError:
         return None
 
@@ -253,15 +263,7 @@ def try_board(company: str, raw_url: str) -> Board | None:
 def extract_ats_boards(company: str, page_html: str) -> list[Board]:
     text = html.unescape(page_html)
     found: dict[str, Board] = {}
-    for match in GREENHOUSE_EMBED.finditer(text):
-        parts = urlsplit(match.group(0))
-        slug = (parse_qs(parts.query).get("for") or [""])[0]
-        if slug:
-            eu = ".eu." if ".eu." in (parts.hostname or "").lower() else "."
-            board = try_board(company, f"https://job-boards{eu}greenhouse.io/{slug}")
-            if board:
-                found.setdefault(board.url, board)
-    for pattern in ATS_URL_PATTERNS:
+    for pattern in (GREENHOUSE_EMBED, *ATS_URL_PATTERNS):
         for match in pattern.finditer(text):
             board = try_board(company, match.group(0))
             if board:

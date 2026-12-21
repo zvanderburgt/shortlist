@@ -18,7 +18,7 @@ it("simulates only selected relaxations and clears stale counts when the draft c
       after: { reject: 4, watch: 4, match: 34 },
       excluded: { below_min_salary: 5 },
       held: { confirm_salary: 4 },
-      transitions: { reject_to_match: 1 },
+      transitions: { reject_to_match: 2, match_to_reject: 1 },
       examples: [
         {
           company: "Example Co",
@@ -26,6 +26,13 @@ it("simulates only selected relaxations and clears stale counts when the draft c
           reason: "below_min_salary",
           previous: "reject",
           current: "match",
+        },
+        {
+          company: "Other Co",
+          title: "Mid-level to Senior Developer",
+          reason: "level_excluded",
+          previous: "match",
+          current: "reject",
         },
       ],
     }),
@@ -38,6 +45,7 @@ it("simulates only selected relaxations and clears stale counts when the draft c
     name: /minimum and posted pay/,
   });
   await user.click(salary);
+  await user.click(screen.getByRole("checkbox", { name: /seniority/ }));
   expect(load).not.toHaveBeenCalled();
   await user.click(
     screen.getByRole("button", { name: "Preview filter impact" }),
@@ -46,11 +54,15 @@ it("simulates only selected relaxations and clears stale counts when the draft c
     "/api/profile/simulate",
     expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ changes: ["salary"] }),
+      body: JSON.stringify({ changes: ["salary", "seniority"] }),
     }),
   );
   await screen.findByText(/Partial sample · 42/);
   screen.getByText(/Developer · Example Co/);
+  screen.getByText(/1 moved from eligible to excluded/);
+  screen.getByText(
+    /seniority excluded by your criteria \(Eligible → Excluded\)/,
+  );
   screen.getByText("33 → 34");
   await user.click(salary);
   expect(screen.queryByRole("status")).toBeNull();

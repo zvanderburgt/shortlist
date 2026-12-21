@@ -667,13 +667,22 @@ Set mandatory constraints under **Experience → Job Preferences**.
   Local estimates and opportunity tiers keep their own labels.
 - **Desirability** combines weighted preferences for role and work context,
   remote work, location and commute, annual CAD pay and adjacent roles.
-  Unknown factors receive half credit. Desirability is unavailable if every
-  weighted preference is unknown or disabled.
+  Unknown factors receive half credit. **Unknown** means none of the weighted
+  preferences have data. **Not weighted** means only discovery fit has weight.
 - **Priority** combines these preferences with discovery fit. Higher weights
   count more. Priority helps order reviews and does not predict interview
   chances. Minimum fit still uses discovery fit. Earlier listings have fewer
   factors until their next normal ranking run.
 
+The **discovery fit** part of priority depends on the scoring mode:
+
+- **Local** estimates already include role, location and work arrangement.
+  Giving those preferences their own weights emphasizes them a second time.
+- **Fast** uses required-skill qualification coverage.
+- **Opportunity Review** uses the review tier: Strong 100, Good 75, Stretch 50,
+  Unclear 25 or Weak 0. These numbers order tiers, not skill percentages.
+
+When comparing jobs from different modes, check the basis shown on each card.
 Use **Filters & sorting** to compare orders. With original ordering active,
 priority and desirability use the Balanced preset for preview.
 
@@ -682,7 +691,14 @@ priority and desirability use the Balanced preset for preview.
 Choose an optional reason when dismissing a job. In **In progress** or
 **Archive**, open a job's **Application history** to enter or correct milestone
 dates. Clear a date to remove it. Only an explicit application date counts as
-a submission. Archiving and reopening leave milestones intact.
+a submission. Archiving and reopening leave milestones intact. Shortlist checks
+future dates against your browser’s time zone. If another tab saved different
+dates, copy your edits before reloading, then reapply them to the latest history.
+
+API clients updating `PUT /api/jobs/{job_id}/outcomes` must send `original`
+(the `outcomes` object last read, or `{}` for an empty history) alongside the
+replacement `outcomes`. A stale `original` returns HTTP 409. The optional
+`timezone` is an IANA name such as `America/Toronto` and defaults to UTC.
 
 Open **Application results and dismissal patterns** in either list. Shortlist
 suggests reviewing a preference after three related dismissals. Comparisons

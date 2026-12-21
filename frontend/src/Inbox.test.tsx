@@ -120,6 +120,23 @@ it("keeps previous postings during filtering and distinguishes failure from no m
   expect(screen.queryByText("Designer")).toBeNull();
 });
 
+it("discards filter counts when leaving the Inbox to edit preferences", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(
+      url === "/api/profile/simulate" ? { total: 0 } : { items: [] },
+    ),
+  );
+  const score = vi.fn();
+  const { rerender } = render(<Inbox score={score} />);
+  await user.click(screen.getByText("Why jobs are filtered"));
+  await user.click(screen.getByText("Preview filter impact"));
+  await screen.findByText("0 distinct postings checked");
+  rerender(<Inbox score={score} active={false} />);
+  rerender(<Inbox score={score} />);
+  expect(screen.queryByText("0 distinct postings checked")).toBeNull();
+});
+
 it("refreshes until the background run finishes", async () => {
   vi.useFakeTimers();
   const fetchPage = vi.fn(async () =>

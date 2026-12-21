@@ -1,16 +1,47 @@
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from sqlalchemy import select
 
 from app.db.models import Listing, LlmRun
 from app.jobs import digest, mail, ranking
 from app.jobs.discovery import store_board
-from app.jobs.schemas import ManualJob
+from app.jobs.schemas import ExtractedJob, ManualJob
 from app.jobs.sources import CATALOG
+from app.resume.schemas import CandidateProfileUpdateRequest
 from tests.conftest import _make_client_for_user
 
 SAVE = "/api/sources/priorities"
 LIST = "/api/sources/listings"
+
+
+def test_inferred_remote_ignores_commute_only_for_personalized_factors():
+    profile = CandidateProfileUpdateRequest(
+        preferences=dict(hometown="Toronto, ON", commute_radius=30, commute_unit="km")
+    )
+    ctx = ranking.RankingContext(profile.preferences, [], set(), profile, 1, "", "", [])
+    today = datetime.now(UTC).date()
+    extracted = ExtractedJob(required_skills=["SQL"], preferred_skills=[], role_family=None)
+    for mode in (None, "remote"):
+        posting = ManualJob(
+            title="Developer",
+            company="Example",
+            description="Fully remote across Canada. SQL required.",
+            location="Vancouver, BC",
+            work_mode=mode,
+            canada_eligible=True,
+        ).model_dump()
+        detail = ranking.estimate(posting, ctx, today)
+        assert not detail["filters"] and not detail["clarification"]
+        assert detail["factors"]["remote"] == detail["factors"]["location"] == 100
+        assert detail["points"]["location"] == (12 if mode else 0)
+
+        candidate = ranking.Candidate(uuid4(), "", {"fit_detail": {}}, [])
+        ranking.apply_fast(candidate, posting, {}, extracted, ctx, today)
+        fast = candidate.values["fit_detail"]
+        assert not fast["filters"] and not fast["clarification"]
+        assert fast["factors"]["remote"] == fast["factors"]["location"] == 100
+        assert (fast["assessment"]["commute"] is None) == (mode == "remote")
 
 
 async def test_weight_change_reorders_across_pages_and_digest_without_rescoring(test_env):

@@ -86,13 +86,17 @@ async def simulate(db, owner, scenario):
                 excluded[reason] += 1
             elif state == "watch":
                 held[reason] += 1
-            new = state
-            if scenario.changes and state != "match":
-                new, _ = classify(job, metadata, draft, ctx.skills, today)
+            new, new_reason = state, reason
+            if scenario.changes:
+                new, new_reason = classify(job, metadata, draft, ctx.skills, today)
             after[new] += 1
-            if state != new:
-                transitions[f"{state}_to_{new}"] += 1
-            if state != new and len(examples) < 5:
+            if state == new:
+                continue
+            transitions[f"{state}_to_{new}"] += 1
+            if len(examples) < 5:
+                # Show the reason on the more restrictive side of the transition.
+                if state == "match" or new == "reject":
+                    reason = new_reason
                 examples.append(
                     dict(
                         title=job.title,

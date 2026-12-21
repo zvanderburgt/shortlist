@@ -20,6 +20,8 @@ export function HistoryEditor({
   run: Run;
   saved: (job: Job) => void;
 }) {
+  // Keep the baseline paired with the uncontrolled inputs until a save succeeds.
+  const [original, setOriginal] = useState(job.outcomes ?? {});
   const [dirty, change] = useState(false);
   const [confirmed, confirm] = useState(false);
   useUnsaved(dirty);
@@ -44,13 +46,15 @@ export function HistoryEditor({
             ),
           );
           run("Saving application history", async () => {
-            saved(
-              await api<Job>(
-                "/jobs/" + job.id + "/outcomes",
-                { outcomes },
-                "PUT",
-              ),
+            const timezone =
+              Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+            const updated = await api<Job>(
+              "/jobs/" + job.id + "/outcomes",
+              { original, outcomes, timezone },
+              "PUT",
             );
+            setOriginal(updated.outcomes ?? {});
+            saved(updated);
             change(false);
             confirm(true);
           });
@@ -67,7 +71,7 @@ export function HistoryEditor({
               <input
                 type="date"
                 name={key}
-                defaultValue={job.outcomes?.[key] ?? ""}
+                defaultValue={original[key] ?? ""}
               />
             </label>
           ))}

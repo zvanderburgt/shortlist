@@ -2,6 +2,7 @@ import { afterEach, it, vi, expect } from "vitest";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Inbox } from "./Inbox";
+import type { Priorities } from "./RankingPriorities";
 
 afterEach(() => {
   cleanup();
@@ -11,7 +12,7 @@ afterEach(() => {
 it("applies custom priorities locally, shows missing factors and keeps required preferences separate", async () => {
   const user = userEvent.setup();
   const navigate = vi.fn();
-  let priorities = { preset: "legacy" };
+  let priorities: Priorities = { preset: "legacy" };
   const save = vi.fn();
   vi.stubGlobal(
     "fetch",
@@ -40,7 +41,9 @@ it("applies custom priorities locally, shows missing factors and keeps required 
             fit_detail: { mode: "provisional", factors: { remote: 100 } },
             scores:
               priorities.preset === "custom"
-                ? { priority: 80, desirability: 100 }
+                ? priorities.weights?.remote
+                  ? { priority: 80, desirability: 100 }
+                  : { priority: 60, desirability: null }
                 : null,
           },
         ],
@@ -70,6 +73,9 @@ it("applies custom priorities locally, shows missing factors and keeps required 
   screen.getByText("Provisional estimate · 60/100");
   await user.click(screen.getByRole("button", { name: "Analyst" }));
   screen.getByText(/Pay target unknown/);
+  await user.clear(remote);
+  await user.click(screen.getByRole("button", { name: "Save priorities" }));
+  await screen.findByText("Desirability · Not weighted");
   await user.click(
     screen.getByRole("button", { name: "Edit required job preferences" }),
   );

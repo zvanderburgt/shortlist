@@ -17,6 +17,14 @@ def offline(monkeypatch):
     monkeypatch.setattr("app.jobs.boards.asyncio.sleep", AsyncMock())
 
 
+def test_greenhouse_embed_requires_a_valid_board_slug():
+    embed = "https://boards.eu.greenhouse.io/embed/job_board/js?tracking=private"
+    assert finder.try_board("Pine", embed) is None
+    assert finder.try_board("Pine", embed + "&for=pine%2Fjobs") is None
+    board = finder.try_board("Pine", embed + "&amp;for=pine")
+    assert board.url == "https://job-boards.eu.greenhouse.io/pine"
+
+
 async def test_catalog_match_uses_zero_network():
     async with respx.mock() as mock:
         res = await finder.find_boards(finder.FindRequest(company="1Password"), Preferences())

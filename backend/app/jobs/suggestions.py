@@ -47,17 +47,14 @@ async def suggest(db, owner, prefs):
     rules = profile.preferences_json if profile else {}
     # Direct boards are already represented by the catalog and Followed companies.
     sources = [s.url for s in selected(prefs, rules) if not isinstance(s, Board)]
-    known = [*CATALOG, *prefs.followed]
+    known = prefs.followed if prefs.followed_only else [*CATALOG, *prefs.followed]
     names = {name_key(b.name) for b in known}
     names.update(name_key(name) for name in rules.get("blocked_companies", []))
     roots = {b.url.split("?")[0].casefold() for b in known}
-    optional = {
-        name_key(b.name): b
-        for b in OPTIONAL_BOARDS
-        if name_key(b.name) not in names
-        and b.url.casefold() not in roots
-        and provider(b) not in prefs.disabled
-    }
+    by_name = {name_key(b.name): b for b in [*CATALOG, *OPTIONAL_BOARDS]}
+    for key, board in by_name.items():
+        if board.url.casefold() in roots or provider(board) in prefs.disabled:
+            names.add(key)
     dismissed = select(ListingReview.group_id).where(
         ListingReview.user_id == owner, ListingReview.state == "dismissed"
     )
@@ -91,8 +88,12 @@ async def suggest(db, owner, prefs):
         if not key or key in names:
             continue
         # Never present a tracking query or feed-provided Workday filter for reuse.
-        board = try_board(row.company, (row.link or "").split("?")[0])
-        if board and (board.url.casefold() in roots or provider(board) in prefs.disabled):
+        board = try_board(row.company, row.link or "", strip_query=True)
+        source = provider(board) if board else source_for_url(row.link or "")
+        if (board and board.url.casefold() in roots) or source in prefs.disabled:
+            # Exclude the employer even if another posting has only a generic apply link.
+            names.add(key)
+            employers.pop(key, None)
             continue
         item = employers.setdefault(
             key,
@@ -113,7 +114,7 @@ async def suggest(db, owner, prefs):
     for key, item in employers.items():
         if not item["count"]:
             continue
-        board = optional.get(key)
+        board = by_name.get(key)
         url = item["url"] or (board.url if board else None)
         if url:
             if url.casefold() in roots:
@@ -125,6 +126,10 @@ async def suggest(db, owner, prefs):
             break
     return {
         "employers": discovered,
-        "boards": [b for b in optional.values() if b.url.casefold() not in roots],
+        "boards": [
+            b
+            for b in OPTIONAL_BOARDS
+            if name_key(b.name) not in names and b.url.casefold() not in roots
+        ],
         "searches": role_searches(profile, prefs),
     }

@@ -356,9 +356,8 @@ export async function api<T>(
   if (!res.ok || !value) {
     const detail = Array.isArray(value?.detail)
       ? value.detail
-          .map(
-            (f: { loc: string[]; msg: string }) =>
-              f.loc.slice(1).join(" ") + ": " + f.msg,
+          .map((f: { loc: string[]; msg: string }) =>
+            [f.loc.slice(1).join(" "), f.msg].filter(Boolean).join(": "),
           )
           .join(". ")
       : value?.detail;

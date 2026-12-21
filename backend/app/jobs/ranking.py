@@ -172,9 +172,15 @@ def filter_preferences(prefs, adjacent):
     return prefs.model_copy(update={"target_roles": [*prefs.target_roles, *roles]})
 
 
-def practical_factors(mode, location, commute, salary):
-    if commute and commute["credit"] is not None:
-        location = commute["credit"]
+def practical_factors(job, facts, prefs, metadata):
+    # Keep inference local to personalized factors, not the legacy fit scores.
+    effective = effective_facts(job, facts, metadata)
+    mode = effective.work_mode
+    commute = commute_fit(effective, prefs, job)
+    location = commute["credit"] if commute else None
+    if location is None:
+        location = geography(effective, prefs)
+    salary = salary_fit(effective, prefs)
     return {
         "remote": 100 * (mode == "remote") if mode else None,
         "location": round(100 * location) if location is not None else None,
@@ -227,12 +233,7 @@ def estimate(posting, ctx, today, decision=None, metadata=None):
     return {
         "mode": "provisional",
         "factors": {
-            **practical_factors(
-                effective_facts(job, job, metadata).work_mode,
-                location,
-                commute,
-                salary_fit(job, prefs),
-            ),
+            **practical_factors(job, job, prefs, metadata),
             "role": round(100 * points["role"] / 45)
             if prefs.target_roles or adjacent or context_fit is not None
             else None,
@@ -345,15 +346,7 @@ def apply_fast(candidate, posting, metadata, extracted, ctx, today):
         return
     unclear = clarification_reasons(job, facts, prefs, metadata)
     result = baseline(facts, ctx.profile, ctx.claims, posting=job)
-    practical = result["practical"]
-    detail.setdefault("factors", {}).update(
-        practical_factors(
-            effective_facts(job, facts, metadata).work_mode,
-            practical["location"],
-            result["commute"],
-            practical["salary"],
-        )
-    )
+    detail.setdefault("factors", {}).update(practical_factors(job, facts, prefs, metadata))
     score = result["qualification"]
     detail["assessment"] = {**result, "score": score}
     if score is None:

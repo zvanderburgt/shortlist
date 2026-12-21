@@ -42,11 +42,15 @@ const labels: Record<string, string> = {
   confirm_location: "location unclear",
   confirm_salary: "pay missing",
   title_not_included: "title outside your criteria",
+  level_excluded: "seniority excluded by your criteria",
   thin_stack_signal: "one core skill matched",
   no_core_overlap: "no core skills matched",
   reject_to_match: "newly eligible",
   reject_to_watch: "moved from excluded to review",
   watch_to_match: "moved from review to eligible",
+  match_to_watch: "moved from eligible to review",
+  match_to_reject: "moved from eligible to excluded",
+  watch_to_reject: "moved from review to excluded",
 };
 
 function reasonLabel(reason: string) {

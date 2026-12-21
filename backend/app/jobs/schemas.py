@@ -218,22 +218,31 @@ Milestone = Literal["applied", "screen", "interview", "offer", "accepted", "reje
 
 
 class OutcomeUpdate(BaseModel):
-    """A replacement timeline. Omitting a date clears it, and gaps are allowed."""
+    """Replace the timeline read by the editor. Omitting a date clears it."""
 
     model_config = ConfigDict(extra="forbid")
+    original: dict[Milestone, date]
     outcomes: dict[Milestone, date]
+    timezone: str = Field(default="UTC", max_length=100)
 
-    @field_validator("outcomes")
-    @classmethod
-    def chronological(cls, dates):
+    @model_validator(mode="after")
+    def chronological(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            zone = ZoneInfo(self.timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            raise ValueError("Select a valid IANA time zone.") from None
+        dates = self.outcomes
         if len(dates.keys() & {"accepted", "rejected", "withdrawn"}) > 1:
             raise ValueError("Choose only one final outcome.")
         ordered = [dates[k] for k in get_args(Milestone) if k in dates]
-        if any(d > date.today() for d in ordered):
+        today = datetime.now(zone).date()
+        if any(d > today for d in ordered):
             raise ValueError("Record only milestones that have already happened.")
         if ordered != sorted(ordered):
             raise ValueError("Check the order of the application dates.")
-        return dates
+        return self
 
 
 class ApplicationUpdate(BaseModel):

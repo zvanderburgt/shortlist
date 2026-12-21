@@ -134,7 +134,14 @@ async def update_outcomes(
     if row is None:
         raise HTTPException(404, "Job not found.")
     job = row[0]
-    job.outcomes = body.model_dump(mode="json")["outcomes"] or None
+    update = body.model_dump(mode="json")
+    if (job.outcomes or {}) != update["original"]:
+        raise HTTPException(
+            409,
+            "Application history changed elsewhere. Copy your edits, reload the page, "
+            "then review the latest dates and reapply your changes.",
+        )
+    job.outcomes = update["outcomes"] or None
     result = summary(*row)
     await db.commit()
     return result

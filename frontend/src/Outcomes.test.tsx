@@ -1,5 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FeedbackReport, HistoryEditor } from "./Outcomes";
 import { DismissJob } from "./DismissJob";
@@ -18,7 +24,9 @@ it("records only supplied dates and allows removing a milestone", async () => {
     outcomes: { applied: "2025-01-01", screen: "2025-01-05" },
   } as Job;
   const saved = vi.fn();
-  const fetch = vi.fn(async () => Response.json(job));
+  const outcomes = { applied: "2025-01-01", interview: "2025-01-06" };
+  const updated = { ...job, outcomes };
+  const fetch = vi.fn(async () => Response.json(updated));
   vi.stubGlobal("fetch", fetch);
   render(<HistoryEditor job={job} run={run} saved={saved} />);
   await user.click(screen.getByText(/Application history/));
@@ -35,11 +43,61 @@ it("records only supplied dates and allows removing a milestone", async () => {
     expect.objectContaining({
       method: "PUT",
       body: JSON.stringify({
-        outcomes: { applied: "2025-01-01", interview: "2025-01-06" },
+        original: job.outcomes,
+        outcomes,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       }),
     }),
   );
-  expect(saved).toHaveBeenCalledWith(job);
+  expect(saved).toHaveBeenCalledWith(updated);
+
+  fireEvent.change(screen.getByLabelText("Interview"), {
+    target: { value: "" },
+  });
+  await user.click(screen.getByRole("button", { name: "Save history" }));
+  await screen.findByText("Application history saved.");
+  expect(fetch).toHaveBeenLastCalledWith(
+    "/api/jobs/one/outcomes",
+    expect.objectContaining({
+      body: expect.stringContaining(`"original":${JSON.stringify(outcomes)}`),
+    }),
+  );
+});
+
+it("keeps the draft and surfaces recovery guidance when history changed elsewhere", async () => {
+  const user = userEvent.setup();
+  const saved = vi.fn();
+  const failure = vi.fn();
+  const report: Run = (_, action) => void action().catch(failure);
+  const detail = "History changed. Copy your edits and reload the page.";
+  const fetch = vi.fn(async () => Response.json({ detail }, { status: 409 }));
+  vi.stubGlobal("fetch", fetch);
+  const job = { id: "one", outcomes: {} } as Job;
+  const { rerender } = render(
+    <HistoryEditor job={job} run={report} saved={saved} />,
+  );
+  await user.click(screen.getByText(/Application history/));
+  const interview = screen.getByLabelText<HTMLInputElement>("Interview");
+  fireEvent.change(interview, { target: { value: "2025-01-06" } });
+  rerender(
+    <HistoryEditor
+      job={{ ...job, outcomes: { applied: "2025-01-01" } }}
+      run={report}
+      saved={saved}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Save history" }));
+  await waitFor(() =>
+    expect(failure).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 409, message: detail }),
+    ),
+  );
+  expect(fetch).toHaveBeenCalledWith(
+    "/api/jobs/one/outcomes",
+    expect.objectContaining({ body: expect.stringContaining('"original":{}') }),
+  );
+  expect(interview.value).toBe("2025-01-06");
+  expect(saved).not.toHaveBeenCalled();
 });
 
 it("keeps dismissal reasons separate from ranking penalties", async () => {
