@@ -176,7 +176,7 @@ export function Tailor({
     markBuilt(v.job_id);
     open(v);
     setHistory((list) => [v, ...list.filter((x) => x.id !== v.id)]);
-    if (window.location.pathname === `/jobs/${job}/tailor`)
+    if (window.location.pathname === `/shortlist/${job}/tailor`)
       window.scrollTo(0, 0);
   }
   const verified = data.claims.some(

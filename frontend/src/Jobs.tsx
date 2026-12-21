@@ -98,7 +98,11 @@ export function Jobs({
       finish?.(true);
       patch({ jobs: data.jobs.map((j) => (j.id === id ? saved : j)) });
       show(undefined);
-      navigate(state === "in_progress" ? "/jobs/in_progress" : "/jobs/archive");
+      navigate(
+        state === "in_progress"
+          ? "/shortlist/in_progress"
+          : "/shortlist/archive",
+      );
     });
   }
   const dialog = useRef<HTMLDialogElement>(null);
@@ -141,7 +145,7 @@ export function Jobs({
         (result.application_state ?? "in_progress") === "in_progress"
       )
         await tailor(result.id, true);
-      else navigate("/jobs/" + result.id);
+      else navigate("/shortlist/" + result.id);
     });
   }
   const prefs = data.profile.preferences;
@@ -157,7 +161,7 @@ export function Jobs({
           </p>
           <button
             className="secondary"
-            onClick={() => navigate("/jobs/in_progress")}
+            onClick={() => navigate("/shortlist/in_progress")}
           >
             Back to jobs
           </button>
@@ -169,7 +173,9 @@ export function Jobs({
             <button
               className="ghost"
               onClick={() =>
-                navigate(archive ? "/jobs/archive" : "/jobs/in_progress")
+                navigate(
+                  archive ? "/shortlist/archive" : "/shortlist/in_progress",
+                )
               }
             >
               <ArrowLeft size={16} />
@@ -337,7 +343,9 @@ export function Jobs({
                     !adding && (key === "discovered" ? inbox : section === key)
                   }
                   onClick={() =>
-                    navigate(key === "discovered" ? discovery : "/jobs/" + key)
+                    navigate(
+                      key === "discovered" ? discovery : "/shortlist/" + key,
+                    )
                   }
                 >
                   {["Discovery", "In progress", "Archive"][i]}
@@ -348,7 +356,7 @@ export function Jobs({
           </div>
           <button
             className="secondary"
-            onClick={() => navigate(adding ? discovery : "/jobs/add")}
+            onClick={() => navigate(adding ? discovery : "/shortlist/add")}
           >
             {adding ? (
               "Back to list"
@@ -404,10 +412,10 @@ export function Jobs({
             active={!!active && inbox}
             query={discovery.split("#")[1] ?? ""}
             updateQuery={(query) =>
-              navigate("/jobs" + (query ? "#" + query : ""), true)
+              navigate("/shortlist" + (query ? "#" + query : ""), true)
             }
             build={(posting) => score(posting, undefined, undefined, true)}
-            openRanked={(id) => navigate("/jobs/" + id)}
+            openRanked={(id) => navigate("/shortlist/" + id)}
             score={(posting) => score(posting)}
           />
         </div>
@@ -515,7 +523,7 @@ export function Jobs({
               <button
                 className="card job"
                 key={item.id}
-                onClick={() => navigate("/jobs/" + item.id)}
+                onClick={() => navigate("/shortlist/" + item.id)}
               >
                 <BriefcaseBusiness size={20} />
                 <span>

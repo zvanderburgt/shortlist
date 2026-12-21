@@ -143,7 +143,7 @@ export function Sources({
             key={name}
             aria-pressed={panel === id}
             onClick={() =>
-              navigate ? navigate("/sources/" + id) : setPanel(id)
+              navigate ? navigate("/settings/" + id) : setPanel(id)
             }
           >
             {name}
@@ -152,13 +152,13 @@ export function Sources({
         {models && navigate && (
           <button
             aria-pressed={panel === "models"}
-            onClick={() => navigate("/sources/models")}
+            onClick={() => navigate("/settings/models")}
           >
             Models &amp; system
           </button>
         )}
         {navigate && (
-          <button onClick={() => navigate("/profile/preferences")}>
+          <button onClick={() => navigate("/experience/preferences")}>
             Job preferences
           </button>
         )}

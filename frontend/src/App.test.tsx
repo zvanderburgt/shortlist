@@ -112,7 +112,7 @@ const button = (name: string | RegExp) =>
   screen.findByRole<HTMLButtonElement>("button", { name });
 const link = (name: string) => screen.findByRole("link", { name });
 beforeEach(() => {
-  history.replaceState(null, "", "/profile");
+  history.replaceState(null, "", "/experience");
   responses = { ...data };
   vi.stubGlobal("scrollTo", vi.fn());
   vi.stubGlobal(
@@ -338,7 +338,7 @@ describe("Experience", () => {
       { name: "Review experience" },
       { timeout: 3500 },
     );
-    expect(location.pathname).toBe("/ops");
+    expect(location.pathname).toBe("/usage");
     expect(calls.some((c) => c.path === "/intake/extractions")).toBe(false);
     await user.click(review);
     await screen.findByText("Built APIs");
@@ -712,6 +712,7 @@ describe("Resume assembly", () => {
     history.pushState(null, "", "/jobs/other/tailor");
     fireEvent(window, new PopStateEvent("popstate"));
     await screen.findByText("Designer · Lab");
+    expect(location.pathname).toBe("/shortlist/other/tailor");
     history.back();
     expect(
       (
@@ -1826,11 +1827,17 @@ it("opens Digest for a new workspace and separates settings from activity", asyn
     screen
       .getAllByRole("link")
       .filter((a) => a.closest("nav"))
-      .map((a) => a.textContent),
-  ).toEqual(["Digest", "Shortlist", "Experience", "Settings", "Usage"]);
+      .map((a) => [a.textContent, a.getAttribute("href")]),
+  ).toEqual([
+    ["Digest", "/digest"],
+    ["Shortlist", "/shortlist"],
+    ["Experience", "/experience"],
+    ["Settings", "/settings"],
+    ["Usage", "/usage"],
+  ]);
   expect(screen.queryByText("Digest delivery")).toBeNull();
   await user.click(await button("Open Experience"));
-  expect(location.pathname).toBe("/profile");
+  expect(location.pathname).toBe("/experience");
   await user.click(await link("Settings"));
   await user.click(await button("Models & system"));
   expect(await button("Model connection")).toBeTruthy();
@@ -1845,3 +1852,18 @@ it("opens Digest for a new workspace and separates settings from activity", asyn
   }
   expect(screen.queryByRole("button", { name: "Model connection" })).toBeNull();
 });
+
+it.each([
+  ["/jobs#q=nurse", "/shortlist#q=nurse", "Shortlist"],
+  ["/profile/experience", "/experience/skills", "Experience"],
+  ["/sources/models", "/settings/models", "Settings"],
+])(
+  "preserves the destination of old bookmarks at %s",
+  async (oldPath, newPath, page) => {
+    history.replaceState(null, "", oldPath);
+    render(<App />);
+    await screen.findByRole("heading", { name: page, level: 1 });
+    expect(location.pathname + location.hash).toBe(newPath);
+    expect((await link(page)).getAttribute("href")).toBe(newPath);
+  },
+);

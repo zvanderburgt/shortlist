@@ -197,7 +197,7 @@ export function Evidence({
         <div>
           <button
             className="secondary"
-            onClick={() => navigate("/profile/experience")}
+            onClick={() => navigate("/experience/skills")}
           >
             Add experience
           </button>

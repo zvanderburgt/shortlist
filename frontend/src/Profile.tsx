@@ -1648,7 +1648,7 @@ function Claims({
 
 export function ProfilePage(props: Props) {
   const { data, patch, run } = props;
-  const panels = ["preferences", "import", "experience"];
+  const panels = ["preferences", "import", "skills"];
   const [localStep, setStep] = useState(
     data.claims.length
       ? 2
@@ -1663,7 +1663,7 @@ export function ProfilePage(props: Props) {
       ? panels.indexOf(props.panel)
       : localStep;
   const go = (i: number) => {
-    if (props.navigate) return props.navigate("/profile/" + panels[i]);
+    if (props.navigate) return props.navigate("/experience/" + panels[i]);
     setStep(i);
     window.scrollTo(0, 0);
   };

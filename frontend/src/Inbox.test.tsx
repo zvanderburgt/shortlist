@@ -84,7 +84,7 @@ it("separates qualification from estimates and only shows confirmed evidence", a
       name: "Add experience",
     }),
   );
-  expect(navigate).toHaveBeenCalledWith("/profile/experience");
+  expect(navigate).toHaveBeenCalledWith("/experience/skills");
 });
 
 it("keeps previous postings during filtering and distinguishes failure from no matches", async () => {

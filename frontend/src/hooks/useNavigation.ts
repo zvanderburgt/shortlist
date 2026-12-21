@@ -1,6 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 export type Navigate = (path: string, replace?: boolean) => void;
+
+const legacyRoutes = new Map([
+  ["jobs", "shortlist"],
+  ["profile", "experience"],
+  ["sources", "settings"],
+  ["ops", "usage"],
+]);
 
 function current() {
   return window.location.pathname + window.location.hash;
@@ -12,12 +19,22 @@ export function useNavigation() {
   const positions = useRef(new Map<string, number>());
   const heading = useRef<HTMLHeadingElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = history.scrollRestoration;
     history.scrollRestoration = "manual";
     function restore() {
+      // Replace legacy bookmarks in place so Back skips the obsolete URL.
+      const url = new URL(window.location.href);
+      const [, root, ...rest] = url.pathname.split("/");
+      const slug = legacyRoutes.get(root);
+      if (slug) {
+        if (root === "profile" && rest[0] === "experience") rest[0] = "skills";
+        url.pathname = "/" + [slug, ...rest].join("/");
+        history.replaceState(history.state, "", url);
+      }
       setPath(current());
     }
+    restore();
     window.addEventListener("popstate", restore);
     return () => {
       history.scrollRestoration = previous;
@@ -38,7 +55,7 @@ export function useNavigation() {
     if (path === "/") return;
     const root = base.split("/")[1];
     last.current[root] = path;
-    if (base === "/jobs") last.current.discovery = path;
+    if (base === "/shortlist") last.current.discovery = path;
     const remember = () => positions.current.set(base, window.scrollY);
     window.addEventListener("scroll", remember);
     return () => window.removeEventListener("scroll", remember);

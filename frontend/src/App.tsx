@@ -44,14 +44,12 @@ const pages = {
   Settings,
   Usage: Activity,
 };
-const routes = {
-  Digest: "digest",
-  Shortlist: "jobs",
-  Experience: "profile",
-  Settings: "sources",
-  Usage: "ops",
-};
 type Page = keyof typeof pages;
+const pageNames = Object.keys(pages) as Page[];
+function pageFor(slug: string) {
+  return pageNames.find((name) => name.toLowerCase() === slug);
+}
+
 function Brand() {
   return (
     <div className="brand">
@@ -143,10 +141,11 @@ export function App() {
     [error, setError] = useState("");
   const { path, base, last, heading, navigate, reset } = useNavigation();
   const [, root, panel, sub] = base.split("/");
-  const page =
-    (Object.keys(routes) as Page[]).find((k) => routes[k] === root) ?? "Digest";
+  const page = pageFor(root) ?? "Digest";
   const selectedJob =
-    root === "jobs" ? data?.jobs.find((j) => j.id === panel)?.id : undefined;
+    root === "shortlist"
+      ? data?.jobs.find((j) => j.id === panel)?.id
+      : undefined;
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
   const [building, setBuilding] = useState("");
   const [built, setBuilt] = useState<Variant>();
@@ -170,7 +169,7 @@ export function App() {
   const working = pending[page];
   const [experienceReady, setExperienceReady] = useState(false);
   useEffect(() => {
-    if (base === "/profile/experience") setExperienceReady(false);
+    if (base === "/experience/skills") setExperienceReady(false);
   }, [base, experienceReady]);
   function browse(decision?: "watch", minimum?: number) {
     const filters = new URLSearchParams();
@@ -180,7 +179,7 @@ export function App() {
       filters.set("min_fit", String(minimum));
     }
     const query = filters.toString();
-    navigate("/jobs" + (query ? "#" + query : ""));
+    navigate("/shortlist" + (query ? "#" + query : ""));
   }
   function lock() {
     readLocal(false);
@@ -267,9 +266,7 @@ export function App() {
           api<string[]>("/profile/locations"),
         ],
       );
-      if (
-        !Object.values(routes).includes(window.location.pathname.split("/")[1])
-      )
+      if (!pageFor(window.location.pathname.split("/")[1]))
         navigate("/digest", true);
       setData({
         connection: status,
@@ -388,12 +385,12 @@ export function App() {
   const anyPending = !!busy || Object.values(pending).some(Boolean);
   const nav = (
     <nav aria-label="Workspace">
-      {(Object.keys(pages) as Page[]).map((name) => {
+      {pageNames.map((name) => {
         const Icon = pages[name];
-        const slug = routes[name];
+        const slug = name.toLowerCase();
         const href =
           name === "Shortlist"
-            ? (last.discovery ?? "/jobs")
+            ? (last.discovery ?? "/shortlist")
             : name === page
               ? path
               : (last[slug] ?? "/" + slug);
@@ -462,12 +459,12 @@ export function App() {
               )}
             </div>
           </header>
-          {experienceReady && base !== "/profile/experience" && (
+          {experienceReady && base !== "/experience/skills" && (
             <div className="notice" role="status">
               Experience extraction finished.
               <button
                 className="secondary"
-                onClick={() => navigate("/profile/experience")}
+                onClick={() => navigate("/experience/skills")}
               >
                 Review experience
               </button>
@@ -515,27 +512,31 @@ export function App() {
             aria-busy={!!busy || !!working}
           >
             <div hidden={view !== "Experience"}>
-              {(page === "Experience" || last.profile) && (
+              {(page === "Experience" || last.experience) && (
                 <ProfilePage
                   active={page === "Experience" && !setup}
                   onExtracted={() => setExperienceReady(true)}
                   panel={
-                    page === "Experience" ? panel : last.profile?.split("/")[2]
+                    page === "Experience"
+                      ? panel
+                      : last.experience?.split("/")[2]
                   }
                   navigate={navigate}
                   data={data}
                   patch={patch}
                   run={run}
-                  next={() => navigate(last.discovery ?? "/jobs")}
+                  next={() => navigate(last.discovery ?? "/shortlist")}
                 />
               )}
             </div>
             <div hidden={view !== "Shortlist"}>
-              {(page === "Shortlist" || last.jobs) && (
+              {(page === "Shortlist" || last.shortlist) && (
                 <Jobs
-                  path={page === "Shortlist" ? path : last.jobs}
+                  path={page === "Shortlist" ? path : last.shortlist}
                   discovery={
-                    base === "/jobs" ? path : (last.discovery ?? "/jobs")
+                    base === "/shortlist"
+                      ? path
+                      : (last.discovery ?? "/shortlist")
                   }
                   navigate={navigate}
                   active={view === "Shortlist" && !setup}
@@ -551,7 +552,7 @@ export function App() {
                       return;
 
                     setJob(id);
-                    navigate("/jobs/" + id + "/tailor");
+                    navigate("/shortlist/" + id + "/tailor");
                     if (build) {
                       setBuilding(id);
                       try {
@@ -591,7 +592,7 @@ export function App() {
                     job={id}
                     run={run}
                     active={view === "Tailor" && id === selectedJob && !setup}
-                    jobs={() => navigate("/jobs/" + id)}
+                    jobs={() => navigate("/shortlist/" + id)}
                   />
                 </div>
               ))}
@@ -610,7 +611,7 @@ export function App() {
                     </div>
                     <button
                       className="secondary"
-                      onClick={() => navigate("/profile/experience")}
+                      onClick={() => navigate("/experience/skills")}
                     >
                       Review experience
                     </button>
@@ -625,14 +626,14 @@ export function App() {
                         matches.
                       </p>
                     </div>
-                    <button onClick={() => navigate("/profile")}>
+                    <button onClick={() => navigate("/experience")}>
                       Open Experience
                     </button>
                   </div>
                 )}
               </div>
             )}
-            {(page === "Settings" || last.sources) && (
+            {(page === "Settings" || last.settings) && (
               <div hidden={page !== "Settings"}>
                 <Sources
                   models={
@@ -677,7 +678,7 @@ export function App() {
                   run={run}
                   active={page === "Settings" && !setup}
                   panelId={
-                    page === "Settings" ? panel : last.sources?.split("/")[2]
+                    page === "Settings" ? panel : last.settings?.split("/")[2]
                   }
                   navigate={navigate}
                 />

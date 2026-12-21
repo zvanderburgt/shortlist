@@ -63,7 +63,7 @@ Use `.workspace` (1100px maximum) rather than a second page-width wrapper. Avoid
 
 ## Navigation and drafts
 
-Use workspace links with native hrefs and preserve Back/Forward. The path selects the screen (e.g. `/jobs`, `/jobs/<id>/tailor`, `/profile/experience`, `/sources/schedules`). Discovery filters and offsets use the URL fragment to avoid sending searches in app-shell requests. They are still visible in browser history. Never put draft contents, credentials or notes in URLs or persistent browser storage.
+Use workspace links with native hrefs and preserve Back/Forward. The path selects the screen (e.g. `/digest`, `/shortlist`, `/shortlist/<id>/tailor`, `/experience/skills`, `/settings/schedules`, `/usage`). Discovery filters and offsets use the URL fragment to avoid sending searches in app-shell requests. They are still visible in browser history. Never put draft contents, credentials or notes in URLs or persistent browser storage.
 
 Keep edited forms mounted when moving between panels. Pause background polling in hidden panels and warn before leaving the document with an unsaved draft. Keep failed submissions editable. Reserve workspace-wide blocking for session and connection changes; show progress and errors in the responsible section.
 
