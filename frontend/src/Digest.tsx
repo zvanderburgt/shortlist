@@ -1,3 +1,4 @@
+import { SettingToggle } from "./SettingToggle";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { Trail } from "./Trail";
@@ -262,7 +263,7 @@ export function DeliveryHistory() {
   return (
     <section className="card stack">
       <div className="spread">
-        <h2>Digest delivery</h2>
+        <h3>Digest delivery</h3>
         {reload}
       </div>
       {data?.length === 0 && <p>No reports or tests yet.</p>}
@@ -391,210 +392,228 @@ function Form({ initial, run }: { initial: Config; run: Run }) {
         });
       }}
     >
-      <p>
-        Find the daily report in Digest. Set a time after discovery finishes.
-      </p>
-      <div className="columns">
+      <section className="inset setting-group">
+        <div className="setting-heading">
+          <h3>Report schedule</h3>
+          <p>
+            Find the daily report in Digest. Set a time after discovery
+            finishes.
+          </p>
+        </div>
+        <div className="columns">
+          <label>
+            Report time
+            <input
+              type="time"
+              required
+              value={p.at}
+              onChange={(e) => edit({ at: e.target.value })}
+            />
+          </label>
+          <label>
+            Report time zone
+            <select
+              value={p.timezone}
+              onChange={(e) => edit({ timezone: e.target.value })}
+            >
+              {[...new Set(["UTC", p.timezone, ...zones])].map((z) => (
+                <option key={z}>{z}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </section>
+      <section className="inset setting-group">
+        <h3>Report content</h3>
+        <div className="columns">
+          <label>
+            Minimum fit
+            <input
+              type="number"
+              required
+              min={0}
+              max={100}
+              value={Number.isNaN(p.min_fit) ? "" : p.min_fit}
+              onChange={(e) => edit({ min_fit: e.target.valueAsNumber })}
+            />
+          </label>
+          <label>
+            Top jobs per section
+            <input
+              type="number"
+              required
+              min={1}
+              max={10}
+              value={p.limit || ""}
+              onChange={(e) => edit({ limit: Number(e.target.value) })}
+            />
+          </label>
+        </div>
+        <SettingToggle
+          title="Personalized matches"
+          description="Include terms matched to my profile in the report and email."
+          checked={p.personalized}
+          onChange={(e) => edit({ personalized: e.target.checked })}
+        />
+      </section>
+      <section className="inset setting-group">
+        <h3>Email account settings</h3>
+        {p.unreadable && (
+          <p className="warning">
+            Cannot decrypt this account. Restore the server key or replace the
+            account below.
+          </p>
+        )}
         <label>
-          Report time
-          <input
-            type="time"
-            required
-            value={p.at}
-            onChange={(e) => edit({ at: e.target.value })}
-          />
-        </label>
-        <label>
-          Report time zone
+          Email account
           <select
-            value={p.timezone}
-            onChange={(e) => edit({ timezone: e.target.value })}
+            value={p.unreadable ? "locked" : (m?.provider ?? "")}
+            onChange={(e) => choose(e.target.value)}
           >
-            {[...new Set(["UTC", p.timezone, ...zones])].map((z) => (
-              <option key={z}>{z}</option>
-            ))}
+            {p.unreadable && (
+              <option value="locked" disabled>
+                Unavailable
+              </option>
+            )}
+            <option value="">No account · in app only</option>
+            <option value="smtp">Existing or custom SMTP</option>
+            <option value="resend">Resend SMTP</option>
           </select>
         </label>
-        <label>
-          Minimum fit
-          <input
-            type="number"
-            required
-            min={0}
-            max={100}
-            value={Number.isNaN(p.min_fit) ? "" : p.min_fit}
-            onChange={(e) => edit({ min_fit: e.target.valueAsNumber })}
-          />
-        </label>
-        <label>
-          Top jobs per section
-          <input
-            type="number"
-            required
-            min={1}
-            max={10}
-            value={p.limit || ""}
-            onChange={(e) => edit({ limit: Number(e.target.value) })}
-          />
-        </label>
-      </div>
-      {p.unreadable && (
-        <p className="warning">
-          Cannot decrypt this account. Restore the server key or replace the
-          account below.
-        </p>
-      )}
-      <label>
-        Email account
-        <select
-          value={p.unreadable ? "locked" : (m?.provider ?? "")}
-          onChange={(e) => choose(e.target.value)}
-        >
-          {p.unreadable && (
-            <option value="locked" disabled>
-              Unavailable
-            </option>
-          )}
-          <option value="">No account · in app only</option>
-          <option value="smtp">Existing or custom SMTP</option>
-          <option value="resend">Resend SMTP</option>
-        </select>
-      </label>
-      {saved.mail && !m && (
-        <p className="warning">
-          Saving removes the stored email account and stops daily emails.
-        </p>
-      )}
-      {m && (
-        <>
-          {m.provider === "resend" ? (
-            <p>
-              Use a sending API key and a sender on your verified domain.
-              Shortlist uses smtp.resend.com with STARTTLS on port 587.
-            </p>
-          ) : (
+        {saved.mail && !m && (
+          <p className="warning">
+            Saving removes the stored email account and stops daily emails.
+          </p>
+        )}
+        {m && (
+          <>
+            {m.provider === "resend" ? (
+              <p>
+                Use a sending API key and a sender on your verified domain.
+                Shortlist uses smtp.resend.com with STARTTLS on port 587.
+              </p>
+            ) : (
+              <div className="columns">
+                <label>
+                  SMTP host
+                  <input
+                    required
+                    value={m.host}
+                    onChange={(e) => account({ host: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Port
+                  <select
+                    value={m.port}
+                    onChange={(e) => account({ port: Number(e.target.value) })}
+                  >
+                    {[587, 465, 2525].map((port) => (
+                      <option key={port} value={port}>
+                        {port} · {port === 465 ? "TLS" : "STARTTLS"}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  SMTP username
+                  <input
+                    required
+                    value={m.username}
+                    onChange={(e) => account({ username: e.target.value })}
+                  />
+                </label>
+              </div>
+            )}
             <div className="columns">
               <label>
-                SMTP host
+                {m.provider === "resend"
+                  ? "Resend API key"
+                  : "SMTP app password"}
                 <input
-                  required
-                  value={m.host}
-                  onChange={(e) => account({ host: e.target.value })}
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  placeholder={
+                    saved.mail ? "Blank keeps same account password" : ""
+                  }
+                  onChange={(e) => {
+                    secret(e.target.value);
+                    show("");
+                  }}
                 />
               </label>
               <label>
-                Port
-                <select
-                  value={m.port}
-                  onChange={(e) => account({ port: Number(e.target.value) })}
-                >
-                  {[587, 465, 2525].map((port) => (
-                    <option key={port} value={port}>
-                      {port} · {port === 465 ? "TLS" : "STARTTLS"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                SMTP username
+                Sender email
                 <input
                   required
-                  value={m.username}
-                  onChange={(e) => account({ username: e.target.value })}
+                  type="email"
+                  value={m.sender}
+                  onChange={(e) => account({ sender: e.target.value })}
+                />
+              </label>
+              <label>
+                Recipient email
+                <input
+                  required
+                  type="email"
+                  value={m.recipient}
+                  onChange={(e) => account({ recipient: e.target.value })}
                 />
               </label>
             </div>
-          )}
-          <div className="columns">
-            <label>
-              {m.provider === "resend" ? "Resend API key" : "SMTP app password"}
-              <input
-                type="password"
-                autoComplete="new-password"
-                value={password}
-                placeholder={
-                  saved.mail ? "Blank keeps same account password" : ""
+            <div className="spread">
+              <small>
+                Save first to test delivery. The test contains no job or profile
+                details.
+              </small>
+              <button
+                type="button"
+                className="secondary"
+                disabled={dirty}
+                onClick={() =>
+                  run("Sending test email", async () => {
+                    show("");
+                    show(outcome(await api<Delivery>("/digests/test", {})));
+                  })
                 }
-                onChange={(e) => {
-                  secret(e.target.value);
-                  show("");
-                }}
-              />
-            </label>
-            <label>
-              Sender email
-              <input
-                required
-                type="email"
-                value={m.sender}
-                onChange={(e) => account({ sender: e.target.value })}
-              />
-            </label>
-            <label>
-              Recipient email
-              <input
-                required
-                type="email"
-                value={m.recipient}
-                onChange={(e) => account({ recipient: e.target.value })}
-              />
-            </label>
-          </div>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={p.enabled}
-              onChange={(e) => edit({ enabled: e.target.checked })}
-            />
-            Email the daily digest
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
+              >
+                Send test email
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+      <section className="inset setting-group">
+        <h3>Email delivery</h3>
+        <SettingToggle
+          title="Email the daily digest"
+          checked={p.enabled}
+          disabled={!m}
+          onChange={(e) => edit({ enabled: e.target.checked })}
+          description={
+            m
+              ? "Send the report at the scheduled time."
+              : "Choose an email account above to enable delivery."
+          }
+        />
+        {m && (
+          <div className="setting-children setting-group">
+            <SettingToggle
+              title="Include Watch jobs"
+              description="Add a separate email section, even when there are no matches."
               checked={p.include_watch ?? false}
               onChange={(e) => edit({ include_watch: e.target.checked })}
             />
-            Include Watch jobs in a separate email section, even when there are
-            no matches
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
+            <SettingToggle
+              title="Email even when there are no matches"
               checked={p.empty}
               onChange={(e) => edit({ empty: e.target.checked })}
             />
-            Email even when there are no matches
-          </label>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={p.personalized}
-              onChange={(e) => edit({ personalized: e.target.checked })}
-            />
-            Include terms matched to my profile in the report and email
-          </label>
-          <small>
-            Save first to test delivery. The test contains no job or profile
-            details.
-          </small>
-        </>
-      )}
-      <div className="end">
-        {m && (
-          <button
-            type="button"
-            className="secondary"
-            disabled={dirty}
-            onClick={() =>
-              run("Sending test email", async () => {
-                show("");
-                show(outcome(await api<Delivery>("/digests/test", {})));
-              })
-            }
-          >
-            Send test email
-          </button>
+          </div>
         )}
+      </section>
+      <div className="end">
         <button disabled={!dirty || p.unreadable}>Save digest</button>
       </div>
       {dirty && (

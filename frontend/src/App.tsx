@@ -638,130 +638,145 @@ export function App() {
             )}
             {view === "Ops" && (
               <section className="stack">
-                <Upgrade />
-                <DeliveryHistory />
-                <div className="spread">
-                  <h2>Model usage</h2>
-                  <div className="row">
-                    <button
-                      disabled={anyPending}
-                      onClick={() =>
-                        execute("Opening settings", async () =>
-                          setSetup(await api<ConnectionInfo>("/connection")),
-                        )
-                      }
-                    >
-                      Model connection
-                    </button>
-                    <button
-                      className="secondary"
-                      onClick={() =>
-                        run("Refreshing", async () => {
-                          refresh();
-                          const [connection] = await Promise.all([
-                            api<ConnectionInfo>("/connection"),
-                            updateUsage(),
-                          ]);
-                          setData((d) => d && { ...d, connection });
-                        })
-                      }
-                    >
-                      <RefreshCw size={16} /> Refresh
-                    </button>
+                <section className="stack">
+                  <div className="spread">
+                    <h2>Models &amp; usage</h2>
+                    <div className="row">
+                      <button
+                        disabled={anyPending}
+                        onClick={() =>
+                          execute("Opening settings", async () =>
+                            setSetup(await api<ConnectionInfo>("/connection")),
+                          )
+                        }
+                      >
+                        Model connection
+                      </button>
+                      <button
+                        className="secondary"
+                        onClick={() =>
+                          run("Refreshing", async () => {
+                            refresh();
+                            const [connection] = await Promise.all([
+                              api<ConnectionInfo>("/connection"),
+                              updateUsage(),
+                            ]);
+                            setData((d) => d && { ...d, connection });
+                          })
+                        }
+                      >
+                        <RefreshCw size={16} /> Refresh
+                      </button>
+                    </div>
                   </div>
-                </div>
-                <div className="columns">
-                  {(["fast", "deep"] as const).map((slot) => {
-                    const thinking = connection[`llm_${slot}_thinking`];
-                    return (
-                      <div key={slot} className="card">
-                        <p>{slot === "fast" ? "Fast model" : "Deep model"}</p>
-                        <h3>{connection[`llm_${slot}_model`]}</h3>
-                        <small>
-                          Thinking ·{" "}
-                          {thinking && thinking !== "default"
-                            ? thinking
-                            : "Provider default"}
-                        </small>
+                  <div className="columns">
+                    {(["fast", "deep"] as const).map((slot) => {
+                      const thinking = connection[`llm_${slot}_thinking`];
+                      return (
+                        <div key={slot} className="card">
+                          <p>{slot === "fast" ? "Fast model" : "Deep model"}</p>
+                          <h3>{connection[`llm_${slot}_model`]}</h3>
+                          <small>
+                            Thinking ·{" "}
+                            {thinking && thinking !== "default"
+                              ? thinking
+                              : "Provider default"}
+                          </small>
+                        </div>
+                      );
+                    })}
+                    {[
+                      [
+                        "Daily spend",
+                        cost(usage.daily_cost_usd),
+                        usage.daily_usd_cap === null
+                          ? null
+                          : cost(usage.daily_usd_cap),
+                      ],
+                      [
+                        "Monthly spend",
+                        cost(usage.monthly_cost_usd),
+                        usage.monthly_usd_cap === null
+                          ? null
+                          : cost(usage.monthly_usd_cap),
+                      ],
+                      [
+                        "Daily tokens",
+                        usage.daily_tokens.toLocaleString(),
+                        usage.max_daily_tokens?.toLocaleString(),
+                      ],
+                      [
+                        "Daily requests",
+                        usage.daily_requests,
+                        usage.max_daily_requests,
+                      ],
+                    ].map(([name, v, max]) => (
+                      <div key={name} className="card">
+                        <p>{name}</p>
+                        <h2>
+                          {v} <small> / {max ?? "Unlimited"}</small>
+                        </h2>
                       </div>
-                    );
-                  })}
-                  {[
-                    [
-                      "Daily spend",
-                      cost(usage.daily_cost_usd),
-                      usage.daily_usd_cap === null
-                        ? null
-                        : cost(usage.daily_usd_cap),
-                    ],
-                    [
-                      "Monthly spend",
-                      cost(usage.monthly_cost_usd),
-                      usage.monthly_usd_cap === null
-                        ? null
-                        : cost(usage.monthly_usd_cap),
-                    ],
-                    [
-                      "Daily tokens",
-                      usage.daily_tokens.toLocaleString(),
-                      usage.max_daily_tokens?.toLocaleString(),
-                    ],
-                    [
-                      "Daily requests",
-                      usage.daily_requests,
-                      usage.max_daily_requests,
-                    ],
-                  ].map(([name, v, max]) => (
-                    <div key={name} className="card">
-                      <p>{name}</p>
-                      <h2>
-                        {v} <small> / {max ?? "Unlimited"}</small>
-                      </h2>
-                    </div>
+                    ))}
+                  </div>
+                  <p>
+                    API costs in USD · ChatGPT <ManageUsage />
+                  </p>
+                </section>
+                <section className="stack">
+                  <h2>Activity</h2>
+                  <DeliveryHistory />
+                  <h3>Recent model runs</h3>
+                  {!usage.recent_runs.length && (
+                    <p>No provider requests yet.</p>
+                  )}
+                  {usage.recent_runs.map((r) => (
+                    <article className="card spread" key={r.id}>
+                      <div>
+                        <strong>
+                          {readable(
+                            r.task_type.replace(
+                              "extract_claims",
+                              "extract_experience",
+                            ),
+                          )}
+                        </strong>{" "}
+                        ·{" "}
+                        {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
+                        {r.model_id}
+                        <p>
+                          {date(r.created_at)} · {r.status} {r.error_code}
+                        </p>
+                      </div>
+                      <div>
+                        {r.opencode_go
+                          ? "OpenCode Go · Plan"
+                          : r.codex_device
+                            ? "Codex · ChatGPT plan"
+                            : r.chatgpt
+                              ? "ChatGPT plan"
+                              : cost(r.cost_usd)}
+                        <p>
+                          {r.input_tokens} in / {r.output_tokens} out ·{" "}
+                          {r.latency_ms ?? "—"} ms
+                        </p>
+                      </div>
+                      <RunDetails run={r} />
+                    </article>
                   ))}
-                </div>
-                <p>
-                  Access via {readable(auth)} ·{" "}
-                  {health.kind === "ok"
-                    ? "Database connected · v" + health.data.version
-                    : "Check API connection"}{" "}
-                  · API costs in USD · ChatGPT <ManageUsage />
-                </p>
-                <h2>Recent runs</h2>
-                {!usage.recent_runs.length && <p>No provider requests yet.</p>}
-                {usage.recent_runs.map((r) => (
-                  <article className="card spread" key={r.id}>
-                    <div>
-                      <strong>
-                        {readable(
-                          r.task_type.replace(
-                            "extract_claims",
-                            "extract_experience",
-                          ),
-                        )}
-                      </strong>{" "}
-                      · {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
-                      {r.model_id}
-                      <p>
-                        {date(r.created_at)} · {r.status} {r.error_code}
-                      </p>
-                    </div>
-                    <div>
-                      {r.opencode_go
-                        ? "OpenCode Go · Plan"
-                        : r.codex_device
-                          ? "Codex · ChatGPT plan"
-                          : r.chatgpt
-                            ? "ChatGPT plan"
-                            : cost(r.cost_usd)}
-                      <p>
-                        {r.input_tokens} in / {r.output_tokens} out ·{" "}
-                        {r.latency_ms ?? "—"} ms
-                      </p>
-                    </div>
-                    <RunDetails run={r} />
-                  </article>
-                ))}
+                </section>
+                <section className="stack">
+                  <div className="setting-heading">
+                    <h2>System</h2>
+                    <p>
+                      Access via {readable(auth)} ·{" "}
+                      {health.kind === "ok"
+                        ? "Database connected · v" + health.data.version
+                        : "Check API connection"}
+                    </p>
+                  </div>
+                  <Upgrade />
+                </section>
               </section>
             )}
           </fieldset>

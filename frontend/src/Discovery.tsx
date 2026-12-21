@@ -1,3 +1,4 @@
+import { SettingToggle } from "./SettingToggle";
 import { Matching } from "./Matching";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
@@ -391,491 +392,522 @@ export function Discovery({
   const current = active?.report?.kind === "discovery" ? active.report : null;
   const ranking = active?.trigger === "ranking" || current?.ranking;
   return (
-    <section className="card stack">
-      <div className="spread">
-        <div className="title">
-          <Clock size={20} />
-          <h2>Job discovery</h2>
-        </div>
-        <button
-          disabled={!!active}
-          onClick={() =>
-            run("Queueing job discovery", async () => {
-              await api("/sources/runs", undefined, "POST");
-              refresh((v) => v + 1);
-            })
-          }
-        >
-          {!active
-            ? "Run now"
-            : current?.preview
-              ? "Previewing…"
-              : ranking
-                ? "Ranking…"
-                : "Searching…"}
-        </button>
-      </div>
-      <p>
-        Discovery checks eligibility and groups duplicate postings before
-        scoring. Review results in Shortlist. Qualification compares the job’s
-        requirements with confirmed experience. Preference fit is separate.
-      </p>
-      <Matching run={run} onSaved={() => refresh((v) => v + 1)} />
-      {!failed &&
-        activity?.fast_enabled &&
-        (allowance ? (
-          <div className="inset">
-            <div className="spread">
-              <strong>Fast allowance today</strong>
-              <small>
-                {allowance.skip_daily_limits
-                  ? "Daily limits skipped"
-                  : "Daily limits reset at 00:00 UTC"}
-              </small>
+    <div className="stack">
+      <section className="card stack">
+        <div className="setting-heading">
+          <div className="spread">
+            <div className="title">
+              <Clock size={20} />
+              <h2>Job discovery</h2>
             </div>
-            <p>
-              {allowance.requests_left === null
-                ? "Unlimited requests"
-                : `Up to ${allowance.requests_left.toLocaleString()} ${allowance.requests_left === 1 ? "request" : "requests"} left`}{" "}
-              ·{" "}
-              {allowance.tokens_left === null
-                ? "Unlimited shared tokens"
-                : `${allowance.tokens_left.toLocaleString()} shared tokens left`}
-            </p>
-            {allowance.requests_left === 0 ? (
-              <p className="warning">
-                {allowance.discovery_left === 0 ? "Discovery" : "Workspace"}{" "}
-                request limit reached.
-              </p>
-            ) : allowance.tokens_left !== null &&
-              allowance.tokens_left <= allowance.output_reserve ? (
-              <p className="warning">
-                Not enough tokens for the next job. Fast reserves{" "}
-                {allowance.output_reserve.toLocaleString()} output tokens plus
-                the input.
-              </p>
-            ) : null}
-            {(allowance.daily_usd_left === 0 ||
-              allowance.monthly_usd_left === 0) && (
-              <p className="warning">
-                Workspace{" "}
-                {allowance.monthly_usd_left === 0 ? "monthly" : "daily"}{" "}
-                spending limit reached.
-              </p>
-            )}
-            {allowance.discovery_usd_left === 0 && (
-              <p className="warning">
-                Discovery’s daily cost limit is used up. Only zero-cost requests
-                can proceed.
-              </p>
-            )}
-            <details>
-              <summary>What limits Fast?</summary>
-              <p>
-                Requests remaining:{" "}
-                {allowance.discovery_left?.toLocaleString() ?? "Unlimited"} in
-                Discovery and{" "}
-                {allowance.workspace_left?.toLocaleString() ?? "Unlimited"}{" "}
-                under the workspace share. The smaller allowance applies.
-                Repairs count separately.
-              </p>
-              <p>
-                Estimated USD remaining:{" "}
-                {dollarsLeft(allowance.discovery_usd_left)} in Discovery today ·{" "}
-                {dollarsLeft(allowance.daily_usd_left)} shared today ·{" "}
-                {dollarsLeft(allowance.monthly_usd_left)} shared this month.
-              </p>
-              <p>
-                Finite shared limits reserve 20% for interactive work. Token,
-                cost and provider limits can stop scoring before requests run
-                out.
-              </p>
-            </details>
+            <button
+              disabled={!!active}
+              onClick={() =>
+                run("Queueing job discovery", async () => {
+                  await api("/sources/runs", undefined, "POST");
+                  refresh((v) => v + 1);
+                })
+              }
+            >
+              {!active
+                ? "Run now"
+                : current?.preview
+                  ? "Previewing…"
+                  : ranking
+                    ? "Ranking…"
+                    : "Searching…"}
+            </button>
+          </div>
+          <p>
+            Discovery checks eligibility and groups duplicate postings before
+            scoring. Review results in Shortlist. Qualification compares the
+            job’s requirements with confirmed experience. Preference fit is
+            separate.
+          </p>
+        </div>
+        {failed ? (
+          <div role="alert" className="warning">
+            Couldn’t refresh run history.{" "}
+            <button className="secondary" onClick={() => refresh((v) => v + 1)}>
+              Retry
+            </button>
           </div>
         ) : (
-          <p className="warning">
-            Fast allowance unavailable. Check the saved connection in Ops.
+          activity && (
+            <div
+              className={activity.worker === "online" ? "info" : "warning"}
+              role="status"
+            >
+              {activity.worker === "online"
+                ? "Worker online"
+                : activity.worker === "offline"
+                  ? "Worker offline"
+                  : "Queue unavailable"}
+              {activity.worker !== "online" &&
+                " · Queued searches will resume when the worker reconnects."}
+              {activity.next_at && (
+                <>
+                  {" "}
+                  · Next run{" "}
+                  {nextTime(
+                    activity.next_at,
+                    activity.next_timezone ?? schedule.timezone,
+                  )}
+                </>
+              )}
+            </div>
+          )
+        )}
+        <div className="setting-group">
+          <p>
+            Preview saved screening settings in Recent runs without spending
+            Fast requests or changing scores. First use downloads the local
+            model.
           </p>
-        ))}
-      <p>
-        Preview saved screening settings in Recent runs without spending Fast
-        requests or changing scores. First use downloads the local model.
-      </p>
-      <button
-        className="secondary"
-        disabled={!!active}
-        onClick={() =>
-          run("Queueing screening preview", async () => {
-            await api("/sources/rank?preview=true", undefined, "POST");
-            refresh((v) => v + 1);
-          })
-        }
-      >
-        Preview screening
-      </button>
-      <div className="end">
-        {[false, true].map((unrankedOnly) => (
           <button
-            key={String(unrankedOnly)}
             className="secondary"
             disabled={!!active}
             onClick={() =>
-              run("Queueing ranking", async () => {
-                const query = unrankedOnly ? "?unranked_only=true" : "";
-                await api(`/sources/rank${query}`, undefined, "POST");
+              run("Queueing screening preview", async () => {
+                await api("/sources/rank?preview=true", undefined, "POST");
                 refresh((v) => v + 1);
               })
             }
           >
-            {unrankedOnly ? "Rank unranked jobs" : "Rank existing jobs"}
-          </button>
-        ))}
-      </div>
-      {failed ? (
-        <div role="alert" className="warning">
-          Couldn’t refresh run history.{" "}
-          <button className="secondary" onClick={() => refresh((v) => v + 1)}>
-            Retry
+            Preview screening
           </button>
         </div>
-      ) : (
-        activity && (
-          <div
-            className={activity.worker === "online" ? "info" : "warning"}
-            role="status"
-          >
-            {activity.worker === "online"
-              ? "Worker online"
-              : activity.worker === "offline"
-                ? "Worker offline"
-                : "Queue unavailable"}
-            {activity.worker !== "online" &&
-              " · Queued searches will resume when the worker reconnects."}
-            {activity.next_at && (
-              <>
-                {" "}
-                · Next run{" "}
-                {nextTime(
-                  activity.next_at,
-                  activity.next_timezone ?? schedule.timezone,
+        <div className="end">
+          {[false, true].map((unrankedOnly) => (
+            <button
+              key={String(unrankedOnly)}
+              className="secondary"
+              disabled={!!active}
+              onClick={() =>
+                run("Queueing ranking", async () => {
+                  const query = unrankedOnly ? "?unranked_only=true" : "";
+                  await api(`/sources/rank${query}`, undefined, "POST");
+                  refresh((v) => v + 1);
+                })
+              }
+            >
+              {unrankedOnly ? "Rank unranked jobs" : "Rank existing jobs"}
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="card setting-group">
+        <Matching
+          run={run}
+          onSaved={() => refresh((v) => v + 1)}
+          allowance={
+            !failed &&
+            activity?.fast_enabled &&
+            (allowance ? (
+              <div className="inset">
+                <div className="spread">
+                  <strong>Fast allowance today</strong>
+                  <small>
+                    {allowance.skip_daily_limits
+                      ? "Daily limits skipped"
+                      : "Daily limits reset at 00:00 UTC"}
+                  </small>
+                </div>
+                <p>
+                  {allowance.requests_left === null
+                    ? "Unlimited requests"
+                    : `Up to ${allowance.requests_left.toLocaleString()} ${allowance.requests_left === 1 ? "request" : "requests"} left`}{" "}
+                  ·{" "}
+                  {allowance.tokens_left === null
+                    ? "Unlimited shared tokens"
+                    : `${allowance.tokens_left.toLocaleString()} shared tokens left`}
+                </p>
+                {allowance.requests_left === 0 ? (
+                  <p className="warning">
+                    {allowance.discovery_left === 0 ? "Discovery" : "Workspace"}{" "}
+                    request limit reached.
+                  </p>
+                ) : allowance.tokens_left !== null &&
+                  allowance.tokens_left <= allowance.output_reserve ? (
+                  <p className="warning">
+                    Not enough tokens for the next job. Fast reserves{" "}
+                    {allowance.output_reserve.toLocaleString()} output tokens
+                    plus the input.
+                  </p>
+                ) : null}
+                {(allowance.daily_usd_left === 0 ||
+                  allowance.monthly_usd_left === 0) && (
+                  <p className="warning">
+                    Workspace{" "}
+                    {allowance.monthly_usd_left === 0 ? "monthly" : "daily"}{" "}
+                    spending limit reached.
+                  </p>
                 )}
-              </>
-            )}
-          </div>
-        )
-      )}
-      <h3>Default schedule</h3>
-      <form
-        className="inset stack"
-        onSubmit={(e) => {
-          e.preventDefault();
-          save(draft);
-        }}
-      >
-        <label className="check">
-          <input
-            type="checkbox"
+                {allowance.discovery_usd_left === 0 && (
+                  <p className="warning">
+                    Discovery’s daily cost limit is used up. Only zero-cost
+                    requests can proceed.
+                  </p>
+                )}
+                <details>
+                  <summary>What limits Fast?</summary>
+                  <p>
+                    Requests remaining:{" "}
+                    {allowance.discovery_left?.toLocaleString() ?? "Unlimited"}{" "}
+                    in Discovery and{" "}
+                    {allowance.workspace_left?.toLocaleString() ?? "Unlimited"}{" "}
+                    under the workspace share. The smaller allowance applies.
+                    Repairs count separately.
+                  </p>
+                  <p>
+                    Estimated USD remaining:{" "}
+                    {dollarsLeft(allowance.discovery_usd_left)} in Discovery
+                    today · {dollarsLeft(allowance.daily_usd_left)} shared today
+                    · {dollarsLeft(allowance.monthly_usd_left)} shared this
+                    month.
+                  </p>
+                  <p>
+                    Finite shared limits reserve 20% for interactive work.
+                    Token, cost and provider limits can stop scoring before
+                    requests run out.
+                  </p>
+                </details>
+              </div>
+            ) : (
+              <p className="warning">
+                Fast allowance unavailable. Check the saved connection in Ops.
+              </p>
+            ))
+          }
+        />
+      </section>
+      <section className="card stack">
+        <h2>Scheduling</h2>
+        <form
+          className="inset stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save(draft);
+          }}
+        >
+          <SettingToggle
+            title="Default schedule"
+            description={
+              draft.recurrence === "weekdays"
+                ? "Weekday schedule for sources without an override."
+                : "Daily schedule for sources without an override."
+            }
             checked={draft.enabled}
             onChange={(e) => edit({ ...draft, enabled: e.target.checked })}
           />
-          {draft.recurrence === "weekdays"
-            ? "Weekday schedule"
-            : "Daily schedule"}
-        </label>
-        {draft.enabled && <Timing value={draft} edit={edit} />}
-        {changed && (
-          <div className="end">
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => edit(schedule)}
-            >
-              Cancel
-            </button>
-            <button>Save schedule</button>
-          </div>
-        )}
-      </form>
-      <div className="inset stack">
-        <h3>Board and source schedules</h3>
-        <p>
-          Boards inherit their source schedule. Sources inherit the default
-          above. Run now checks all enabled selections, including paused
-          schedules.
-        </p>
-        <label>
-          Board or source
-          <select
-            value={target?.key ?? ""}
-            onChange={(e) => choose(e.target.value)}
-          >
-            <option value="">Choose a board or source</option>
-            {targets.map((t) => (
-              <option key={t.key} value={t.key}>
-                {t.label}
-                {overrides[t.key]
-                  ? overrides[t.key].enabled
-                    ? " · Custom"
-                    : " · Paused"
-                  : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        {target && (
-          <ScheduleEditor
-            key={target.key + ":" + version}
-            target={target}
-            schedule={schedule}
-            overrides={overrides}
-            activity={activity}
-            save={saveOverrides}
-          />
-        )}
-      </div>
-      <h3>Recent runs</h3>
-      {activity?.runs.length === 0 && (
-        <p>Choose Run now to search your saved sources.</p>
-      )}
-      {activity?.runs.map((r) => (
-        <div key={r.id} className="inset">
-          <div className="spread">
-            <strong>
-              {r.report?.kind === "discovery" && r.report.preview
-                ? "Screening preview"
-                : r.trigger === "ranking"
-                  ? "Ranking"
-                  : r.trigger === "manual"
-                    ? "Manual"
-                    : "Scheduled"}{" "}
-              · {r.status}
-            </strong>
-            {date(r.queued_at)}
-          </div>
-          {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
-          {(r.status === "queued" || r.status === "running") &&
-            r.report?.kind === "discovery" &&
-            !r.report.preview &&
-            (r.trigger === "ranking" || r.report.ranking) &&
-            !r.error_code && (
+          {draft.enabled && <Timing value={draft} edit={edit} />}
+          {changed && (
+            <div className="end">
               <button
-                className="secondary"
-                onClick={() =>
-                  run("Stopping ranking", async () => {
-                    await api(`/sources/runs/${r.id}/stop`, undefined, "POST");
-                    refresh((v) => v + 1);
-                  })
-                }
+                type="button"
+                className="ghost"
+                onClick={() => edit(schedule)}
               >
-                Stop ranking
+                Cancel
               </button>
-            )}
-          {r.error_code && (
-            <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
+              <button>Save schedule</button>
+            </div>
           )}
-          {r.report?.kind === "discovery" && r.report.ranking && (
-            <>
-              {r.report.preview && r.report.ranking.count !== undefined && (
-                <p>
-                  {r.report.ranking.count} checked ·{" "}
-                  {r.report.ranking.filtered !== undefined &&
-                    `${r.report.ranking.filtered} filtered · `}
-                  {r.report.ranking.opportunity_preview ? (
-                    <>
-                      {r.report.ranking.pending} eligible for opportunity review
-                      before cache checks.{" "}
-                    </>
-                  ) : (
-                    <>
-                      {r.report.ranking.cached} cached ·{" "}
-                      {r.report.ranking.pending} eligible and uncached.{" "}
-                    </>
-                  )}
-                  No Fast requests made.
-                </p>
-              )}
-              {r.report.ranking.comparison && (
-                <p>
-                  Compared with the last ranking, initial screening would
-                  exclude {r.report.ranking.comparison.newly_filtered} more and
-                  admit {r.report.ranking.comparison.newly_eligible} previously
-                  excluded jobs.
-                  {r.report.ranking.comparison.examples.map(
-                    ({ title, reason }, i) => (
-                      <span key={i}>
-                        <br />
-                        {title} · {reason.replaceAll("_", " ")}
-                      </span>
-                    ),
-                  )}
-                </p>
-              )}
-              {r.report.ranking.sources && (
-                <details>
-                  <summary>
-                    Initial screening by source ·{" "}
-                    {r.report.ranking.clarification} need clarification
-                  </summary>
-                  {Object.entries(r.report.ranking.sources).map(
-                    ([source, counts]) => (
-                      <p key={source}>
-                        {source}: {counts.checked} unique jobs ·{" "}
-                        {counts.filtered} excluded · {counts.held} held
-                      </p>
-                    ),
-                  )}
-                </details>
-              )}
-              {r.report.ranking.selected !== undefined && (
-                <p>
-                  {r.report.ranking.selected} selected ·{" "}
-                  {r.report.ranking.deferred} deferred ·{" "}
-                  {r.report.ranking.requests} distinct inputs before token and
-                  cost checks
-                </p>
-              )}
-              {r.report.ranking.today_slots !== undefined && (
-                <p>
-                  Preview uses a fresh day’s request allowance. At preview time,
-                  up to {r.report.ranking.today_slots.toLocaleString()} requests
-                  remained today.
-                </p>
-              )}
-              {r.report.ranking.deferred_reasons &&
-                !!r.report.ranking.deferred && (
-                  <p>
-                    Deferred: {r.report.ranking.deferred_reasons.similarity}{" "}
-                    below cutoff · {r.report.ranking.deferred_reasons.watch}{" "}
-                    Watch excluded · {r.report.ranking.deferred_reasons.budget}{" "}
-                    over request allowance
-                  </p>
-                )}
-              {!!r.report.ranking.top_titles?.length && (
-                <p>First in queue: {r.report.ranking.top_titles.join(" · ")}</p>
-              )}
-              {r.report.ranking.screening_error && (
-                <p className="warning">
-                  {r.report.ranking.screening_error === "no_roles"
-                    ? "Set target roles in Job Preferences to screen jobs."
-                    : "Local model unavailable. Check the worker’s model download."}{" "}
-                  Using rules order instead.
-                </p>
-              )}
-              {!r.report.preview && r.report.ranking.count !== undefined && (
-                <p>
-                  {r.report.ranking.count} checked ·{" "}
-                  {r.report.ranking.filtered !== undefined &&
-                    `${r.report.ranking.filtered} filtered · `}
-                  {r.report.ranking.mode === "opportunity" ? (
-                    <>
-                      {r.report.ranking.computed} reviews ·{" "}
-                      {r.report.ranking.full ?? 0} full ·{" "}
-                      {r.report.ranking.cached} cached ·{" "}
-                      {r.report.ranking.pending} pending
-                      {!!r.report.ranking.raw_chars && (
-                        <>
-                          {" "}
-                          ·{" "}
-                          {Math.round(
-                            100 *
-                              (1 -
-                                (r.report.ranking.sent_chars ?? 0) /
-                                  r.report.ranking.raw_chars),
-                          )}
-                          % fewer description characters
-                        </>
-                      )}
-                    </>
-                  ) : r.report.ranking.mode === "fast" ? (
-                    `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
-                  ) : r.report.ranking.mode === "off" ? (
-                    "Local rules"
-                  ) : (
-                    "Previous ranking"
-                  )}{" "}
-                  · {r.report.ranking.elapsed_ms} ms total ·{" "}
-                  {r.report.ranking.rules_ms != null && (
-                    <>{r.report.ranking.rules_ms} ms rules</>
-                  )}
-                </p>
-              )}
-              {r.report.ranking.section_history && (
-                <p>
-                  {r.report.ranking.section_history.structured_titles ? (
-                    <>
-                      Compared{" "}
-                      {r.report.ranking.section_history.structured_titles}{" "}
-                      distinct titles with structured descriptions
-                      {r.report.ranking.section_history.limited
-                        ? " (sampled)"
-                        : ""}
-                      . Repeated sections ·{" "}
-                      {r.report.ranking.section_history.repeated_sections} ·
-                      Protected by content checks ·{" "}
-                      {r.report.ranking.section_history.protected_sections}.{" "}
-                      This comparison removes no text.
-                    </>
-                  ) : (
-                    "No structured job descriptions available for section comparison."
-                  )}
-                </p>
-              )}
-              {!!r.report.ranking.exhausted && (
-                <p className="warning">
-                  {r.report.ranking.exhausted} reviews stopped after repeated
-                  failures. Request a full review from the Inbox to retry.
-                </p>
-              )}
-              {r.report.ranking.cap && (
-                <p>{capNames[r.report.ranking.cap] ?? r.report.ranking.cap}</p>
-              )}
-              {r.report.resume_daily && (
-                <p>Daily continuation requested for the next UTC day.</p>
-              )}
-              {r.report.ranking.fallback && (
-                <p className="warning">
-                  {r.report.ranking.fallback === "no_evidence"
-                    ? "Verify profile claims before running opportunity review."
-                    : (fallback[r.report.ranking.fallback] ??
-                      "Previous ranking was incomplete.")}
-                </p>
-              )}
-            </>
-          )}
-          {r.trigger === "ranking" ? null : r.report?.kind === "discovery" ? (
-            <details>
-              <summary>
-                {r.report.new} new · {r.report.seen} found ·{" "}
-                {r.report.results.length}/{r.report.boards} sources
-              </summary>
-              {r.report.results.map((b, i) => (
-                <p key={i}>
-                  {b.company === b.source
-                    ? b.source
-                    : b.company + " · " + b.source}{" "}
-                  ·{" "}
-                  {b.excluded
-                    ? "Excluded by current settings"
-                    : b.error
-                      ? b.error.replaceAll("_", " ")
-                      : b.new +
-                        " new of " +
-                        b.seen +
-                        (b.skipped ? " · " + b.skipped + " skipped" : "") +
-                        (b.expired ? " · " + b.expired + " expired" : "")}
-                </p>
+        </form>
+        <div className="inset setting-group">
+          <div className="setting-heading">
+            <h3>Board and source schedules</h3>
+            <p>
+              Boards inherit their source schedule. Sources inherit the default
+              above. Run now checks all enabled selections, including paused
+              schedules.
+            </p>
+          </div>
+          <label>
+            Board or source
+            <select
+              value={target?.key ?? ""}
+              onChange={(e) => choose(e.target.value)}
+            >
+              <option value="">Choose a board or source</option>
+              {targets.map((t) => (
+                <option key={t.key} value={t.key}>
+                  {t.label}
+                  {overrides[t.key]
+                    ? overrides[t.key].enabled
+                      ? " · Custom"
+                      : " · Paused"
+                    : ""}
+                </option>
               ))}
-            </details>
-          ) : (
-            r.report && (
-              <p>
-                Selection check · {r.report.boards} boards · {r.report.feeds}{" "}
-                feeds · {r.report.sources.join(", ")}
-              </p>
-            )
+            </select>
+          </label>
+          {target && (
+            <ScheduleEditor
+              key={target.key + ":" + version}
+              target={target}
+              schedule={schedule}
+              overrides={overrides}
+              activity={activity}
+              save={saveOverrides}
+            />
           )}
         </div>
-      ))}
-    </section>
+      </section>
+      <section className="card stack">
+        <h2>Recent runs</h2>
+        {activity?.runs.length === 0 && (
+          <p>Choose Run now to search your saved sources.</p>
+        )}
+        {activity?.runs.map((r) => (
+          <div key={r.id} className="inset">
+            <div className="spread">
+              <strong>
+                {r.report?.kind === "discovery" && r.report.preview
+                  ? "Screening preview"
+                  : r.trigger === "ranking"
+                    ? "Ranking"
+                    : r.trigger === "manual"
+                      ? "Manual"
+                      : "Scheduled"}{" "}
+                · {r.status}
+              </strong>
+              {date(r.queued_at)}
+            </div>
+            {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
+            {(r.status === "queued" || r.status === "running") &&
+              r.report?.kind === "discovery" &&
+              !r.report.preview &&
+              (r.trigger === "ranking" || r.report.ranking) &&
+              !r.error_code && (
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    run("Stopping ranking", async () => {
+                      await api(
+                        `/sources/runs/${r.id}/stop`,
+                        undefined,
+                        "POST",
+                      );
+                      refresh((v) => v + 1);
+                    })
+                  }
+                >
+                  Stop ranking
+                </button>
+              )}
+            {r.error_code && (
+              <p>{errors[r.error_code] ?? "Search failed. Try again."}</p>
+            )}
+            {r.report?.kind === "discovery" && r.report.ranking && (
+              <>
+                {r.report.preview && r.report.ranking.count !== undefined && (
+                  <p>
+                    {r.report.ranking.count} checked ·{" "}
+                    {r.report.ranking.filtered !== undefined &&
+                      `${r.report.ranking.filtered} filtered · `}
+                    {r.report.ranking.opportunity_preview ? (
+                      <>
+                        {r.report.ranking.pending} eligible for opportunity
+                        review before cache checks.{" "}
+                      </>
+                    ) : (
+                      <>
+                        {r.report.ranking.cached} cached ·{" "}
+                        {r.report.ranking.pending} eligible and uncached.{" "}
+                      </>
+                    )}
+                    No Fast requests made.
+                  </p>
+                )}
+                {r.report.ranking.comparison && (
+                  <p>
+                    Compared with the last ranking, initial screening would
+                    exclude {r.report.ranking.comparison.newly_filtered} more
+                    and admit {r.report.ranking.comparison.newly_eligible}{" "}
+                    previously excluded jobs.
+                    {r.report.ranking.comparison.examples.map(
+                      ({ title, reason }, i) => (
+                        <span key={i}>
+                          <br />
+                          {title} · {reason.replaceAll("_", " ")}
+                        </span>
+                      ),
+                    )}
+                  </p>
+                )}
+                {r.report.ranking.sources && (
+                  <details>
+                    <summary>
+                      Initial screening by source ·{" "}
+                      {r.report.ranking.clarification} need clarification
+                    </summary>
+                    {Object.entries(r.report.ranking.sources).map(
+                      ([source, counts]) => (
+                        <p key={source}>
+                          {source}: {counts.checked} unique jobs ·{" "}
+                          {counts.filtered} excluded · {counts.held} held
+                        </p>
+                      ),
+                    )}
+                  </details>
+                )}
+                {r.report.ranking.selected !== undefined && (
+                  <p>
+                    {r.report.ranking.selected} selected ·{" "}
+                    {r.report.ranking.deferred} deferred ·{" "}
+                    {r.report.ranking.requests} distinct inputs before token and
+                    cost checks
+                  </p>
+                )}
+                {r.report.ranking.today_slots !== undefined && (
+                  <p>
+                    Preview uses a fresh day’s request allowance. At preview
+                    time, up to {r.report.ranking.today_slots.toLocaleString()}{" "}
+                    requests remained today.
+                  </p>
+                )}
+                {r.report.ranking.deferred_reasons &&
+                  !!r.report.ranking.deferred && (
+                    <p>
+                      Deferred: {r.report.ranking.deferred_reasons.similarity}{" "}
+                      below cutoff · {r.report.ranking.deferred_reasons.watch}{" "}
+                      Watch excluded ·{" "}
+                      {r.report.ranking.deferred_reasons.budget} over request
+                      allowance
+                    </p>
+                  )}
+                {!!r.report.ranking.top_titles?.length && (
+                  <p>
+                    First in queue: {r.report.ranking.top_titles.join(" · ")}
+                  </p>
+                )}
+                {r.report.ranking.screening_error && (
+                  <p className="warning">
+                    {r.report.ranking.screening_error === "no_roles"
+                      ? "Set target roles in Job Preferences to screen jobs."
+                      : "Local model unavailable. Check the worker’s model download."}{" "}
+                    Using rules order instead.
+                  </p>
+                )}
+                {!r.report.preview && r.report.ranking.count !== undefined && (
+                  <p>
+                    {r.report.ranking.count} checked ·{" "}
+                    {r.report.ranking.filtered !== undefined &&
+                      `${r.report.ranking.filtered} filtered · `}
+                    {r.report.ranking.mode === "opportunity" ? (
+                      <>
+                        {r.report.ranking.computed} reviews ·{" "}
+                        {r.report.ranking.full ?? 0} full ·{" "}
+                        {r.report.ranking.cached} cached ·{" "}
+                        {r.report.ranking.pending} pending
+                        {!!r.report.ranking.raw_chars && (
+                          <>
+                            {" "}
+                            ·{" "}
+                            {Math.round(
+                              100 *
+                                (1 -
+                                  (r.report.ranking.sent_chars ?? 0) /
+                                    r.report.ranking.raw_chars),
+                            )}
+                            % fewer description characters
+                          </>
+                        )}
+                      </>
+                    ) : r.report.ranking.mode === "fast" ? (
+                      `${r.report.ranking.computed} Fast · ${r.report.ranking.cached} cached · ${(r.report.ranking.pending ?? 0) - (r.report.ranking.deferred ?? 0)} pending`
+                    ) : r.report.ranking.mode === "off" ? (
+                      "Local rules"
+                    ) : (
+                      "Previous ranking"
+                    )}{" "}
+                    · {r.report.ranking.elapsed_ms} ms total ·{" "}
+                    {r.report.ranking.rules_ms != null && (
+                      <>{r.report.ranking.rules_ms} ms rules</>
+                    )}
+                  </p>
+                )}
+                {r.report.ranking.section_history && (
+                  <p>
+                    {r.report.ranking.section_history.structured_titles ? (
+                      <>
+                        Compared{" "}
+                        {r.report.ranking.section_history.structured_titles}{" "}
+                        distinct titles with structured descriptions
+                        {r.report.ranking.section_history.limited
+                          ? " (sampled)"
+                          : ""}
+                        . Repeated sections ·{" "}
+                        {r.report.ranking.section_history.repeated_sections} ·
+                        Protected by content checks ·{" "}
+                        {r.report.ranking.section_history.protected_sections}.{" "}
+                        This comparison removes no text.
+                      </>
+                    ) : (
+                      "No structured job descriptions available for section comparison."
+                    )}
+                  </p>
+                )}
+                {!!r.report.ranking.exhausted && (
+                  <p className="warning">
+                    {r.report.ranking.exhausted} reviews stopped after repeated
+                    failures. Request a full review from the Inbox to retry.
+                  </p>
+                )}
+                {r.report.ranking.cap && (
+                  <p>
+                    {capNames[r.report.ranking.cap] ?? r.report.ranking.cap}
+                  </p>
+                )}
+                {r.report.resume_daily && (
+                  <p>Daily continuation requested for the next UTC day.</p>
+                )}
+                {r.report.ranking.fallback && (
+                  <p className="warning">
+                    {r.report.ranking.fallback === "no_evidence"
+                      ? "Verify profile claims before running opportunity review."
+                      : (fallback[r.report.ranking.fallback] ??
+                        "Previous ranking was incomplete.")}
+                  </p>
+                )}
+              </>
+            )}
+            {r.trigger === "ranking" ? null : r.report?.kind === "discovery" ? (
+              <details>
+                <summary>
+                  {r.report.new} new · {r.report.seen} found ·{" "}
+                  {r.report.results.length}/{r.report.boards} sources
+                </summary>
+                {r.report.results.map((b, i) => (
+                  <p key={i}>
+                    {b.company === b.source
+                      ? b.source
+                      : b.company + " · " + b.source}{" "}
+                    ·{" "}
+                    {b.excluded
+                      ? "Excluded by current settings"
+                      : b.error
+                        ? b.error.replaceAll("_", " ")
+                        : b.new +
+                          " new of " +
+                          b.seen +
+                          (b.skipped ? " · " + b.skipped + " skipped" : "") +
+                          (b.expired ? " · " + b.expired + " expired" : "")}
+                  </p>
+                ))}
+              </details>
+            ) : (
+              r.report && (
+                <p>
+                  Selection check · {r.report.boards} boards · {r.report.feeds}{" "}
+                  feeds · {r.report.sources.join(", ")}
+                </p>
+              )
+            )}
+          </div>
+        ))}
+      </section>
+    </div>
   );
 }

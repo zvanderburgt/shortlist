@@ -126,7 +126,7 @@ it("saves a local schedule, queues a check and shows its result", async () => {
     await screen.findByRole("button", { name: "Search & schedules" }),
   );
   await screen.findByText("Worker online");
-  await user.click(screen.getByLabelText("Daily schedule"));
+  await user.click(screen.getByLabelText("Default schedule"));
   await user.selectOptions(screen.getByLabelText("Time zone"), "UTC");
   await user.click(screen.getByRole("button", { name: "Save schedule" }));
   await screen.findByText(/Next run.*UTC/);

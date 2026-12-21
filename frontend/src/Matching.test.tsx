@@ -25,11 +25,14 @@ it("opts into Fast with discovery limits and allows switching back to local", as
   await user.click(screen.getByText("Discovery scoring"));
   const mode = await screen.findByLabelText("Scoring mode");
   expect((mode as HTMLSelectElement).value).toBe("off");
+  const review = screen.getByLabelText<HTMLInputElement>(/Opportunity review/);
+  expect(review.disabled).toBe(true);
   await user.selectOptions(mode, "fast");
-  const related = screen.getByLabelText(/Match transferable skills/);
+  expect(review.disabled).toBe(false);
+  const related = screen.getByLabelText("Related experience");
   expect((related as HTMLInputElement).checked).toBe(false);
   await user.click(related);
-  await user.click(screen.getByLabelText(/local Model2Vec/));
+  await user.click(screen.getByLabelText("Semantic screening"));
   await user.click(screen.getByLabelText(/Include Watch/));
   await user.click(screen.getByLabelText(/Skip all daily limits/));
   await user.click(

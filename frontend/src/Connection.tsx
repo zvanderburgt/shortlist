@@ -1,3 +1,4 @@
+import { SettingToggle } from "./SettingToggle";
 import {
   useEffect,
   useId,
@@ -575,31 +576,24 @@ function ProviderConfigDialog({
               subscription.
             </div>
           )}
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={local}
-              onChange={(e) => {
-                allow(false);
-                update({
-                  local: e.target.checked,
-                  secret: "",
-                  catalog: [],
-                  looking: false,
-                  notice: "",
-                  manual: new Map(),
-                  ready: true,
-                });
-              }}
-            />
-            Keyless local service
-          </label>
-          {local ? (
-            <small>
-              Use a private address reachable from the API container. No API key
-              or custom headers will be sent.
-            </small>
-          ) : (
+          <SettingToggle
+            title="Keyless local service"
+            description="Use a private address reachable from the API container. Shortlist sends no API key or custom headers in this mode."
+            checked={local}
+            onChange={(e) => {
+              allow(false);
+              update({
+                local: e.target.checked,
+                secret: "",
+                catalog: [],
+                looking: false,
+                notice: "",
+                manual: new Map(),
+                ready: true,
+              });
+            }}
+          />
+          {!local && (
             <label>
               <span>
                 <KeyRound size={16} />
@@ -838,14 +832,6 @@ export function Connection({
     initial.max_daily_requests?.toString() ?? null,
   );
   const zeroRequests = requests !== null && Number(requests) === 0;
-  const [advanced, expand] = useState(
-    !initial.daily_usd_cap ||
-      !initial.monthly_usd_cap ||
-      !initial.max_daily_tokens ||
-      Number(initial.daily_usd_cap) <= 0 ||
-      Number(initial.monthly_usd_cap) <= 0,
-  );
-
   async function connect(form: HTMLFormElement) {
     const data = new FormData(form);
     const f = Object.fromEntries(data);
@@ -1172,7 +1158,14 @@ export function Connection({
             </div>
 
             <div className="stack setup-section">
-              <h2>Usage limits</h2>
+              <div className="setting-heading">
+                <h2>Usage limits</h2>
+                <small>
+                  Workspace limits apply across providers. Unlimited usage can
+                  incur charges.
+                </small>
+              </div>
+              <h3>Daily requests and tokens</h3>
               <div className="columns">
                 <UsageLimit
                   label={limits.max_daily_requests}
@@ -1181,88 +1174,83 @@ export function Connection({
                   value={requests}
                   onChange={setRequests}
                 />
-                {zeroRequests && (
-                  <button
-                    className="secondary self-end"
-                    type="button"
-                    onClick={() => {
-                      setRequests("20");
-                      allow(false);
-                    }}
-                  >
-                    Use 20 requests per day
-                  </button>
-                )}
+                <UsageLimit
+                  name="max_daily_tokens"
+                  label={limits.max_daily_tokens}
+                  initial={initial.max_daily_tokens}
+                />
               </div>
-              <details
-                open={advanced}
-                onToggle={(e) => expand(e.currentTarget.open)}
-              >
-                <summary>Token and USD limits</summary>
-                <div className="columns">
-                  {(
-                    [
-                      "max_daily_tokens",
-                      "daily_usd_cap",
-                      "monthly_usd_cap",
-                    ] as const
-                  ).map((k) => (
-                    <UsageLimit
-                      key={k}
-                      name={k}
-                      label={limits[k]}
-                      initial={initial[k]}
-                      step={k.startsWith("max") ? 1 : "any"}
-                    />
-                  ))}
-                </div>
-              </details>
+              {zeroRequests && (
+                <button
+                  className="secondary self-end"
+                  type="button"
+                  onClick={() => {
+                    setRequests("20");
+                    allow(false);
+                  }}
+                >
+                  Use 20 requests per day
+                </button>
+              )}
+              <h3>Spending limits</h3>
+              <div className="columns">
+                {(["daily_usd_cap", "monthly_usd_cap"] as const).map((k) => (
+                  <UsageLimit
+                    key={k}
+                    name={k}
+                    label={limits[k]}
+                    initial={initial[k]}
+                    step="any"
+                  />
+                ))}
+              </div>
               <small>
                 {zeroRequests && "Your daily request cap is zero. "}
-                Choose a positive limit or Unlimited for each cap. Unlimited
-                applies across providers and can incur charges.{" "}
+                Choose a positive limit or Unlimited for each cap.{" "}
                 {needsTest
                   ? "Connection tests use a short JSON request and count against these limits."
                   : "Saving these changes uses no model tokens."}
               </small>
             </div>
 
-            {needsTest && (
-              <label className="check">
-                <input
-                  type="checkbox"
-                  name="consent"
-                  checked={consent}
-                  onChange={(e) => allow(e.target.checked)}
-                />
-                I agree to test each selected model and thinking combination on
-                new or changed connections before saving.
-              </label>
-            )}
-
-            {error && (
-              <div className="warning" role="alert">
-                {error} {error.includes("ChatGPT") && <ManageUsage />}
-              </div>
-            )}
-
-            <div className="end">
-              {cancel && (
-                <button className="ghost" type="button" onClick={cancel}>
-                  Cancel
-                </button>
+            <div className="setting-group">
+              {needsTest && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    name="consent"
+                    checked={consent}
+                    onChange={(e) => allow(e.target.checked)}
+                  />
+                  I agree to test each selected model and thinking combination
+                  on new or changed connections before saving.
+                </label>
               )}
-              <button
-                disabled={blocked || (needsTest && !consent) || zeroRequests}
-              >
-                {needsTest
-                  ? testing
-                    ? "Testing connection…"
-                    : "Test & save"
-                  : testing
-                    ? "Saving…"
-                    : "Save changes"}
-              </button>
+
+              {error && (
+                <div className="warning" role="alert">
+                  {error} {error.includes("ChatGPT") && <ManageUsage />}
+                </div>
+              )}
+
+              <div className="end">
+                {cancel && (
+                  <button className="ghost" type="button" onClick={cancel}>
+                    Cancel
+                  </button>
+                )}
+                <button
+                  disabled={blocked || (needsTest && !consent) || zeroRequests}
+                >
+                  {needsTest
+                    ? testing
+                      ? "Testing connection…"
+                      : "Test & save"
+                    : testing
+                      ? "Saving…"
+                      : "Save changes"}
+                </button>
+              </div>
             </div>
           </fieldset>
         </form>

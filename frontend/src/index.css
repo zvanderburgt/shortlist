@@ -1501,3 +1501,119 @@ button.posting-title:hover {
     800 32px/1.2 "Manrope Variable",
     sans-serif;
 }
+
+/* Keep a setting's explanation close to its control. */
+.setting-group {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.setting-group > div,
+.setting-group > label {
+  min-width: 0;
+}
+.setting-heading {
+  display: grid;
+  gap: 4px;
+}
+.setting-toggle {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px 16px;
+  min-height: 44px;
+  cursor: pointer;
+}
+.setting-toggle > span {
+  display: block;
+  font-weight: 650;
+}
+.setting-toggle > small {
+  grid-column: 1;
+}
+.setting-toggle input[type="checkbox"] {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  appearance: none;
+  width: 40px;
+  height: 24px;
+  border: 2px solid transparent;
+  border-radius: 20px;
+  background: #687870;
+  cursor: pointer;
+}
+.setting-toggle input::before {
+  content: "";
+  display: block;
+  margin: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: white;
+}
+.setting-toggle input:checked {
+  background: var(--green);
+}
+.setting-toggle input:checked::before {
+  transform: translateX(16px);
+}
+.setting-toggle:hover:has(:enabled) > span {
+  color: var(--green);
+}
+.setting-toggle:has(:disabled) {
+  cursor: default;
+}
+.setting-toggle input[type="checkbox"]:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.setting-toggle + .setting-toggle {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.setting-children {
+  border-left: 2px solid var(--border);
+  padding-left: 16px;
+}
+.setting-group .setting-warning {
+  border-left: 3px solid #bf7224;
+  background: #fff6e8;
+  padding: 10px 14px;
+  border-radius: 8px;
+}
+.setting-warning small {
+  color: #784316;
+}
+.usage-limit {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.usage-limit .check {
+  min-height: 32px;
+}
+.usage-limit input:disabled {
+  background: #eef2ef;
+}
+@media (forced-colors: active) {
+  .setting-toggle input[type="checkbox"] {
+    appearance: auto;
+  }
+  .setting-toggle input::before {
+    display: none;
+  }
+}
+.setting-toggle:has(input:not(:checked)) + .screening-options {
+  display: none;
+}
+.setting-toggle input:not([aria-describedby]) {
+  grid-row: 1;
+}
+@media (max-width: 660px) {
+  .setting-toggle input[type="checkbox"] {
+    grid-row: 1;
+  }
+  .setting-toggle > small {
+    grid-column: 1 / -1;
+    margin-top: 4px;
+  }
+}

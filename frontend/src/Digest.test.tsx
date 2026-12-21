@@ -25,6 +25,43 @@ it("shows an empty delivery history only after a successful retry", async () => 
   await screen.findByText("No reports or tests yet.");
 });
 
+it("saves personalized report content without an email account", async () => {
+  const user = userEvent.setup();
+  const save = vi.fn();
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      save(body);
+      return Response.json(body);
+    }
+    return Response.json({
+      version: 0,
+      enabled: false,
+      empty: false,
+      personalized: false,
+      at: "07:00",
+      timezone: "UTC",
+      min_fit: 50,
+      limit: 5,
+      mail: null,
+    });
+  });
+  render(<DigestSettings expanded run={(_, fn) => void fn()} />);
+  const personalized = await screen.findByRole("checkbox", {
+    name: "Personalized matches",
+    description: /profile in the report/,
+  });
+  expect(
+    screen.getByLabelText<HTMLInputElement>("Email the daily digest").disabled,
+  ).toBe(true);
+  await user.click(personalized);
+  await user.click(screen.getByText("Save digest"));
+  await screen.findByText("Digest settings saved.");
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({ personalized: true, mail: null, enabled: false }),
+  );
+});
+
 it("saves Resend with daily delivery off and only tests on request", async () => {
   const user = userEvent.setup();
   const post = vi.fn();

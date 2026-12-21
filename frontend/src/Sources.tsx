@@ -1,3 +1,4 @@
+import { SettingToggle } from "./SettingToggle";
 import { DigestSettings } from "./Digest";
 import { Discovery, Schedule } from "./Discovery";
 import { useEffect, useState } from "react";
@@ -313,219 +314,61 @@ export function Sources({
               automatically.
             </p>
           </div>
+          <div className="inset setting-group">
+            <h3>Search scope</h3>
+            <SettingToggle
+              title="Search only companies I follow"
+              checked={p.followed_only}
+              onChange={() => save({ followed_only: !p.followed_only })}
+              description="Excludes remote feeds and other companies. Saved Google Jobs searches stay active unless disabled."
+            />
+          </div>
           <div className="columns">
-            {[providers, [...feeds, ...aggregators]].map((options, i) => (
-              <div key={i} className="stack">
-                <h3>{i === 0 ? "Employer platforms" : "Feeds & search"}</h3>
+            {[providers, feeds].map((options, i) => (
+              <div key={i} className="setting-group">
+                <h3>{i === 0 ? "Employer platforms" : "Remote feeds"}</h3>
+                {i === 1 && p.followed_only && (
+                  <small>
+                    Feeds are excluded while searching followed companies only.
+                  </small>
+                )}
                 {options.map((source) => (
-                  <label key={source} className="check">
-                    <input
-                      type="checkbox"
-                      checked={!p.disabled.includes(source)}
-                      onChange={() => toggle(source)}
-                    />
-                    {source}
-                  </label>
+                  <SettingToggle
+                    key={source}
+                    title={source}
+                    checked={!p.disabled.includes(source)}
+                    onChange={() => toggle(source)}
+                  />
                 ))}
               </div>
             ))}
           </div>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={p.followed_only}
-              onChange={() => save({ followed_only: !p.followed_only })}
+        </section>
+        <section className="card stack">
+          <div className="setting-group">
+            <h2>Google Jobs</h2>
+            <SettingToggle
+              title="Search Google Jobs"
+              description="Include saved searches from Indeed, LinkedIn, Glassdoor and company sites. Requires your own RapidAPI JSearch key."
+              checked={!p.disabled.includes("Google Jobs")}
+              onChange={() => toggle("Google Jobs")}
             />
-            Search only companies I follow
-          </label>
-          {p.followed_only && (
-            <p>
-              Remote feeds and other companies will be excluded. Saved Google
-              Jobs searches stay active unless disabled.
-            </p>
-          )}
-        </section>
-        <section className="card stack">
-          <div className="title">
-            <Search size={20} />
-            <h2>Find a company board</h2>
+            <details>
+              <summary>Search terms and listing rules</summary>
+              <p>
+                Using your key means you accept the terms of{" "}
+                <a
+                  href="https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  RapidAPI JSearch
+                </a>
+                . Listings remain active for 14 days after their last sighting.
+                Snippets under 400 characters are skipped.
+              </p>
+            </details>
           </div>
-          <p>
-            Search for a company’s public ATS board by name or website.
-            Shortlist checks its catalog, scans the company’s careers page for
-            supported ATS links, and previews postings before you follow.
-          </p>
-          <form
-            className="inset stack"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const fields = new FormData(e.currentTarget);
-              const company = String(fields.get("find_company") ?? "").trim();
-              const website = String(fields.get("find_website") ?? "").trim();
-              const use_search = fields.get("find_use_search") === "on";
-              if (!company) return;
-              setFinding(true);
-              setFindError("");
-              setFindCompany(company);
-              setFindResult(undefined);
-              try {
-                const res = await api<FindResult>("/sources/find", {
-                  company,
-                  website,
-                  use_search,
-                });
-                setFindResult(res);
-              } catch (err) {
-                setFindError(
-                  err instanceof Error
-                    ? err.message
-                    : "Could not search for boards.",
-                );
-              } finally {
-                setFinding(false);
-              }
-            }}
-          >
-            <div className="columns">
-              <label>
-                Company to find
-                <input name="find_company" required maxLength={120} />
-              </label>
-              <label>
-                Company website or careers URL (optional)
-                <input
-                  name="find_website"
-                  maxLength={2048}
-                  placeholder="https://company.com/careers"
-                />
-              </label>
-            </div>
-            {hasSearchKey && (
-              <label className="check">
-                <input type="checkbox" name="find_use_search" />
-                Also check Google Jobs apply links (uses 1 JSearch request)
-              </label>
-            )}
-            <div className="end">
-              <button type="submit" disabled={finding}>
-                <Search size={16} />
-                {finding ? "Finding board…" : "Find board"}
-              </button>
-            </div>
-          </form>
-          {findError && <p role="alert">{findError}</p>}
-          {findResult && (
-            <div className="stack">
-              {findResult.candidates.map((c) => {
-                const alreadyFollowed =
-                  c.already_followed || p.followed.some((f) => f.url === c.url);
-                const needsFilter =
-                  c.provider === "Workday" && (c.count ?? 0) > 100;
-                const q = (workdayQueries[c.url] ?? "").trim();
-                const followUrl =
-                  needsFilter && q
-                    ? `${c.url.split("?")[0]}?${new URLSearchParams({ q }).toString()}`
-                    : c.url;
-                return (
-                  <div key={c.url} className="inset stack">
-                    <div className="spread">
-                      <div>
-                        <strong>{c.name}</strong>
-                        <p>
-                          {c.provider} · {evidenceLabels[c.evidence]}
-                          {c.count !== null ? ` · ${c.count} jobs` : ""}
-                          {c.source_disabled ? " · Source disabled" : ""}
-                        </p>
-                        <p>
-                          <code>{c.url}</code>
-                        </p>
-                      </div>
-                      <button
-                        className="secondary"
-                        disabled={alreadyFollowed}
-                        onClick={() =>
-                          save({
-                            followed: [
-                              ...p.followed,
-                              { name: c.name, url: followUrl },
-                            ],
-                          })
-                        }
-                      >
-                        {alreadyFollowed ? "Following" : "Follow"}
-                      </button>
-                    </div>
-                    {c.note && <p>{c.note}</p>}
-                    {needsFilter && !alreadyFollowed && (
-                      <label>
-                        Workday keyword filter (?q=...)
-                        <input
-                          value={workdayQueries[c.url] ?? ""}
-                          maxLength={100}
-                          placeholder="e.g. software Toronto"
-                          onChange={(e) =>
-                            setWorkdayQueries({
-                              ...workdayQueries,
-                              [c.url]: e.target.value,
-                            })
-                          }
-                        />
-                      </label>
-                    )}
-                    {c.sample_titles.length > 0 && (
-                      <ul>
-                        {c.sample_titles.map((title, idx) => (
-                          <li key={idx}>{title}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                );
-              })}
-              {findResult.candidates.length === 0 && (
-                <div className="inset stack">
-                  <p>{findResult.reason}</p>
-                  {hasSearchKey && searches.length < 5 && findCompany && (
-                    <div className="end">
-                      <button
-                        className="secondary"
-                        onClick={() =>
-                          save({
-                            searches: [
-                              ...searches,
-                              { query: findCompany, country: "ca" },
-                            ],
-                          })
-                        }
-                      >
-                        Add Google Jobs search for {findCompany}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
-        <section className="card stack">
-          <div className="title">
-            <Search size={20} />
-            <h2>Google Jobs (Indeed, LinkedIn &amp; Glassdoor)</h2>
-          </div>
-          <p>
-            Optional BYOK search via{" "}
-            <a
-              href="https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch"
-              target="_blank"
-              rel="noreferrer"
-            >
-              RapidAPI JSearch
-            </a>
-            . Covers Google Jobs postings aggregated from LinkedIn, Indeed,
-            Glassdoor and company sites. You provide your own key and accept
-            JSearch’s terms. Listings stay active for 14 days from their last
-            sighting; snippets under 400 characters are skipped.
-          </p>
           <div className="inset stack">
             <div className="spread">
               <strong>
@@ -579,6 +422,7 @@ export function Sources({
               </div>
             </form>
           </div>
+          <h3>Saved searches ({searches.length} of 5)</h3>
           {searches.map((item) => {
             const key = searchTargetUrl(item);
             return (
@@ -621,7 +465,9 @@ export function Sources({
                 e.preventDefault();
                 const form = e.currentTarget;
                 const fields = new FormData(form);
-                const queryVal = String(fields.get("search_query") ?? "").trim();
+                const queryVal = String(
+                  fields.get("search_query") ?? "",
+                ).trim();
                 const country = String(fields.get("search_country") ?? "ca")
                   .trim()
                   .toLowerCase();
@@ -664,65 +510,228 @@ export function Sources({
             </form>
           )}
         </section>
+
         <section className="card stack">
           <div className="title">
             <Building2 size={20} />
-            <h2>Followed companies ({p.followed.length})</h2>
+            <h2>Companies</h2>
           </div>
-          {p.followed.map((b) => board(b, true))}
-          {!p.followed.length && (
-            <p>
-              Follow employers from the catalog or add their public job board.
-            </p>
-          )}
-          <form
-            className="inset stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              const form = e.currentTarget,
-                fields = new FormData(form);
-              save(
-                {
-                  followed: [
-                    ...p.followed,
-                    {
-                      name: String(fields.get("company")),
-                      url: String(fields.get("board")),
-                    },
-                  ],
-                },
-                form,
-              );
-            }}
-          >
-            <div className="columns">
-              <label>
-                Company name
-                <input name="company" required maxLength={120} />
-              </label>
-              <label>
-                Public job board URL
-                <input
-                  type="url"
-                  required
-                  name="board"
-                  maxLength={2048}
-                  placeholder="https://jobs.lever.co/company"
-                />
-              </label>
+          <div className="setting-group">
+            <div className="setting-heading">
+              <h3>Find a company board</h3>
+              <p>
+                Search for a company’s public ATS board by name or website.
+                Shortlist checks its catalog, scans the company’s careers page
+                for supported ATS links, and previews postings before you
+                follow.
+              </p>
             </div>
-            <p>
-              Paste a Greenhouse, Lever, Ashby, Workable, Dayforce, Workday,
-              Recruitee or Pinpoint board or listing link. Shortlist uses the
-              board address to query the provider’s public API during discovery.
-            </p>
-            <div className="end">
-              <button>
-                <Plus size={16} />
-                Follow company
-              </button>
-            </div>
-          </form>
+            <form
+              className="inset stack"
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const fields = new FormData(e.currentTarget);
+                const company = String(fields.get("find_company") ?? "").trim();
+                const website = String(fields.get("find_website") ?? "").trim();
+                const use_search = fields.get("find_use_search") === "on";
+                if (!company) return;
+                setFinding(true);
+                setFindError("");
+                setFindCompany(company);
+                setFindResult(undefined);
+                try {
+                  const res = await api<FindResult>("/sources/find", {
+                    company,
+                    website,
+                    use_search,
+                  });
+                  setFindResult(res);
+                } catch (err) {
+                  setFindError(
+                    err instanceof Error
+                      ? err.message
+                      : "Could not search for boards.",
+                  );
+                } finally {
+                  setFinding(false);
+                }
+              }}
+            >
+              <div className="columns">
+                <label>
+                  Company to find
+                  <input name="find_company" required maxLength={120} />
+                </label>
+                <label>
+                  Company website or careers URL (optional)
+                  <input
+                    name="find_website"
+                    maxLength={2048}
+                    placeholder="https://company.com/careers"
+                  />
+                </label>
+              </div>
+              {hasSearchKey && (
+                <label className="check">
+                  <input type="checkbox" name="find_use_search" />
+                  Also check Google Jobs apply links (uses 1 JSearch request)
+                </label>
+              )}
+              <div className="end">
+                <button type="submit" disabled={finding}>
+                  <Search size={16} />
+                  {finding ? "Finding board…" : "Find board"}
+                </button>
+              </div>
+            </form>
+            {findError && <p role="alert">{findError}</p>}
+            {findResult && (
+              <div className="stack">
+                {findResult.candidates.map((c) => {
+                  const alreadyFollowed =
+                    c.already_followed ||
+                    p.followed.some((f) => f.url === c.url);
+                  const needsFilter =
+                    c.provider === "Workday" && (c.count ?? 0) > 100;
+                  const q = (workdayQueries[c.url] ?? "").trim();
+                  const followUrl =
+                    needsFilter && q
+                      ? `${c.url.split("?")[0]}?${new URLSearchParams({ q }).toString()}`
+                      : c.url;
+                  return (
+                    <div key={c.url} className="inset stack">
+                      <div className="spread">
+                        <div>
+                          <strong>{c.name}</strong>
+                          <p>
+                            {c.provider} · {evidenceLabels[c.evidence]}
+                            {c.count !== null ? ` · ${c.count} jobs` : ""}
+                            {c.source_disabled ? " · Source disabled" : ""}
+                          </p>
+                          <p>
+                            <code>{c.url}</code>
+                          </p>
+                        </div>
+                        <button
+                          className="secondary"
+                          disabled={alreadyFollowed}
+                          onClick={() =>
+                            save({
+                              followed: [
+                                ...p.followed,
+                                { name: c.name, url: followUrl },
+                              ],
+                            })
+                          }
+                        >
+                          {alreadyFollowed ? "Following" : "Follow"}
+                        </button>
+                      </div>
+                      {c.note && <p>{c.note}</p>}
+                      {needsFilter && !alreadyFollowed && (
+                        <label>
+                          Workday keyword filter (?q=...)
+                          <input
+                            value={workdayQueries[c.url] ?? ""}
+                            maxLength={100}
+                            placeholder="e.g. software Toronto"
+                            onChange={(e) =>
+                              setWorkdayQueries({
+                                ...workdayQueries,
+                                [c.url]: e.target.value,
+                              })
+                            }
+                          />
+                        </label>
+                      )}
+                      {c.sample_titles.length > 0 && (
+                        <ul>
+                          {c.sample_titles.map((title, idx) => (
+                            <li key={idx}>{title}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+                {findResult.candidates.length === 0 && (
+                  <div className="inset stack">
+                    <p>{findResult.reason}</p>
+                    {hasSearchKey && searches.length < 5 && findCompany && (
+                      <div className="end">
+                        <button
+                          className="secondary"
+                          onClick={() =>
+                            save({
+                              searches: [
+                                ...searches,
+                                { query: findCompany, country: "ca" },
+                              ],
+                            })
+                          }
+                        >
+                          Add Google Jobs search for {findCompany}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <details className="inset">
+            <summary>Add a board manually</summary>
+            <form
+              className="stack"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const form = e.currentTarget,
+                  fields = new FormData(form);
+                save(
+                  {
+                    followed: [
+                      ...p.followed,
+                      {
+                        name: String(fields.get("company")),
+                        url: String(fields.get("board")),
+                      },
+                    ],
+                  },
+                  form,
+                );
+              }}
+            >
+              <div className="columns">
+                <label>
+                  Company name
+                  <input name="company" required maxLength={120} />
+                </label>
+                <label>
+                  Public job board URL
+                  <input
+                    type="url"
+                    required
+                    name="board"
+                    maxLength={2048}
+                    placeholder="https://jobs.lever.co/company"
+                  />
+                </label>
+              </div>
+              <p>
+                Paste a Greenhouse, Lever, Ashby, Workable, Dayforce, Workday,
+                Recruitee or Pinpoint board or listing link. Shortlist uses the
+                board address to query the provider’s public API during
+                discovery.
+              </p>
+              <div className="end">
+                <button>
+                  <Plus size={16} />
+                  Follow company
+                </button>
+              </div>
+            </form>
+          </details>
           <details className="inset stack">
             <summary>Bulk import boards</summary>
             <form
@@ -777,42 +786,54 @@ export function Sources({
               </div>
             </form>
           </details>
-          <h3>
-            Employer catalog ({filtered.length} of {available.length})
-          </h3>
-          {!p.followed_only && (
-            <p>
-              All catalog companies with an enabled source are already searched
-              automatically. Follow companies to keep them if you switch to
-              “Search only companies I follow”.
-            </p>
-          )}
-          <div className="columns">
-            <label>
-              Find a company
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => search(e.target.value)}
-              />
-            </label>
-            <label>
-              Provider
-              <select
-                value={providerFilter}
-                onChange={(e) => setProviderFilter(e.target.value)}
-              >
-                <option value="">All providers</option>
-                {providers.map((prov) => (
-                  <option key={prov} value={prov}>
-                    {prov}
-                  </option>
-                ))}
-              </select>
-            </label>
+
+          <div className="setting-group">
+            <h3>Followed companies ({p.followed.length})</h3>
+            {p.followed.map((b) => board(b, true))}
+            {!p.followed.length && (
+              <p>
+                Follow employers from the catalog or add their public job board.
+              </p>
+            )}
           </div>
-          {filtered.map((b) => board(b, false))}
-          {!filtered.length && <p>No other companies match.</p>}
+          <div className="setting-group">
+            <h3>
+              Employer catalog ({filtered.length} of {available.length})
+            </h3>
+            {!p.followed_only && (
+              <p>
+                All catalog companies with an enabled source are already
+                searched automatically. Follow companies to keep them if you
+                switch to “Search only companies I follow”.
+              </p>
+            )}
+            <div className="columns">
+              <label>
+                Find a company
+                <input
+                  type="search"
+                  value={query}
+                  onChange={(e) => search(e.target.value)}
+                />
+              </label>
+              <label>
+                Provider
+                <select
+                  value={providerFilter}
+                  onChange={(e) => setProviderFilter(e.target.value)}
+                >
+                  <option value="">All providers</option>
+                  {providers.map((prov) => (
+                    <option key={prov} value={prov}>
+                      {prov}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            {filtered.map((b) => board(b, false))}
+            {!filtered.length && <p>No other companies match.</p>}
+          </div>
         </section>
       </div>
     </div>
