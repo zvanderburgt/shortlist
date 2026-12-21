@@ -148,6 +148,7 @@ class StructuredCompletionResult[M: BaseModel]:
     output_tokens: int
     cost_usd: Decimal
     latency_ms: int
+    run_id: uuid.UUID | None = None
 
 
 class OpenAICompatClient:
@@ -650,6 +651,7 @@ class OpenAICompatClient:
                         repair_used=repair_used,
                     )
                     return StructuredCompletionResult(
+                        run_id=outcome.run_id,
                         parsed=validated,
                         model_id=model_id,
                         attempts=total_attempts,

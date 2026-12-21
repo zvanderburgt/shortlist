@@ -4,7 +4,7 @@ import { DiscoveryCoverage } from "./DiscoveryCoverage";
 import { originLabels, ScopeSummary, type RunScope } from "./ScopeSummary";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
-import { Clock } from "lucide-react";
+import { Clock, Download } from "lucide-react";
 import { api, cost, date, Run } from "./api";
 
 export type Schedule = {
@@ -377,8 +377,8 @@ function RunWarnings({ run }: { run: Activity["runs"][number] }) {
       )}
       {!!ranking?.exhausted && (
         <p className="warning">
-          {ranking.exhausted} reviews stopped after repeated failures. Request a
-          full review from the Inbox to retry.
+          Automatic retries exhausted for {ranking.exhausted} individual jobs.
+          Request a full review from the Inbox to retry them.
         </p>
       )}
       {run.status === "partial" && (failed > 0 || skipped > 0) && (
@@ -931,6 +931,18 @@ export function Discovery({
   );
 }
 
+async function downloadDiagnostics(id: string) {
+  const data = await api(`/sources/runs/${id}/diagnostics`);
+  const url = URL.createObjectURL(
+    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `shortlist-ranking-${id.slice(0, 8)}.json`;
+  link.click();
+  setTimeout(URL.revokeObjectURL, 5000, url);
+}
+
 export function DiscoveryRuns({ run }: { run: Run }) {
   const { activity, failed, refresh } = useActivity(true);
   const [expanded, setExpanded] = useState(false);
@@ -970,6 +982,26 @@ export function DiscoveryRuns({ run }: { run: Run }) {
             {date(r.queued_at)}
           </div>
           <RunWarnings run={r} />
+          {(r.trigger === "ranking" ||
+            (r.report?.kind === "discovery" && r.report.ranking)) &&
+            !(r.report?.kind === "discovery" && r.report.preview) && (
+              <div className="row">
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    run("Exporting ranking diagnostics", () =>
+                      downloadDiagnostics(r.id),
+                    )
+                  }
+                >
+                  <Download size={16} /> Export diagnostics
+                </button>
+                <small>
+                  JSON with timings, counts and recent Fast attempts. No job
+                  text, profile details, prompts or replies.
+                </small>
+              </div>
+            )}
           {r.attempts > 1 && <p>Attempt {r.attempts}</p>}
           {(r.status === "queued" || r.status === "running") &&
             r.report?.kind === "discovery" &&

@@ -6,7 +6,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, get_args
 
 from cryptography.fernet import InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy import delete, select, update
@@ -26,7 +26,16 @@ from app.db.models import (
     User,
 )
 from app.db.session import get_db
-from app.jobs import adzuna, finder, gaps, handled, priorities, suggestions, workspace
+from app.jobs import (
+    adzuna,
+    finder,
+    gaps,
+    handled,
+    priorities,
+    ranking_diagnostics,
+    suggestions,
+    workspace,
+)
 from app.jobs import search as search_api
 from app.jobs.discovery import (
     ACTIVE,
@@ -255,6 +264,22 @@ async def activity(
     }
 
 
+@router.get("/runs/{run_id}/diagnostics")
+async def run_diagnostics(
+    run_id: uuid.UUID,
+    response: Response,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    run = await db.scalar(
+        select(DiscoveryRun).where(DiscoveryRun.id == run_id, DiscoveryRun.user_id == user.id)
+    )
+    if not run:
+        raise HTTPException(404, "Run not found.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return await ranking_diagnostics.export(db, run)
+
+
 async def active_run(db: AsyncSession, owner):
     return await db.scalar(
         select(DiscoveryRun.id)
@@ -331,7 +356,16 @@ async def review_listing(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await workspace.decide(db, user.id, listing_id, body.state, body.dismissal)
+    return await workspace.decide(db, user.id, [listing_id], body)
+
+
+@router.put("/listings/reviews")
+async def review_listings(
+    body: workspace.BulkDecision,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await workspace.decide(db, user.id, body.ids, body)
 
 
 def update_search_key(owner, secret, version=None):

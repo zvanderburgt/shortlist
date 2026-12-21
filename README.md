@@ -735,6 +735,10 @@ by work arrangement or intake qualification require at least five known
 results per group. Pending and withdrawn applications are excluded from
 comparisons. These suggestions stay local and never change your settings.
 
+In **Inbox** or **Saved**, check individual jobs or choose **Select all on this page**,
+then **Dismiss selected**. The reason, note and ranking preference apply to every
+selected job. **Undo** restores the whole batch to its previous list.
+
 When dismissing a listing or application, you can keep a private note of up
 to 500 characters. Shortlist stores it with your decision and excludes it from
 model prompts. By default dismissal only affects that job. You can also lower

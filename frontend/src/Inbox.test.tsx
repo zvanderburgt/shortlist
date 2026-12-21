@@ -285,6 +285,48 @@ it("keeps Adzuna results separate and requires a pasted description", async () =
   });
 });
 
+it("dismisses only selected jobs and undoes the batch", async () => {
+  const user = userEvent.setup();
+  const items = ["One", "Two", "Three"].map((id) => ({
+    id,
+    posting: { title: id, company: "Pine", url: `https://example.com/${id}` },
+    source: "Lever",
+    last_seen: "2026-01-01",
+  }));
+  const updates = vi.fn();
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      updates(url, JSON.parse(String(init.body)));
+      return Response.json({});
+    }
+    return Response.json({
+      items: updates.mock.calls.length === 1 ? items.slice(2) : items,
+    });
+  });
+  render(<Inbox score={vi.fn()} />);
+  await user.click(await screen.findByLabelText("Select all on this page"));
+  await user.click(screen.getByLabelText("Select Three at Pine"));
+  await user.click(screen.getByText("Dismiss selected"));
+  await user.type(screen.getByLabelText(/Why skip/), "Too far");
+  await user.click(screen.getByText("Confirm dismissal"));
+  await user.click(await screen.findByText("Undo"));
+  expect(updates.mock.calls).toEqual([
+    [
+      expect.stringContaining("/sources/listings/reviews"),
+      {
+        ids: ["One", "Two"],
+        state: "dismissed",
+        dismissal: { note: "Too far", lower: null },
+      },
+    ],
+    [
+      expect.stringContaining("/sources/listings/reviews"),
+      { ids: ["One", "Two"], state: "inbox" },
+    ],
+  ]);
+  await screen.findByLabelText("Select One at Pine");
+});
+
 it("offers all locations and keeps the dismissal note on failure", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {

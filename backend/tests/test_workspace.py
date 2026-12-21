@@ -294,6 +294,19 @@ async def test_decision_filter_before_pagination_and_independent_reviews(test_en
         ] == 1
         assert (await client.get(URL, params=dict(decision="saved"))).status_code == 422
         assert not (await outsider.get(URL, params=query)).json()["total"]
+        ids = [row["id"] for row in first["items"][:2]]
+        bulk = f"{URL}/reviews"
+        body = dict(ids=ids, state="dismissed", dismissal={"note": "Too far"})
+        assert (await outsider.put(bulk, json=body)).status_code == 404
+        missing = "00000000-0000-0000-0000-000000000000"
+        assert (await client.put(bulk, json=dict(body, ids=[*ids, missing]))).status_code == 404
+        assert (await client.get(URL, params=query)).json()["total"] == 12
+        assert (await client.put(bulk, json=body)).is_success
+        dismissed = (await client.get(URL, params=dict(query, view="dismissed"))).json()
+        assert {row["id"] for row in dismissed["items"]} == set(ids)
+        assert all(row["dismissal"]["note"] == "Too far" for row in dismissed["items"])
+        assert (await client.put(bulk, json=dict(ids=ids, state="inbox"))).is_success
+        assert (await client.get(URL, params=query)).json()["total"] == 12
         uid = first["items"][0]["id"]
         for state in ("saved", "dismissed", "inbox"):
             assert (await client.put(f"{URL}/{uid}/review", json={"state": state})).is_success

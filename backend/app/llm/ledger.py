@@ -337,9 +337,12 @@ class LlmBudgetLedger:
                     violation = await self._discovery_limit(
                         session, user_id, now, estimated_cost, config
                     )
+                if self._discovery_run_id and diagnostics:
+                    diagnostics = {**diagnostics, "discovery_run_id": str(self._discovery_run_id)}
                 if violation is not None:
                     cap_type, detail = violation
                     blocked_run = LlmRun(
+                        diagnostics=diagnostics if self._discovery_run_id else None,
                         provider_id=route_id,
                         user_id=user_id,
                         task_type=task_type,

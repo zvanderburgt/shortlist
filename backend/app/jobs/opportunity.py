@@ -12,9 +12,9 @@ from itertools import islice, zip_longest
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
-from sqlalchemy import update
+from sqlalchemy import select, update
 
-from app.db.models import DiscoveryRun, Listing, User
+from app.db.models import DiscoveryRun, Listing, LlmRun, User
 from app.jobs import compression, extraction, related
 from app.jobs.decisions import fingerprint
 from app.llm.errors import BudgetExceededError, LLMError, StructuredOutputError
@@ -61,6 +61,7 @@ class Reviews(BaseModel):
     reviews: list[Recommendation] = Field(max_length=MAX_BATCH)
 
     _malformed: set[int | None] = PrivateAttr(default_factory=set)
+    _invalid_fields: Counter = PrivateAttr(default_factory=Counter)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -71,14 +72,19 @@ class Reviews(BaseModel):
             return handler(data)
         parsed = []
         bad = set()
+        fields = Counter()
         for value in values:
             try:
                 parsed.append(Recommendation.model_validate(value))
-            except ValidationError:
+            except ValidationError as exc:
+                for error in exc.errors(include_input=False, include_context=False):
+                    key = next(iter(error["loc"]), None)
+                    fields[key if key in Recommendation.model_fields else "other"] += 1
                 index = value.get("index") if isinstance(value, dict) else None
                 bad.add(index if type(index) is int else None)
         result = handler({**data, "reviews": [item for item in parsed if item.index not in bad]})
         result._malformed = bad
+        result._invalid_fields = fields
         return result
 
 
@@ -137,6 +143,27 @@ def grounded(quote, source):
         and any(c.isalnum() for c in quote)
         and (len("".join(quote.split())) >= 4 or quote.strip() == source.strip())
     )
+
+
+def quote_issues(reviews, rejected, jobs, evidence):
+    """Explain near misses without logging text or relaxing verbatim checks."""
+    counts = Counter()
+    for r in reviews:
+        if rejected.get(r.index) == "passage":
+            quote, source = r.passage, jobs[r.index]["description"]
+        elif rejected.get(r.index) == "evidence":
+            quote, source = r.evidence, evidence[r.claim][1]
+        else:
+            continue
+        if quote in source:
+            counts["short_or_empty"] += 1
+        elif " ".join(quote.split()) in " ".join(source.split()):
+            counts["spacing"] += 1
+        elif quote.casefold() in source.casefold():
+            counts["case"] += 1
+        else:
+            counts["not_found"] += 1
+    return dict(counts)
 
 
 def validated(reviews, jobs, claims, names, banned, *, rejected=None):
@@ -527,6 +554,7 @@ async def run(
         tokens = estimate_input_tokens(payload)
         attempts += 1
         rejected = {}
+        answer = None
         try:
             # Same model and output reserve throughout this run. Avoid a ledger
             # write for every larger request once a smaller one was refused.
@@ -622,6 +650,21 @@ async def run(
             user = await active(db, owner, config, ctx, run_id, protections)
             if not user:
                 return snapshot() | {"fallback": "profile_changed"}
+            # A successful structured response may still fail every citation check.
+            if run_id and answer and answer.run_id:
+                attempt = await db.scalar(
+                    select(LlmRun).where(LlmRun.id == answer.run_id, LlmRun.user_id == owner)
+                )
+                if attempt:
+                    attempt.diagnostics = dict(
+                        attempt.diagnostics or {},
+                        depth="full" if full else "initial",
+                        jobs=len(batch),
+                        valid_reviews=len(results),
+                        rejections=dict(Counter(rejected.values())),
+                        invalid_fields=dict(reply._invalid_fields),
+                        quote_issues=quote_issues(reply.reviews, rejected, jobs, evidence),
+                    )
             available = {
                 r.id: posting_key(r.posting)
                 for r in await db.execute(

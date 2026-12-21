@@ -5,12 +5,14 @@ export function DismissJob({
   dismiss,
   title,
   disabled,
+  bulk = false,
   active,
 }: {
   active: boolean;
   dismiss: (feedback: Feedback, finish: (saved: boolean) => void) => void;
   title: string;
   disabled?: boolean;
+  bulk?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [visible, show] = useState(false);
@@ -33,13 +35,13 @@ export function DismissJob({
           show(true);
         }}
       >
-        Dismiss
+        {bulk ? "Dismiss selected" : "Dismiss"}
       </button>
       {visible && (
         <dialog
           ref={ref}
           className="card"
-          aria-label="Dismiss job"
+          aria-label={bulk ? "Dismiss selected jobs" : "Dismiss job"}
           onCancel={(event) => (saving ? event.preventDefault() : show(false))}
         >
           <form
@@ -68,6 +70,7 @@ export function DismissJob({
           >
             <fieldset className="stack" disabled={saving}>
               <h2>Dismiss {title}?</h2>
+              {bulk && <p>These choices apply to every selected job.</p>}
               <label>
                 Main reason (optional)
                 <select name="reason">
@@ -80,7 +83,7 @@ export function DismissJob({
                 </select>
               </label>
               <label>
-                Why skip this job? (optional)
+                Why skip {bulk ? "these jobs" : "this job"}? (optional)
                 <textarea
                   name="note"
                   rows={3}
@@ -92,8 +95,16 @@ export function DismissJob({
                 Future recommendations
                 <select name="lower">
                   <option value="">Leave rankings unchanged</option>
-                  <option value="title">Rank this job title lower</option>
-                  <option value="company">Rank this employer lower</option>
+                  <option value="title">
+                    {bulk
+                      ? "Rank selected job titles lower"
+                      : "Rank this job title lower"}
+                  </option>
+                  <option value="company">
+                    {bulk
+                      ? "Rank selected employers lower"
+                      : "Rank this employer lower"}
+                  </option>
                 </select>
               </label>
               <small>

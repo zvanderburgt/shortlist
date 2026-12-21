@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, false, func, or_, select
 
 from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
@@ -64,24 +64,34 @@ class Decision(BaseModel):
     dismissal: Dismissal | None = None
 
 
-async def decide(db, owner, listing_id: uuid.UUID, state: View, dismissal: Dismissal | None = None):
+class BulkDecision(Decision):
+    ids: list[uuid.UUID] = Field(min_length=1, max_length=10)
+
+
+async def decide(db, owner, ids: list[uuid.UUID], decision: Decision):
+    state, dismissal = decision.state, decision.dismissal
     # Serialize decisions even if two tabs pick different copies of the same job.
     await db.scalar(select(User.id).where(User.id == owner).with_for_update())
-    group = await db.scalar(
-        select(Listing.group_id).where(Listing.user_id == owner, Listing.id == listing_id)
-    )
-    if group is None:
+    groups = (
+        await db.scalars(
+            select(Listing.group_id).where(Listing.user_id == owner, Listing.id.in_(ids))
+        )
+    ).all()
+    if len(groups) != len(set(ids)) or None in groups:
         raise HTTPException(404, "Posting not found.")
-    review = await db.get(ListingReview, (owner, group))
-    if state == "inbox":
-        if review:
-            await db.delete(review)
-    else:
-        if not review:
-            review = ListingReview(user_id=owner, group_id=group)
-            db.add(review)
-        review.state = state
-        review.dismissal = dismissal.model_dump() if state == "dismissed" and dismissal else None
+    for group in set(groups):
+        review = await db.get(ListingReview, (owner, group))
+        if state == "inbox":
+            if review:
+                await db.delete(review)
+        else:
+            if not review:
+                review = ListingReview(user_id=owner, group_id=group)
+                db.add(review)
+            review.state = state
+            review.dismissal = (
+                dismissal.model_dump() if state == "dismissed" and dismissal else None
+            )
     await db.commit()
     return {"state": state}
 

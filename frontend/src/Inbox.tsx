@@ -255,8 +255,10 @@ export function Inbox({
       wait(false);
     }
   }
+  const [selected, select] = useState<string[]>([]);
+  useEffect(() => select([]), [search, active]);
   const [undo, offer] = useState<{
-    id: string;
+    ids: string[];
     title: string;
     previous: View;
     feedback?: Feedback | null;
@@ -266,7 +268,7 @@ export function Inbox({
     update({ ...filters, ...changes });
   }
   async function move(
-    id: string,
+    ids: string[],
     title: string,
     target: View,
     reverse = false,
@@ -276,9 +278,12 @@ export function Inbox({
     wait(true);
     report("");
     try {
+      const single = ids.length === 1;
       await api(
-        "/sources/listings/" + id + "/review",
-        { state: target, dismissal },
+        single
+          ? `/sources/listings/${ids[0]}/review`
+          : "/sources/listings/reviews",
+        { state: target, dismissal, ids: single ? undefined : ids },
         "PUT",
       );
       finish?.(true);
@@ -286,18 +291,20 @@ export function Inbox({
         reverse
           ? null
           : {
-              id,
+              ids,
               title,
               previous: view,
               target,
-              feedback: data?.items.find((item) => item.id === id)?.dismissal,
+              feedback: data?.items.find((item) => item.id === ids[0])
+                ?.dismissal,
             },
       );
+      select((prev) => prev.filter((id) => !ids.includes(id)));
       set(
         (current) =>
           current && {
             ...current,
-            items: current.items.filter((r) => r.id !== id),
+            items: current.items.filter((r) => !ids.includes(r.id)),
           },
       );
       refresh((v) => v + 1);
@@ -342,6 +349,9 @@ export function Inbox({
             page(Math.max(0, offset - 10));
             return;
           }
+          select((prev) =>
+            prev.filter((id) => result.items.some((row) => row.id === id)),
+          );
           set(result);
           setState("ready");
           if (result.run_active)
@@ -356,6 +366,8 @@ export function Inbox({
       controller.abort();
     };
   }, [filters, fitFilter, view, offset, retry, active]);
+  const selectable = score && view !== "dismissed" && !!data?.items.length;
+  const selectionTitle = `${selected.length} selected ${selected.length === 1 ? "job" : "jobs"}`;
   const fitOnly =
     data?.priorities?.preset === "custom" &&
     !Object.entries(data.priorities.weights ?? {}).some(
@@ -655,7 +667,7 @@ export function Inbox({
             className="secondary"
             onClick={() =>
               move(
-                undo.id,
+                undo.ids,
                 undo.title,
                 undo.previous,
                 true,
@@ -666,6 +678,45 @@ export function Inbox({
             <RotateCcw size={16} />
             Undo
           </button>
+        </div>
+      )}
+      {selectable && (
+        <div className="row">
+          <label className="check">
+            <input
+              type="checkbox"
+              disabled={pending || state !== "ready"}
+              checked={selected.length === data.items.length}
+              onChange={(event) =>
+                select(
+                  event.target.checked ? data.items.map((item) => item.id) : [],
+                )
+              }
+            />
+            Select all on this page
+          </label>
+          {selected.length > 0 && (
+            <>
+              <small>{selectionTitle}</small>
+              <DismissJob
+                key={selected.join(",")}
+                bulk
+                title={selectionTitle}
+                active={active}
+                disabled={pending || state !== "ready"}
+                dismiss={(feedback, finish) =>
+                  move(
+                    selected,
+                    selectionTitle,
+                    "dismissed",
+                    false,
+                    feedback,
+                    finish,
+                  )
+                }
+              />
+            </>
+          )}
         </div>
       )}
       {state === "failed" ? (
@@ -750,7 +801,22 @@ export function Inbox({
             <article className="inset review-job" key={id}>
               <div className="spread">
                 <div>
-                  <h3>
+                  <h3 className="row">
+                    {selectable && (
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${p.title} at ${p.company}`}
+                        disabled={pending || state !== "ready"}
+                        checked={selected.includes(id)}
+                        onChange={(event) =>
+                          select(
+                            event.target.checked
+                              ? [...selected, id]
+                              : selected.filter((key) => key !== id),
+                          )
+                        }
+                      />
+                    )}
                     <button
                       className="posting-title"
                       aria-controls={"posting-" + id}
@@ -957,7 +1023,7 @@ export function Inbox({
                     <button
                       disabled={pending}
                       className="secondary"
-                      onClick={() => move(id, p.title, "saved")}
+                      onClick={() => move([id], p.title, "saved")}
                     >
                       <Bookmark size={16} />
                       Save
@@ -969,7 +1035,14 @@ export function Inbox({
                       disabled={pending}
                       active={active}
                       dismiss={(feedback, finish) =>
-                        move(id, p.title, "dismissed", false, feedback, finish)
+                        move(
+                          [id],
+                          p.title,
+                          "dismissed",
+                          false,
+                          feedback,
+                          finish,
+                        )
                       }
                     />
                   )}
@@ -977,7 +1050,7 @@ export function Inbox({
                     <button
                       disabled={pending}
                       className="ghost"
-                      onClick={() => move(id, p.title, "inbox")}
+                      onClick={() => move([id], p.title, "inbox")}
                     >
                       <RotateCcw size={16} />
                       {job_id || expired

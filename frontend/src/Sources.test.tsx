@@ -184,6 +184,34 @@ it("separates the last Fast failure from rejected reviews across the run", async
   screen.getByText(
     /Rejected reviews this run · invalid job description quote: 4.*invalid verified claim quote: 2/,
   );
+  const request = vi.fn(async () => Response.json({ status: "partial" }));
+  vi.stubGlobal("fetch", request);
+  const createObjectURL = vi.fn(() => "blob:diagnostics");
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = vi.fn();
+    },
+  );
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, "click")
+    .mockImplementation(() => {});
+  try {
+    await userEvent.click(
+      screen.getByRole("button", { name: "Export diagnostics" }),
+    );
+    await waitFor(() => expect(click).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith(
+      "/api/sources/runs/review/diagnostics",
+      expect.anything(),
+    );
+    expect(createObjectURL).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "application/json" }),
+    );
+  } finally {
+    click.mockRestore();
+  }
 });
 
 it("explains the remaining workspace allowance and preview deferrals", async () => {

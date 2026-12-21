@@ -824,6 +824,55 @@ async def test_output_limit_splits_batch_without_penalizing_jobs(test_env):
         assert len(route.calls) == 4
 
 
+async def test_ranking_diagnostics_separate_provider_success_from_validation(test_env):
+    factory, owner, other, cfg = test_env
+    await seed(factory, owner, 3)
+
+    def invalid_quotes(request):
+        data = reply(request).json()
+        message = data["choices"][0]["message"]
+        items = json.loads(message["content"])["reviews"]
+        items[0]["passage"] = "GraphQL  or REST"
+        items[1]["evidence"] = "typescript"
+        items[2].update(tier="invalid", private_message="do not export")
+        message["content"] = json.dumps({"reviews": items})
+        return httpx.Response(200, json=data)
+
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=invalid_quotes)
+        await client.put("/api/sources/matching", json=CONFIG)
+        run = (await client.post("/api/sources/rank?unranked_only=true")).json()["id"]
+        await check_sources({"factory": factory, "settings": cfg}, run)
+        path = f"/api/sources/runs/{run}/diagnostics"
+        response = await client.get(path)
+        assert route.call_count == 1 and response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        data = response.json()
+        assert data["ranking"]["review_rejections"] == {"passage": 1, "evidence": 1, "malformed": 1}
+        assert "private_message" not in response.text and "do not export" not in response.text
+        (attempt,) = data["attempts"]
+        assert attempt["match"] == "run_id" and attempt["provider_status"] == "succeeded"
+        assert attempt["validation"] == {
+            "depth": "initial",
+            "jobs": 3,
+            "valid_reviews": 0,
+            "invalid_fields": {"tier": 1, "other": 1},
+            "rejections": {"passage": 1, "evidence": 1, "malformed": 1},
+            "quote_issues": {"spacing": 1, "case": 1},
+        }
+        for private in (
+            run,
+            str(owner.id),
+            "Product builder",
+            "GraphQL",
+            "TypeScript",
+            "Transferable React",
+        ):
+            assert private not in response.text
+    async with _make_client_for_user(factory, other, cfg) as client:
+        assert (await client.get(path)).status_code == 404
+
+
 async def test_historical_fast_failure_uses_only_last_matching_attempt(test_env, monkeypatch):
     from unittest.mock import AsyncMock
 
@@ -858,7 +907,8 @@ async def test_historical_fast_failure_uses_only_last_matching_attempt(test_env,
                 LlmRun(
                     user_id=uid,
                     task_type="discovery_opportunity",
-                    model_id="test",
+                    model_id="private_deployment",
+                    diagnostics={"raw": "private_reply", "finish_reason": "private_reason"},
                     status="budget_blocked" if code.startswith("budget_") else "error",
                     error_code=code,
                     created_at=start + timedelta(seconds=offset),
@@ -867,6 +917,15 @@ async def test_historical_fast_failure_uses_only_last_matching_attempt(test_env,
     async with _make_client_for_user(factory, owner, cfg) as client:
         runs = (await client.get("/api/sources/runs")).json()["runs"]
         assert runs[0]["last_fast_error"] == "http_503"
+        response = await client.get(f"/api/sources/runs/{runs[0]['id']}/diagnostics")
+        attempts = response.json()["attempts"]
+        assert [a["error"] for a in attempts] == [
+            "http_401",
+            "http_503",
+            "budget_discovery_requests",
+        ]
+        assert all(a["match"] == "time_window_only" for a in attempts)
+        assert "private_" not in response.text
 
 
 async def test_changed_evidence_keeps_last_slice_summary(test_env, monkeypatch):
