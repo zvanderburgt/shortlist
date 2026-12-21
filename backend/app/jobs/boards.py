@@ -412,8 +412,7 @@ class Boards:
         if isinstance(board, SavedSearch):
             if not search_key:
                 raise BoardError("missing_search_key")
-            jobs, skipped = await fetch_search(self, board, search_key)
-            return jobs, skipped, {}
+            return await fetch_search(self, board, search_key)
         if provider(board) == "Dayforce":
             for attempt in range(2):
                 # Never share board session cookies with another tenant or a retry.

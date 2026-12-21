@@ -1,4 +1,5 @@
 import { SettingToggle } from "./SettingToggle";
+import { ScopeSummary, type RunScope } from "./ScopeSummary";
 import { DigestSettings } from "./Digest";
 import { Discovery, Schedule } from "./Discovery";
 import { useEffect, useRef, useState } from "react";
@@ -22,6 +23,16 @@ type SourcesData = {
   catalog: Board[];
   hosts: Record<string, string>;
   search_key?: boolean;
+  scope?: RunScope;
+  target_profile?: {
+    target_roles: string[];
+    target_locations: string[];
+    hometown: string | null;
+    work_modes: string[];
+    canada_remote_ok: boolean;
+    commute_radius: number | null;
+    commute_unit: "km" | "minutes";
+  };
 };
 type BoardCandidate = {
   name: string;
@@ -60,7 +71,18 @@ function searchTargetUrl(item: SavedSearch): string {
     date_posted: "week",
     num_pages: "1",
   });
-  return `https://jsearch.p.rapidapi.com/search?${params.toString()}`;
+  // Match Python urlencode for scope and per-search schedule keys.
+  const encoded = params
+    .toString()
+    .replaceAll("*", "%2A")
+    .replaceAll("%7E", "~");
+  return `https://jsearch.p.rapidapi.com/search?${encoded}`;
+}
+
+function searchSchedule(schedule: Schedule) {
+  if (!schedule.enabled) return "Manual only · 0 scheduled requests/month";
+  const weekdays = schedule.recurrence === "weekdays";
+  return `${weekdays ? "Weekdays" : "Daily"} at ${schedule.at} ${schedule.timezone} · ≈ ${weekdays ? 22 : 30} requests/month`;
 }
 
 const evidenceLabels: Record<BoardCandidate["evidence"], string> = {
@@ -167,7 +189,12 @@ export function Sources({
       {panel === "models" && models}
       {(openedSources || panel !== "models") && (
         <div hidden={panel === "models"}>
-          <SourceSettings run={run} active={active} panel={panel} />
+          <SourceSettings
+            run={run}
+            active={active}
+            panel={panel}
+            navigate={navigate}
+          />
         </div>
       )}
     </div>
@@ -251,8 +278,9 @@ function Suggestions({
       <summary>Suggested employers and searches</summary>
       <div className="stack">
         <p>
-          Shortlist checks up to 500 active feed and Google Jobs listings
-          locally. Follow a board or save a search to include it in discovery.
+          Suggestions use your preferences and up to 500 stored listings.
+          Reviewing a suggestion only fills in a form. It doesn’t contact an
+          employer or use your JSearch quota.
         </p>
         {failed ? (
           <div className="warning spread">
@@ -293,10 +321,10 @@ function Suggestions({
             </div>
             {!!data.searches.length && (
               <div className="setting-group">
-                <h3>Broaden your Google Jobs search</h3>
+                <h3>Google Jobs drafts</h3>
                 <p>
-                  Review a role from Job Preferences before saving. Searches use
-                  your JSearch key when discovery runs.
+                  Edit the role, location and work mode in the query before
+                  saving.
                 </p>
                 {data.searches.map(({ query, reason }) => (
                   <div key={query} className="spread source-board">
@@ -351,10 +379,12 @@ function SourceSettings({
   run,
   active,
   panel,
+  navigate,
 }: {
   run: Run;
   active: boolean;
   panel: string;
+  navigate?: (path: string) => void;
 }) {
   const [openedDigest, keepDigest] = useState(panel === "digest");
   useEffect(() => {
@@ -371,12 +401,14 @@ function SourceSettings({
   const [findError, setFindError] = useState("");
   const [findCompany, setFindCompany] = useState("");
   const [findResult, setFindResult] = useState<FindResult>();
+  const [lookups, setLookups] = useState({ total: 0, misses: 0 });
   const [workdayQueries, setWorkdayQueries] = useState<Record<string, string>>(
     {},
   );
   const [failed, fail] = useState(false);
   const [retry, refresh] = useState(0);
   useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     fail(false);
     api<SourcesData>("/sources", undefined, "GET", controller.signal)
@@ -385,7 +417,7 @@ function SourceSettings({
         if (!controller.signal.aborted) fail(true);
       });
     return () => controller.abort();
-  }, [retry]);
+  }, [active, retry]);
   if (failed)
     return (
       <div className="warning spread">
@@ -396,7 +428,13 @@ function SourceSettings({
       </div>
     );
   if (!data) return <p role="status">Loading sources…</p>;
-  const { catalog, hosts, preferences: p } = data;
+  const {
+    catalog,
+    hosts,
+    preferences: p,
+    scope,
+    target_profile: profile,
+  } = data;
   function save(update: Partial<Preferences>, form?: HTMLFormElement) {
     run("Saving sources", async () => {
       const result = await api<SourcesData>(
@@ -419,39 +457,65 @@ function SourceSettings({
   const available = catalog.filter(
     (b) => !p.followed.some((f) => f.url === b.url),
   );
-  const feeds = ["We Work Remotely", "Remotive", "Himalayas"];
-  const aggregators = ["Google Jobs"];
+  const feeds = [
+    {
+      source: "We Work Remotely",
+      url: "https://weworkremotely.com/remote-jobs.rss",
+    },
+    { source: "Remotive", url: "https://remotive.com/remote-jobs/feed" },
+    { source: "Himalayas", url: "https://himalayas.app/jobs/rss" },
+  ];
+  const scoped = new Map(
+    scope?.targets.map((target) => [target.url, target.reason]),
+  );
   const searches = p.searches ?? [];
   const hasSearchKey = data.search_key ?? false;
+  const googleEnabled = !p.disabled.includes("Google Jobs");
+  const searchActive = googleEnabled && hasSearchKey;
+  const googleSchedule = p.overrides?.["Google Jobs"] ?? p.schedule;
+  const needsConsent = googleEnabled && !hasSearchKey && searches.length > 0;
+  function reviewSearch(query: string) {
+    prepareSuggestion(searchesForm.current, {
+      search_query: query,
+      search_country: "ca",
+    });
+  }
   const boardTargets = [...p.followed, ...available].map((b) => {
     const source = sourceOf(b.url, hosts);
     return {
       key: b.url,
       label: b.name + " · " + source,
       source,
-      excluded:
-        p.disabled.includes(source) ||
-        (p.followed_only && !p.followed.some((f) => f.url === b.url)),
+      excluded: scope
+        ? scoped.get(b.url) !== null
+        : p.disabled.includes(source) ||
+          (p.followed_only && !p.followed.some((f) => f.url === b.url)),
     };
   });
   const searchTargets = searches.map((item) => ({
     key: searchTargetUrl(item),
     label: `${item.query} (${item.country.toUpperCase()}) · Google Jobs`,
     source: "Google Jobs",
-    excluded: p.disabled.includes("Google Jobs"),
+    excluded: scope
+      ? scoped.get(searchTargetUrl(item)) !== null
+      : !searchActive,
   }));
-  const feedTargets = feeds.map((source) => ({
+  const feedTargets = feeds.map(({ source, url }) => ({
     key: source,
     label: source,
     source,
-    excluded: p.disabled.includes(source) || p.followed_only,
+    excluded: scope
+      ? scoped.get(url) !== null
+      : p.disabled.includes(source) || p.followed_only,
   }));
   const targets = [
-    ...[...providers, ...aggregators].map((source) => ({
+    ...[...providers, "Google Jobs"].map((source) => ({
       key: source,
       label: source,
       source,
-      excluded: p.disabled.includes(source),
+      excluded: ![...boardTargets, ...searchTargets].some(
+        (t) => t.source === source && !t.excluded && !p.overrides?.[t.key],
+      ),
     })),
     ...feedTargets,
     ...boardTargets,
@@ -489,6 +553,217 @@ function SourceSettings({
       </div>
     );
   }
+  const googleJobs = (
+    <section className="card stack">
+      <div className="setting-group">
+        <h2>Google Jobs · optional</h2>
+        <p>
+          Use your own RapidAPI JSearch key for up to 5 saved searches. Each
+          search uses 1 request per run for 1 page from the past week. Run now
+          uses extra requests. Your plan limits and charges apply.
+        </p>
+        <details>
+          <summary>Search terms and listing rules</summary>
+          <p>
+            Using your key means you accept the terms of{" "}
+            <a
+              href="https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch"
+              target="_blank"
+              rel="noreferrer"
+            >
+              RapidAPI JSearch
+            </a>
+            . Listings remain active for 14 days after their last sighting.
+            Snippets under 400 characters count as incomplete and aren’t scored.
+          </p>
+        </details>
+      </div>
+      <h3>Saved searches ({searches.length} of 5)</h3>
+      {!searchActive && (
+        <p className="info">
+          Paused ·{" "}
+          {googleEnabled
+            ? "Add a JSearch key to run saved searches."
+            : "Google Jobs is disabled."}{" "}
+          No requests while paused.
+        </p>
+      )}
+      {searches.map((item) => {
+        const key = searchTargetUrl(item);
+        return (
+          <div key={key} className="spread source-board">
+            <div>
+              <strong>
+                {item.query} · {item.country.toUpperCase()}
+              </strong>
+              <p>
+                {!searchActive && "If activated: "}
+                {searchSchedule(p.overrides?.[key] ?? googleSchedule)}
+              </p>
+            </div>
+            <button
+              className="secondary"
+              aria-label={`Remove search ${item.query}`}
+              onClick={() =>
+                save({
+                  searches: searches.filter((s) => searchTargetUrl(s) !== key),
+                })
+              }
+            >
+              Remove
+            </button>
+          </div>
+        );
+      })}
+      <SettingToggle
+        title="Search Google Jobs"
+        description="Include saved searches in Run now and on the schedules above when a key is saved. Change schedules in Search & schedules."
+        checked={googleEnabled}
+        onChange={() => toggle("Google Jobs")}
+      />
+      <div className="inset stack">
+        <div className="spread">
+          <strong>
+            {hasSearchKey ? "JSearch key saved" : "No JSearch key saved"}
+          </strong>
+          {hasSearchKey && (
+            <button
+              className="secondary"
+              onClick={() =>
+                run("Removing search key", async () => {
+                  await api("/sources/search-key", undefined, "DELETE");
+                  set({ ...data, search_key: false, scope: undefined });
+                  refresh((n) => n + 1);
+                })
+              }
+            >
+              Remove key
+            </button>
+          )}
+        </div>
+        <form
+          className="columns"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const key = String(new FormData(form).get("api_key") ?? "");
+            for (const input of form.querySelectorAll<HTMLInputElement>(
+              'input[type="password"]',
+            ))
+              input.value = "";
+            if (!key.trim()) return;
+            run("Saving search key", async () => {
+              await api(
+                "/sources/search-key",
+                { api_key: key, version: p.version },
+                "PUT",
+              );
+              set({ ...data, search_key: true, scope: undefined });
+              refresh((n) => n + 1);
+            });
+          }}
+        >
+          <label>
+            RapidAPI JSearch key
+            <input
+              type="password"
+              name="api_key"
+              required
+              autoComplete="off"
+              maxLength={512}
+            />
+          </label>
+          {needsConsent && (
+            <label className="check" key={p.version}>
+              <input type="checkbox" required />
+              Activate{" "}
+              {searches.length === 1
+                ? "1 saved search"
+                : `all ${searches.length} saved searches`}{" "}
+              with this key for Run now and the schedules above.
+            </label>
+          )}
+          <div className="end">
+            <button type="submit">
+              {hasSearchKey
+                ? "Replace key"
+                : needsConsent
+                  ? "Save key and activate searches"
+                  : "Save key"}
+            </button>
+          </div>
+        </form>
+      </div>
+      {searches.length < 5 && (
+        <form
+          ref={searchesForm}
+          className="inset stack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const fields = new FormData(form);
+            const queryVal = String(fields.get("search_query") ?? "").trim();
+            const country = String(fields.get("search_country") ?? "ca")
+              .trim()
+              .toLowerCase();
+            if (!queryVal) return;
+            save(
+              {
+                searches: [...searches, { query: queryVal, country }],
+              },
+              form,
+            );
+          }}
+        >
+          <h3>New search</h3>
+          <p>
+            Include the role, work mode and location you want to send. Saving a
+            search doesn’t change your job preferences.
+          </p>
+          <div className="columns">
+            <label>
+              Search query
+              <input
+                name="search_query"
+                required
+                maxLength={100}
+                placeholder="e.g. full stack developer Ontario"
+              />
+            </label>
+            <label>
+              Country code
+              <input
+                name="search_country"
+                defaultValue="ca"
+                required
+                pattern="[A-Za-z]{2}"
+                maxLength={2}
+              />
+            </label>
+          </div>
+          <div>
+            <strong>
+              {searchActive ? "On activation" : "If activated"} ·{" "}
+              {searchSchedule(googleSchedule)}
+            </strong>
+            <p>
+              {searchActive
+                ? "The query and country will be sent to JSearch on the next eligible run."
+                : "Save paused without sending the query to JSearch."}
+            </p>
+          </div>
+          <div className="end">
+            <button type="submit">
+              <Plus size={16} />
+              {searchActive
+                ? "Activate Google Jobs search"
+                : "Save paused search"}
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  );
   return (
     <div className="stack">
       <div hidden={panel !== "schedules"}>
@@ -507,54 +782,55 @@ function SourceSettings({
         {openedDigest && <DigestSettings run={run} expanded />}
       </div>
       <div className="stack" hidden={panel !== "boards"}>
-        <div className="info">
-          {p.followed_only
-            ? "Following only"
-            : "Catalog and followed companies"}{" "}
-          · {boardTargets.filter((t) => !t.excluded).length} active boards ·{" "}
-          {feedTargets.filter((t) => !t.excluded).length} remote feeds
-          {searchTargets.filter((t) => !t.excluded).length > 0
-            ? ` · ${searchTargets.filter((t) => !t.excluded).length} Google Jobs searches`
-            : ""}
-        </div>
         <section className="card stack">
           <div className="scenic-header">
             <Trail scene="lookout" />
             <h2>Job sources</h2>
             <p>
-              Employer boards and remote feeds need no API key. Changes save
-              automatically.
+              Job preferences screen and rank postings after discovery. They
+              don’t start a web search for your role or city. Choose which
+              boards, feeds and searches to check below.
             </p>
           </div>
-          <div className="inset setting-group">
-            <h3>Search scope</h3>
-            <SettingToggle
-              title="Search only companies I follow"
-              checked={p.followed_only}
-              onChange={() => save({ followed_only: !p.followed_only })}
-              description="Excludes remote feeds and other companies. Saved Google Jobs searches stay active unless disabled."
-            />
-          </div>
-          <div className="columns">
-            {[providers, feeds].map((options, i) => (
-              <div key={i} className="setting-group">
-                <h3>{i === 0 ? "Employer platforms" : "Remote feeds"}</h3>
-                {i === 1 && p.followed_only && (
-                  <small>
-                    Feeds are excluded while searching followed companies only.
-                  </small>
-                )}
-                {options.map((source) => (
-                  <SettingToggle
-                    key={source}
-                    title={source}
-                    checked={!p.disabled.includes(source)}
-                    onChange={() => toggle(source)}
-                  />
-                ))}
+          <div className="setting-group">
+            <p>
+              <strong>Target roles</strong> ·{" "}
+              {profile?.target_roles.join(", ") || "Not set"}
+            </p>
+            <p>
+              <strong>Locations</strong> ·{" "}
+              {profile?.target_locations.join(" · ") || "Not set"}
+            </p>
+            {profile?.hometown && (
+              <p>
+                <strong>Home</strong> · {profile.hometown}
+                {profile.commute_radius != null &&
+                  ` · Commute: ${profile.commute_radius} ${profile.commute_unit}`}
+              </p>
+            )}
+            <p>
+              <strong>Work modes</strong> ·{" "}
+              {profile?.work_modes.join(" · ") || "No mode restriction"}
+              {profile?.canada_remote_ok === false && " · Canada remote off"}
+            </p>
+            {navigate && (
+              <div className="end">
+                <button
+                  className="secondary"
+                  onClick={() => navigate("/experience/preferences")}
+                >
+                  Edit job preferences
+                </button>
               </div>
-            ))}
+            )}
           </div>
+          <ScopeSummary scope={data.scope} />
+          <SettingToggle
+            title="Exclude built-in catalog and remote feeds"
+            checked={p.followed_only}
+            onChange={() => save({ followed_only: !p.followed_only })}
+            description="Keep followed boards on enabled platforms. Google Jobs searches are independent. Changes save automatically."
+          />
         </section>
         {active && panel === "boards" && (
           <Suggestions
@@ -572,195 +848,22 @@ function SourceSettings({
                 setFindError("");
               }
             }}
-            prepare={(role) => {
-              prepareSuggestion(searchesForm.current, {
-                search_query: role,
-                search_country: "ca",
-              });
-            }}
+            prepare={reviewSearch}
           />
         )}
         <section className="card stack">
-          <div className="setting-group">
-            <h2>Google Jobs</h2>
-            <SettingToggle
-              title="Search Google Jobs"
-              description="Include saved searches from Indeed, LinkedIn, Glassdoor and company sites. Requires your own RapidAPI JSearch key."
-              checked={!p.disabled.includes("Google Jobs")}
-              onChange={() => toggle("Google Jobs")}
-            />
-            <details>
-              <summary>Search terms and listing rules</summary>
-              <p>
-                Using your key means you accept the terms of{" "}
-                <a
-                  href="https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  RapidAPI JSearch
-                </a>
-                . Listings remain active for 14 days after their last sighting.
-                Snippets under 400 characters are skipped.
-              </p>
-            </details>
-          </div>
-          <div className="inset stack">
-            <div className="spread">
-              <strong>
-                {hasSearchKey ? "JSearch key saved" : "No JSearch key saved"}
-              </strong>
-              {hasSearchKey && (
-                <button
-                  className="secondary"
-                  onClick={() =>
-                    run("Removing search key", async () => {
-                      await api("/sources/search-key", undefined, "DELETE");
-                      set({ ...data, search_key: false });
-                    })
-                  }
-                >
-                  Remove key
-                </button>
-              )}
-            </div>
-            <form
-              className="columns"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const key = String(new FormData(form).get("api_key") ?? "");
-                for (const input of form.querySelectorAll<HTMLInputElement>(
-                  'input[type="password"]',
-                ))
-                  input.value = "";
-                if (!key.trim()) return;
-                run("Saving search key", async () => {
-                  await api("/sources/search-key", { api_key: key }, "PUT");
-                  set({ ...data, search_key: true });
-                });
-              }}
-            >
-              <label>
-                RapidAPI JSearch key
-                <input
-                  type="password"
-                  name="api_key"
-                  required
-                  autoComplete="off"
-                  maxLength={512}
-                />
-              </label>
-              <div className="end">
-                <button type="submit">
-                  {hasSearchKey ? "Replace key" : "Save key"}
-                </button>
-              </div>
-            </form>
-          </div>
-          <h3>Saved searches ({searches.length} of 5)</h3>
-          {searches.map((item) => {
-            const key = searchTargetUrl(item);
-            return (
-              <div key={key} className="spread source-board">
-                <div>
-                  <strong>{item.query}</strong>
-                  <p>
-                    Google Jobs · {item.country.toUpperCase()}
-                    {p.disabled.includes("Google Jobs")
-                      ? " · Source disabled"
-                      : ""}
-                  </p>
-                </div>
-                <button
-                  className="secondary"
-                  aria-label={`Remove search ${item.query}`}
-                  onClick={() =>
-                    save({
-                      searches: searches.filter(
-                        (s) => searchTargetUrl(s) !== key,
-                      ),
-                    })
-                  }
-                >
-                  Remove
-                </button>
-              </div>
-            );
-          })}
-          {searches.length > 0 && (
-            <p>
-              ≈ {searches.length * 30} requests/month on a daily schedule (up to
-              5 saved searches, 1 page each).
-            </p>
-          )}
-          {searches.length < 5 && (
-            <form
-              ref={searchesForm}
-              className="inset stack"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const form = e.currentTarget;
-                const fields = new FormData(form);
-                const queryVal = String(
-                  fields.get("search_query") ?? "",
-                ).trim();
-                const country = String(fields.get("search_country") ?? "ca")
-                  .trim()
-                  .toLowerCase();
-                if (!queryVal) return;
-                save(
-                  {
-                    searches: [...searches, { query: queryVal, country }],
-                  },
-                  form,
-                );
-              }}
-            >
-              <div className="columns">
-                <label>
-                  Search query
-                  <input
-                    name="search_query"
-                    required
-                    maxLength={100}
-                    placeholder="e.g. full stack developer Ontario"
-                  />
-                </label>
-                <label>
-                  Country code
-                  <input
-                    name="search_country"
-                    defaultValue="ca"
-                    required
-                    pattern="[A-Za-z]{2}"
-                    maxLength={2}
-                  />
-                </label>
-              </div>
-              <div className="end">
-                <button type="submit">
-                  <Plus size={16} />
-                  Add Google Jobs search
-                </button>
-              </div>
-            </form>
-          )}
-        </section>
-
-        <section className="card stack">
           <div className="title">
             <Building2 size={20} />
-            <h2>Companies</h2>
+            <h2>Employer watchlist · no key needed</h2>
           </div>
           <div className="setting-group">
             <div className="setting-heading">
               <h3>Find a company board</h3>
               <p>
-                Search for a company’s public ATS board by name or website.
-                Shortlist checks its catalog, scans the company’s careers page
-                for supported ATS links, and previews postings before you
-                follow.
+                Start with employers near your preferred locations. Enter a
+                company and, if you have it, its careers URL. Find board checks
+                public sources. Verify the results, then follow the board to
+                check it during discovery.
               </p>
             </div>
             <form
@@ -784,6 +887,10 @@ function SourceSettings({
                     use_search,
                   });
                   setFindResult(res);
+                  setLookups(({ total, misses }) => ({
+                    total: total + 1,
+                    misses: misses + (res.candidates.length ? 0 : 1),
+                  }));
                 } catch (err) {
                   setFindError(
                     err instanceof Error
@@ -822,6 +929,13 @@ function SourceSettings({
                 </button>
               </div>
             </form>
+            {lookups.total > 0 && (
+              <small>
+                This session: {lookups.misses} of {lookups.total} lookups
+                returned no boards. A missing board doesn’t mean there are no
+                vacancies.
+              </small>
+            )}
             {findError && <p role="alert">{findError}</p>}
             {findResult && (
               <div className="stack">
@@ -895,20 +1009,13 @@ function SourceSettings({
                 {findResult.candidates.length === 0 && (
                   <div className="inset stack">
                     <p>{findResult.reason}</p>
-                    {hasSearchKey && searches.length < 5 && findCompany && (
+                    {searches.length < 5 && findCompany && (
                       <div className="end">
                         <button
                           className="secondary"
-                          onClick={() =>
-                            save({
-                              searches: [
-                                ...searches,
-                                { query: findCompany, country: "ca" },
-                              ],
-                            })
-                          }
+                          onClick={() => reviewSearch(findCompany)}
                         >
-                          Add Google Jobs search for {findCompany}
+                          Review Google Jobs search for {findCompany}
                         </button>
                       </div>
                     )}
@@ -1034,17 +1141,35 @@ function SourceSettings({
               </p>
             )}
           </div>
-          <div className="setting-group">
-            <h3>
-              Employer catalog ({filtered.length} of {available.length})
-            </h3>
-            {!p.followed_only && (
+          <div className="inset spread">
+            <div>
+              <h3>Found a single job?</h3>
               <p>
-                All catalog companies with an enabled source are already
-                searched automatically. Follow companies to keep them if you
-                switch to “Search only companies I follow”.
+                In Shortlist → Add job, paste the complete posting, enter the
+                title and company, then choose Score job. No job board key
+                needed.
               </p>
+            </div>
+            {navigate && (
+              <button
+                className="secondary"
+                onClick={() => navigate("/shortlist/add")}
+              >
+                Paste a posting
+              </button>
             )}
+          </div>
+        </section>
+        <details className="card">
+          <summary>
+            Employer catalog ({filtered.length} of {available.length})
+          </summary>
+          <div className="setting-group">
+            <p>
+              {p.followed_only
+                ? "Catalog excluded. Follow a company to include its board."
+                : "Boards on enabled platforms are already included. Follow a company to keep it if you exclude the catalog."}
+            </p>
             <div className="columns">
               <label>
                 Find a company
@@ -1072,7 +1197,65 @@ function SourceSettings({
             {filtered.map((b) => board(b, false))}
             {!filtered.length && <p>No other companies match.</p>}
           </div>
+        </details>
+        <section className="card setting-group">
+          <h2>Remote feeds · no key needed</h2>
+          <p>
+            These feeds cover remote roles only. Job preferences can exclude
+            them even when switched on.
+          </p>
+          {feeds.map(({ source, url }) => (
+            <SettingToggle
+              key={source}
+              title={source}
+              checked={!p.disabled.includes(source)}
+              description={
+                scoped.get(url) === "remote_off"
+                  ? "Excluded by job preferences"
+                  : p.followed_only
+                    ? "Excluded with the catalog"
+                    : undefined
+              }
+              onChange={() => toggle(source)}
+            />
+          ))}
         </section>
+        {googleJobs}
+        <section className="card spread">
+          <div>
+            <h2>Adzuna Canada · manual only</h2>
+            <p>
+              In Shortlist → Discovery, open Search Adzuna Canada. Enter your
+              app ID and key for one search. Results aren’t scheduled. Paste the
+              full description to score a job.
+            </p>
+          </div>
+          {navigate && (
+            <button
+              className="secondary"
+              onClick={() => navigate("/shortlist")}
+            >
+              Open Discovery
+            </button>
+          )}
+        </section>
+        <details className="card">
+          <summary>Advanced · employer platforms</summary>
+          <div className="setting-group">
+            <p>
+              Turning off a platform excludes all its boards, including
+              companies you follow.
+            </p>
+            {providers.map((source) => (
+              <SettingToggle
+                key={source}
+                title={source}
+                checked={!p.disabled.includes(source)}
+                onChange={() => toggle(source)}
+              />
+            ))}
+          </div>
+        </details>
       </div>
     </div>
   );

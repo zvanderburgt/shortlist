@@ -64,8 +64,8 @@ async def test_local_suggestions_are_scoped_grouped_and_opt_in(test_env):
         data = response.json()
         assert "private" not in response.text.lower()
         assert data["searches"] == [
-            {"query": "Engineer", "reason": "Adjacent role"},
             {"query": "Manager", "reason": "Target role"},
+            {"query": "Engineer", "reason": "Adjacent role"},
         ]
         employers = {item["name"]: item for item in data["employers"]}
         assert set(employers) == {"Pine", "Another"}
@@ -75,11 +75,39 @@ async def test_local_suggestions_are_scoped_grouped_and_opt_in(test_env):
         assert data["boards"] == [b.model_dump() for b in OPTIONAL_BOARDS]
         found = await client.post("/api/sources/find", json={"company": "Geotab"})
         assert found.json()["candidates"][0]["url"] == "https://job-boards.greenhouse.io/geotab"
-        assert (await client.get("/api/sources")).json() == initial
+        assert (await client.get("/api/sources")).json()["preferences"] == initial["preferences"]
         assert not calls.calls
         updated = dict(initial["preferences"], followed=[board.model_dump()], followed_only=True)
         await client.put("/api/sources", json=updated)
         assert (await client.get(PATH)).json()["employers"] == []
+
+
+async def test_search_drafts_use_profile_context_without_saving_or_calling_jsearch(test_env):
+    factory, owner, _, settings = test_env
+    prefs = Preferences(searches=[SavedSearch(query="writer hybrid Ottawa")])
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as calls:
+        (await client.put("/api/sources", json=prefs.model_dump())).raise_for_status()
+        for context, suffix in [
+            (
+                {"work_modes": ["hybrid"], "target_locations": ["Remote Canada", "Ottawa"]},
+                "hybrid Ottawa",
+            ),
+            ({"work_modes": ["remote"], "target_locations": ["Remote Canada"]}, "Remote Canada"),
+            ({"work_modes": ["onsite"], "hometown": "Toronto"}, "onsite Toronto"),
+        ]:
+            profile = {
+                "preferences": {"target_roles": ["Editor", "Writer"], **context},
+                "expanded_roles": {"adjacent": ["EDITOR", "Reporter"]},
+            }
+            (await client.put("/api/profile", json=profile)).raise_for_status()
+            drafts = (await client.get(PATH)).raise_for_status().json()["searches"]
+            assert drafts[0] == {"query": f"Editor {suffix}", "reason": "Target role"}
+            assert drafts[-1] == {"query": f"Reporter {suffix}", "reason": "Adjacent role"}
+            assert len(drafts) == (2 if suffix == "hybrid Ottawa" else 3)
+        assert not calls.calls
+        assert (await client.get("/api/sources")).json()["preferences"]["searches"] == [
+            prefs.searches[0].model_dump()
+        ]
 
 
 async def test_followed_only_search_suggests_inactive_boards_without_queries(test_env):

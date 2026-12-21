@@ -564,10 +564,18 @@ see the saved schedule and next run. Choose a mode and **Save override**.
   Boards with their own custom schedules can still run when a provider's
   schedule is paused.
 
-**Run now** searches all enabled selections, including those with paused
-schedules. **Rank existing jobs** fetches nothing. Turning a source off
-under **Job sources** or restricting discovery to followed companies takes
-priority over all schedules and manual searches.
+**Run now** checks every ready target, including those with paused automatic
+schedules. Its preview explains exclusions. Disabled providers, missing search
+keys and profile restrictions still apply. **Exclude built-in catalog and remote
+feeds** keeps followed boards and independent saved Google Jobs searches. It
+doesn't restrict those searches to followed companies. **Rank existing jobs**
+fetches nothing.
+
+After a run, compare the sources actually checked with the preview. A source
+can fail or be excluded if you changed settings during the run. New groups are
+credited to the first source that found them. Eligibility counts are distinct
+available groups seen on successful targets in this run, excluding dismissed
+and handled jobs. Unassessed jobs aren't counted as rejections.
 
 Times use the selected local zone. A missing hour in spring shifts the run
 forward by the clock change. A repeated hour in autumn runs once at its
@@ -583,12 +591,32 @@ from completed board and feed URLs. Check
 
 ## Discovery setup
 
-**Settings → Boards & feeds → Suggested employers and searches** shows up to
-eight employers drawn from 500 active feed and Google Jobs listings. Review a
-suggestion in the board finder, choose from 16 additional Greenhouse boards,
-or prepare a Canadian search from your target and adjacent roles. Opening
-suggestions is local. Only following a board or saving a search changes future
-discovery. Google Jobs searches use your JSearch key.
+**Settings → Boards & feeds** shows your job preferences and the sources
+Shortlist can check. Preferences screen and rank retrieved postings. They
+don't automatically launch web searches for your role or city. Without remote
+work or a configured Google Jobs search, discovery checks only selected
+employer boards. To expand coverage without a key, find and follow a local
+employer's public board. You can also paste individual postings manually.
+
+Employer suggestions use up to 500 active feed and Google Jobs listings.
+Search suggestions prioritize target roles over adjacent roles. Reviewing a
+suggestion is local. Check the terms and schedule before saving: an enabled
+schedule can pick up a newly saved search automatically. Google Jobs requires
+your RapidAPI JSearch key. Up to five searches can be saved. Each search
+requests **one page per run** for postings from the past week. Missing keys
+pause searches, and descriptions under 400 characters count as incomplete
+rather than scored jobs. Adzuna is separate and manual. API clients updating
+`PUT /api/sources/search-key` should send the current `preferences.version`
+as `version` alongside `api_key` and reload settings after key changes. Stale
+writes return 409 so a paused search cannot accidentally become active.
+
+**Usage → Discovery runs → Discovery coverage** compares retained job groups
+first found in the last 30 days using their latest scores. A group found by
+multiple sources counts once overall. Catalog overlap compares board URLs,
+not employer names. The report uses local data only; it cannot measure the
+whole market. Compare empty runs with job postings you found elsewhere and
+lookups that returned no boards (counted only during the current session)
+before deciding whether you need another source.
 
 The starter catalog lives in `backend/app/jobs/employers.json`. To contribute,
 add the public employer name and canonical HTTPS board URL, in alphabetical
@@ -630,8 +658,9 @@ cooldowns. Check a failed board link or retry later after rate limits.
 [We Work Remotely](https://weworkremotely.com/remote-job-rss-feed),
 [Remotive](https://remotive.com/remote-jobs/rss-feed) and
 [Himalayas](https://himalayas.app/jobs/rss) supply public RSS feeds.
-All three are enabled by default, including on existing schedules. Turn off any
-in **Settings** or select **Search only companies I follow** to skip them.
+All three are enabled by default, but skipped if your preferences exclude
+remote work. Turn off any in **Settings** or select **Exclude built-in catalog
+and remote feeds** to skip them.
 Expand a result for links back to each provider. Remote roles may have location
 restrictions. Confirm eligibility and availability on the original site.
 

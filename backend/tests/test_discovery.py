@@ -65,11 +65,12 @@ async def test_manual_and_scheduled_runs(test_env, monkeypatch):
         await dispatch(ctx)
         await dispatch(ctx)
         result = (await client.get(runs)).json()
-        assert len(result["runs"]) == 2
-        scheduled = result["runs"][0]
-        assert scheduled["trigger"] == "scheduled"
-        assert datetime.fromisoformat(result["next_at"]).replace(tzinfo=UTC) > datetime.now(UTC)
-        await check_sources(ctx, scheduled["id"])
+        assert len(result["runs"]) == 1
+        assert result["next_at"] is result["next_timezone"] is None
+        assert datetime.fromisoformat(result["default_next_at"]) > datetime.now(UTC)
+        assert not any(t["reason"] is None for t in result["scope"]["targets"])
+        empty = (await client.post(runs)).json()["id"]
+        await check_sources(ctx, empty)
         assert (await client.get(runs)).json()["runs"][0]["error_code"] == "no_enabled_sources"
         assert (await client.put(url, json=prefs | {"schedule": {"enabled": False}})).is_success
         assert (await client.get(runs)).json()["next_at"] is None

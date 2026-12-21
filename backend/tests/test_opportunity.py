@@ -318,6 +318,7 @@ async def test_omitted_result_is_pending_then_retried_alone(test_env):
         await client.put("/api/sources/matching", json=CONFIG)
         first = await ranking.rank(factory, owner.id, cfg)
         assert first["pending"] == 1 and first["failed"] == 1
+        assert first["review_rejections"] == {"job_index": 1}
         page = (await client.get("/api/sources/listings?fit=eligible")).json()
         assert page["total"] == 2 and page["opportunity_pending"] == 1
         assert (await client.get("/api/sources/listings?fit=awaiting")).json()["total"] == 1
@@ -331,6 +332,86 @@ async def test_omitted_result_is_pending_then_retried_alone(test_env):
         assert (
             len(route.calls) == 2 and route.calls[-1].request.content.count(b"Product builder") == 1
         )
+
+
+async def test_invalid_streak_isolates_jobs_and_reports_safe_reasons_across_slices(
+    test_env, monkeypatch
+):
+    factory, owner, _, cfg = test_env
+    await seed(factory, owner, 8)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 2)
+    monkeypatch.setattr(ranking, "FAST_BATCH", 3)
+    sizes = []
+
+    def invalid(request):
+        data = reply(request).json()
+        message = data["choices"][0]["message"]
+        items = json.loads(message["content"])["reviews"]
+        sizes.append(len(items))
+        if len(sizes) == 1:
+            items = [{"index": 0, "tier": "invalid"}]  # Second job omitted.
+        elif len(sizes) == 2:
+            items[0]["evidence"] = "not in this claim"
+        elif len(sizes) == 3:
+            items[0]["reason"] = "hidden@example.org"
+        elif len(sizes) == 4:
+            items[0]["passage"] = "not in this job"
+        else:
+            items = []
+        message["content"] = json.dumps({"reviews": items})
+        return httpx.Response(200, json=data)
+
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=invalid)
+        await client.put("/api/sources/matching", json=CONFIG)
+        progress = {}
+        first = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert first["resume"]
+        report = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert first["review_rejections"] == {
+            "malformed": 1,
+            "job_index": 1,
+            "evidence": 1,
+            "protected": 1,
+        }
+        assert sizes == [2, 1, 1, 1, 1]
+        assert report["invalid_streak"] == 5 and report["fast_error"] == "no_valid_reviews"
+        assert report["pending"] == 8 and report["failed"] == 6
+        assert report["review_rejections"] == {
+            "job_index": 1,
+            "passage": 1,
+            "evidence": 1,
+            "protected": 1,
+            "malformed": 1,
+            "empty": 1,
+        }
+        assert "hidden@example.org" not in json.dumps(report)
+
+
+async def test_batching_resumes_after_a_valid_solo_review(test_env, monkeypatch):
+    factory, owner, _, cfg = test_env
+    await seed(factory, owner, 5)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 2)
+    sizes = []
+
+    def recover(request):
+        data = reply(request).json()
+        message = data["choices"][0]["message"]
+        items = json.loads(message["content"])["reviews"]
+        sizes.append(len(items))
+        if len(sizes) == 1:
+            items[0]["claim"] = 999
+            items[1]["index"] = 99
+            message["content"] = json.dumps({"reviews": items})
+        return httpx.Response(200, json=data)
+
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=recover)
+        await client.put("/api/sources/matching", json=CONFIG)
+        report = await ranking.rank(factory, owner.id, cfg)
+        assert sizes == [2, 1, 2]
+        assert report["reviewed"] == 3 and report["pending"] == 2
+        assert report["review_rejections"] == {"claim_index": 1, "job_index": 1}
 
 
 async def test_daily_rotation_and_continuation(test_env, monkeypatch):

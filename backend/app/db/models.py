@@ -443,6 +443,15 @@ class Listing(Base):
     evaluated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     @classmethod
+    def coverage_eligible(cls):
+        # Preserve SQL NULL for jobs still awaiting assessment.
+        return (
+            (cls.fit >= 0)
+            & cls.decision.is_distinct_from("reject")
+            & cls.fit_detail["opportunity"]["tier"].as_string().is_distinct_from("weak")
+        )
+
+    @classmethod
     def available(cls, now: datetime):
         return (cls.misses < 3) & (cls.expires_at.is_(None) | (cls.expires_at > now))
 

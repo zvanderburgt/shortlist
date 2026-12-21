@@ -6,7 +6,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import httpx
-from sqlalchemy import delete, or_, select, update
+from sqlalchemy import Integer, cast, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -22,10 +22,10 @@ from app.db.models import (
 from app.jobs import search as search_api
 from app.jobs.boards import BoardError, Boards, provider, public_client
 from app.jobs.dayforce import Progress, YieldBoard
-from app.jobs.feeds import FEEDS
+from app.jobs.feeds import FEEDS, Feed
 from app.jobs.matching import bucket, similar
-from app.jobs.ranking import rank
-from app.jobs.sources import CATALOG, Preferences, SavedSearch, Schedule
+from app.jobs.ranking import rank, ranking_rows
+from app.jobs.sources import CATALOG, Preferences, SavedSearch, Schedule, SourceScope, SourceTarget
 from app.jobs.workday import WorkdayState
 
 HEALTH_KEY = "shortlist:worker:health"
@@ -33,28 +33,61 @@ ACTIVE = ("queued", "running")
 JOB_TIMEOUT = 300
 
 
-async def profile_selection(db, owner, prefs):
+async def profile_rules(db, owner):
     profile = await db.scalar(
         select(CandidateProfile.preferences_json)
         .where(CandidateProfile.user_id == owner)
         .order_by(CandidateProfile.version.desc())
         .limit(1)
     )
-    return selected(prefs, profile or {})
+    return profile or {}
+
+
+def source_origins(prefs: Preferences):
+    groups = [("catalog", CATALOG), ("followed", prefs.followed)]
+    if prefs.followed_only:
+        groups.reverse()
+    origins = {}
+    for origin, boards in [*groups, ("feed", FEEDS), ("search", prefs.searches)]:
+        for board in boards:
+            origins.setdefault(board.url, origin)
+    return origins
+
+
+def source_scope(prefs: Preferences, profile, *, search_key: bool):
+    # Only the RSS feeds guarantee remote work. Employer HQ says nothing about a role.
+    modes = profile.get("work_modes")
+    remote = profile.get("canada_remote_ok") is not False and (not modes or "remote" in modes)
+    boards = {b.url: b for b in [*CATALOG, *prefs.followed, *FEEDS, *prefs.searches]}
+    targets, active = [], []
+    for url, origin in source_origins(prefs).items():
+        board = boards[url]
+        reason = None
+        if provider(board) in prefs.disabled:
+            reason = "disabled"
+        elif prefs.followed_only and origin in ("catalog", "feed"):
+            reason = "followed_only"
+        elif origin == "feed" and not remote:
+            reason = "remote_off"
+        elif origin == "search" and not search_key:
+            reason = "needs_key"
+        else:
+            active.append(board)
+        targets.append(SourceTarget(url=url, name=board.name, origin=origin, reason=reason))
+    return SourceScope(targets=targets), active
 
 
 def selected(prefs: Preferences, profile=None):
-    boards = {} if prefs.followed_only else {b.url: b for b in CATALOG}
-    boards.update({b.url: b for b in prefs.followed})
-    choices = list(boards.values())
-    # Only the RSS feeds guarantee remote work. Employer HQ says nothing about a role.
-    profile = profile or {}
-    modes = profile.get("work_modes")
-    remote = profile.get("canada_remote_ok") is not False and (not modes or "remote" in modes)
-    if not prefs.followed_only and remote:
-        choices.extend(FEEDS)
-    choices.extend(prefs.searches)
-    return [board for board in choices if provider(board) not in prefs.disabled]
+    # Local suggestions can use saved search results even without a current API key.
+    return source_scope(prefs, profile or {}, search_key=True)[1]
+
+
+async def profile_selection(db, owner, prefs):
+    profile = await profile_rules(db, owner)
+    search_key = bool(prefs.searches) and bool(
+        await db.scalar(select(User.search_secret != "").where(User.id == owner))
+    )
+    return source_scope(prefs, profile, search_key=search_key)[1]
 
 
 def utc(value):
@@ -74,10 +107,13 @@ def effective_key(board, schedules):
 
 
 def manifest(prefs, boards):
+    # Freeze attribution alongside the targets, even if settings change mid-run.
+    origins = source_origins(prefs)
     return {
         "kind": "discovery",
         "version": prefs.version,
         "targets": [board.url for board in boards],
+        "origins": [origins[board.url] for board in boards],
         "boards": len(boards),
         "results": [],
         "new": 0,
@@ -172,14 +208,15 @@ async def collect_due(db, owner, now):
         key = effective_key(board, overrides)
         if key in cursors:
             due.setdefault(board.url, cursors[key])
-    if (
-        due
-        or (None in cursors and not boards)
-        or await db.scalar(
-            select(PendingTarget.user_id).where(PendingTarget.user_id == owner.id).limit(1)
-        )
-    ):
-        await queue_run(db, owner, "scheduled", now, due=due)
+    if not due:
+        waiting = select(PendingTarget.target).where(PendingTarget.user_id == owner.id)
+        pending_urls = set(await db.scalars(waiting))
+        if not pending_urls:
+            return
+        if not any(board.url in pending_urls for board in boards):
+            await db.execute(delete(PendingTarget).where(PendingTarget.user_id == owner.id))
+            return
+    await queue_run(db, owner, "scheduled", now, due=due)
 
 
 async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]]:
@@ -288,6 +325,24 @@ async def fast_enabled(factory, owner):
         )
 
 
+async def run_coverage(db, run, targets):
+    # One active run per owner. Ranking also touches older jobs; count only this fetch.
+    groups = (
+        ranking_rows(run.user_id)
+        .order_by(None)
+        .with_only_columns(func.max(cast(Listing.coverage_eligible(), Integer)).label("passed"))
+        .where(Listing.board_url.in_(targets), Listing.last_seen_at >= run.queued_at)
+        .group_by(Listing.group_id)
+        .subquery()
+    )
+    totals = select(
+        func.count().filter(groups.c.passed == 1).label("eligible"),
+        func.count().filter(groups.c.passed == 0).label("filtered"),
+        func.count().filter(groups.c.passed.is_(None)).label("unassessed"),
+    )
+    return dict((await db.execute(totals)).mappings().one())
+
+
 async def check_sources(ctx, run_id: str):
 
     uid = uuid.UUID(run_id)
@@ -333,11 +388,8 @@ async def check_sources(ctx, run_id: str):
     finished = {item["target"] for item in report["results"]}
     reader = ctx.setdefault("boards", Boards())
     deadline = time.monotonic() + 40
-    search_key = None
-    search_key_loaded = False
-    search_key_error = None
     async with public_client() as client:
-        for target in report["targets"]:
+        for index, target in enumerate(report["targets"]):
             if target in finished:
                 continue
             # No DB transaction spans HTTP. Settings edits increment the owner version.
@@ -347,15 +399,21 @@ async def check_sources(ctx, run_id: str):
                         User.id == owner
                     )
                 )
-                if (version or 0) != settings.version:
+                # Profile edits do not bump the source version and only affect feeds.
+                if (version or 0) != settings.version or isinstance(available.get(target), Feed):
                     settings, available = await selection(db, owner, scheduled, manual_targets)
             board = available.get(target)
+            result = {"target": target}
+            # A Workday continuation always resumes the first unfinished target.
+            previous = report.pop("workday_new", 0)
+            if previous:
+                result["new"] = previous
+            if "origins" in report:
+                result["origin"] = report["origins"][index]
             if board is None:
-                report["results"].append(
-                    dict(target=target, company=target, source="", excluded=True)
-                )
+                report["results"].append(dict(result, company=target, source="", excluded=True))
                 continue
-            result = {"company": board.name, "source": provider(board), "target": target}
+            result.update(company=board.name, source=provider(board))
             progress = None
             known = None
             workday_state = None
@@ -380,26 +438,22 @@ async def check_sources(ctx, run_id: str):
                         )
                     )
                 workday_state = WorkdayState()
-            elif is_search and not search_key_loaded:
-                search_key_loaded = True
+            elif is_search:
+                # A key can be removed or replaced between two saved searches.
                 async with factory() as db:
                     user_row = await db.get(User, owner)
-                if user_row and user_row.search_secret:
-                    try:
-                        search_key = search_api.unseal(
-                            ctx.get("settings") or get_settings(), user_row
-                        )
-                    except Exception:
-                        search_key_error = "invalid_search_key"
-                else:
-                    search_key_error = "missing_search_key"
+                if not user_row or not user_row.search_secret:
+                    report["results"].append(dict(result, excluded=True))
+                    continue
+                try:
+                    search_key = search_api.unseal(ctx.get("settings") or get_settings(), user_row)
+                except Exception:
+                    result["error"] = "invalid_search_key"
             checkpoint = False
             jobs = None
             skipped = 0
             tags = {}
-            if is_search and search_key_error:
-                result["error"] = search_key_error
-            else:
+            if "error" not in result:
                 try:
                     async with asyncio.timeout(18):
                         options = {}
@@ -444,6 +498,7 @@ async def check_sources(ctx, run_id: str):
                     # Persisted rows act as the checkpoint for the next slice.
                     added, _, _ = await store_board(db, owner, board, jobs, complete=False)
                     report["new"] += added
+                    report["workday_new"] = previous + added
                     run.report = report
                     run.status = "queued"
                     run.attempts -= 1
@@ -453,7 +508,11 @@ async def check_sources(ctx, run_id: str):
                     added, count, expired = await store_board(
                         db, owner, board, jobs, complete=complete
                     )
-                    result.update(new=added, seen=count, skipped=skipped, expired=expired)
+                    result.update(
+                        new=previous + added, seen=count, skipped=skipped, expired=expired
+                    )
+                    if is_search:
+                        result["incomplete"] = tags.get("incomplete", 0)
                     report["new"] += added
                     report["seen"] += count
                 report["results"].append(result)
@@ -531,6 +590,9 @@ async def check_sources(ctx, run_id: str):
                             )
                         )
                     )
+                successful = [r["target"] for r in report["results"] if "seen" in r]
+                if successful and not ranking.get("fallback"):
+                    report["coverage"] = await run_coverage(db, run, successful)
             run.report = report
             run.dayforce_progress = None
             if report["ranking"].get("resume"):

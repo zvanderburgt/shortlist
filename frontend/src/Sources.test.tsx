@@ -37,12 +37,16 @@ it("saves a company follow, pauses its source and supports unfollowing", async (
     }),
   );
   render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(await screen.findByText(/Employer catalog/));
   await user.click(await screen.findByRole("button", { name: "Follow Pine" }));
   await screen.findByRole("button", { name: "Unfollow Pine" });
   expect(preferences.followed).toEqual([board]);
+  await user.click(screen.getByText(/Advanced · employer platforms/));
   await user.click(screen.getByLabelText("Lever"));
   await screen.findByText(/Source disabled/);
-  await user.click(screen.getByLabelText("Search only companies I follow"));
+  await user.click(
+    screen.getByLabelText("Exclude built-in catalog and remote feeds"),
+  );
   await waitFor(() => expect(preferences.followed_only).toBe(true));
   await user.click(screen.getByRole("button", { name: "Unfollow Pine" }));
   await screen.findByRole("button", { name: "Follow Pine" });
@@ -149,6 +153,37 @@ it("saves a local schedule, queues a check and shows its result", async () => {
     }),
   );
   expect(screen.getByText(/4 boards · 2 feeds/)).toBeTruthy();
+});
+
+it("separates the last Fast failure from rejected reviews across the run", async () => {
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      runs: [
+        {
+          id: "review",
+          trigger: "ranking",
+          queued_at: "2026-12-21T15:41:00Z",
+          status: "partial",
+          report: {
+            kind: "discovery",
+            results: [],
+            ranking: {
+              mode: "opportunity",
+              fallback: "fast_unavailable",
+              fast_error: "no_valid_reviews",
+              invalid_streak: 5,
+              review_rejections: { passage: 4, evidence: 2 },
+            },
+          },
+        },
+      ],
+    }),
+  );
+  render(<DiscoveryRuns run={(_, fn) => void fn()} />);
+  await screen.findByText(/5 consecutive requests.*last reply/);
+  screen.getByText(
+    /Rejected reviews this run · invalid job description quote: 4.*invalid verified claim quote: 2/,
+  );
 });
 
 it("explains the remaining workspace allowance and preview deferrals", async () => {
@@ -334,6 +369,7 @@ it("filters the catalog by provider, deduplicates EU hosts and bulk imports boar
     }),
   );
   render(<Sources run={(_, fn) => void fn()} />);
+  await user.click(await screen.findByText(/Employer catalog/));
   await screen.findByRole("button", { name: "Follow Alpha" });
   expect(screen.getAllByLabelText("Greenhouse")).toHaveLength(1);
   expect(screen.getByLabelText("Himalayas")).toBeTruthy();
@@ -341,9 +377,9 @@ it("filters the catalog by provider, deduplicates EU hosts and bulk imports boar
   expect(screen.queryByRole("button", { name: "Follow Alpha" })).toBeNull();
   expect(screen.getByRole("button", { name: "Follow Beta" })).toBeTruthy();
   await user.click(screen.getByText("Bulk import boards"));
-  await user.type(
-    screen.getByLabelText("Board links (one per line)"),
-    "Gamma, https://jobs.ashbyhq.com/gamma{enter}https://jobs.lever.co/delta-labs{enter}https://jobs.dayforcehcm.com/en-US/example/careers",
+  await user.click(screen.getByLabelText("Board links (one per line)"));
+  await user.paste(
+    "Gamma, https://jobs.ashbyhq.com/gamma\nhttps://jobs.lever.co/delta-labs\nhttps://jobs.dayforcehcm.com/en-US/example/careers",
   );
   await user.click(screen.getByRole("button", { name: "Import boards" }));
   await waitFor(() => expect(preferences.followed).toHaveLength(3));
@@ -419,6 +455,10 @@ it("shows the inherited next run and saves, pauses and removes a weekday board o
   await save();
   await screen.findByText(/Custom · Paused/);
   expect(preferences.overrides[board.url].enabled).toBe(false);
+  const target = screen.getByLabelText("Board or source");
+  await user.selectOptions(target, "Lever");
+  expect(screen.queryByText(/Next run.*UTC/)).toBeNull();
+  await user.selectOptions(target, board.url);
   await change("inherit");
   await save();
   await screen.findByText(/From Lever · Daily/);
@@ -455,6 +495,8 @@ it("resolves dynamic tenant hosts, finds boards with Workday scoping and manages
     "fetch",
     vi.fn(async (url, init) => {
       if (url === "/api/sources/find") {
+        if (JSON.parse(init.body).company === "SmallCo")
+          return Response.json({ candidates: [], reason: "Not found" });
         return Response.json({
           candidates: [
             {
@@ -495,9 +537,15 @@ it("resolves dynamic tenant hosts, finds boards with Workday scoping and manages
   );
 
   render(<Sources run={(_, fn) => void fn()} />);
-  await user.type(await screen.findByLabelText("Company to find"), "BigCo");
+  const company = await screen.findByLabelText("Company to find");
+  await user.type(company, "SmallCo");
+  await user.click(screen.getByRole("button", { name: "Find board" }));
+  await screen.findByText(/1 of 1 lookups returned no boards/);
+  await user.clear(company);
+  await user.type(company, "BigCo");
   await user.click(screen.getByRole("button", { name: "Find board" }));
   await screen.findByText(/Backend Engineer · Toronto/);
+  expect(screen.getByText(/1 of 2 lookups returned no boards/)).toBeTruthy();
   await user.type(
     screen.getByLabelText("Workday keyword filter (?q=...)"),
     "software Toronto",
@@ -522,12 +570,144 @@ it("resolves dynamic tenant hosts, finds boards with Workday scoping and manages
 
   await user.type(screen.getByLabelText("Search query"), "full stack Ontario");
   await user.click(
-    screen.getByRole("button", { name: "Add Google Jobs search" }),
+    screen.getByRole("button", { name: "Activate Google Jobs search" }),
   );
-  await screen.findByText(/≈ 30 requests\/month/);
+  await screen.findByText("full stack Ontario · CA");
+  expect(
+    screen.getByText("Manual only · 0 scheduled requests/month"),
+  ).toBeTruthy();
   expect(preferences.searches).toEqual([
     { query: "full stack Ontario", country: "ca" },
   ]);
+});
+
+it("uses server exclusions for remote feeds and searches in the schedule editor", async () => {
+  const user = userEvent.setup();
+  const search =
+    "https://jsearch.p.rapidapi.com/search?query=Editor&country=ca&date_posted=week&num_pages=1";
+  vi.stubGlobal("fetch", async (url: string) =>
+    Response.json(
+      url.endsWith("/runs")
+        ? { worker: "online", runs: [] }
+        : {
+            catalog: [],
+            hosts: {},
+            search_key: false,
+            preferences: {
+              version: 1,
+              disabled: [],
+              followed: [],
+              searches: [{ query: "Editor", country: "ca" }],
+              schedule: { enabled: true, at: "08:00", timezone: "UTC" },
+            },
+            target_profile: {
+              target_roles: ["Editor"],
+              target_locations: ["Ottawa"],
+              work_modes: ["hybrid"],
+              hometown: "Gatineau",
+              canada_remote_ok: false,
+              commute_radius: 30,
+              commute_unit: "minutes",
+            },
+            scope: {
+              targets: [
+                {
+                  url: "https://remotive.com/remote-jobs/feed",
+                  origin: "feed",
+                  reason: "remote_off",
+                },
+                { url: search, origin: "search", reason: "needs_key" },
+              ],
+            },
+          },
+    ),
+  );
+  render(<Sources run={(_, fn) => void fn()} />);
+  await screen.findByText("Run now · 0 ready");
+  expect(screen.getByText(/· Ottawa/)).toBeTruthy();
+  expect(screen.getByText(/· hybrid/)).toBeTruthy();
+  expect(screen.getByText(/· Gatineau · Commute: 30 minutes/)).toBeTruthy();
+  expect(screen.getByText(/Canada remote off/)).toBeTruthy();
+  expect(screen.getByText(/Excluded by job preferences/)).toBeTruthy();
+  await user.click(screen.getByText("Search & schedules"));
+  const target = await screen.findByLabelText("Board or source");
+  for (const value of ["Remotive", search, "Google Jobs"]) {
+    await user.selectOptions(target, value);
+    expect(
+      screen.getByText("Excluded by current source selection"),
+    ).toBeTruthy();
+  }
+});
+
+it("shows the effective quota before saving a paused draft and requires consent to activate it with a key", async () => {
+  const user = userEvent.setup();
+  const search =
+    "https://jsearch.p.rapidapi.com/search?query=Editor&country=ca&date_posted=week&num_pages=1";
+  let key = false;
+  const daily = { enabled: true, at: "09:00", timezone: "UTC" };
+  let preferences = {
+    version: 1,
+    disabled: [],
+    followed: [],
+    followed_only: true,
+    searches: [{ query: "Editor", country: "ca" }],
+    schedule: { ...daily, enabled: false },
+    overrides: {
+      "Google Jobs": { ...daily, recurrence: "weekdays" },
+      [search]: daily,
+    },
+  };
+  const request = vi.fn(async (url, init) => {
+    if (url.endsWith("/search-key")) {
+      key = init.method === "PUT";
+      return Response.json({ search_key: key });
+    }
+    if (init.method === "PUT") preferences = JSON.parse(init.body);
+    return Response.json({
+      preferences,
+      catalog: [],
+      hosts: {},
+      search_key: key,
+      scope: {
+        targets: preferences.searches.map((item) => ({
+          url: search.replace("Editor", item.query),
+          origin: "search",
+          reason: key ? null : "needs_key",
+        })),
+      },
+    });
+  });
+  vi.stubGlobal("fetch", request);
+  render(<Sources run={(_, fn) => void fn()} />);
+  await screen.findByText(
+    /If activated: Daily at 09:00 UTC · ≈ 30 requests\/month/,
+  );
+  expect(
+    screen.getByText(
+      /If activated · Weekdays at 09:00 UTC · ≈ 22 requests\/month/,
+    ),
+  ).toBeTruthy();
+  await user.type(screen.getByLabelText("Search query"), "Reporter");
+  await user.click(screen.getByRole("button", { name: "Save paused search" }));
+  await screen.findByText("Reporter · CA");
+  expect(preferences.followed_only).toBe(true);
+  expect(request).toHaveBeenCalledTimes(2);
+  await user.type(screen.getByLabelText("RapidAPI JSearch key"), "example");
+  const save = screen.getByRole("button", {
+    name: "Save key and activate searches",
+  });
+  await user.click(save);
+  expect(key).toBe(false);
+  await user.click(screen.getByLabelText(/Activate all 2 saved searches/));
+  await user.click(save);
+  await screen.findByText("Run now · 2 ready");
+  const keySave = request.mock.calls.find(([url]) =>
+    url.endsWith("/search-key"),
+  );
+  expect(JSON.parse(keySave![1].body).version).toBe(preferences.version);
+  await user.click(screen.getByRole("button", { name: "Remove key" }));
+  await screen.findByText("Run now · 0 ready");
+  expect(preferences.searches).toHaveLength(2);
 });
 
 it("keeps the Usage overview compact and exposes older discovery runs", async () => {
@@ -575,7 +755,7 @@ it("prepares suggested boards and role searches locally until the user saves", a
         boards: preferences.followed.length ? [] : [board],
         searches: preferences.searches.length
           ? []
-          : [{ query: "Technical Lead", reason: "Adjacent role" }],
+          : [{ query: "Technical Lead hybrid Ottawa", reason: "Target role" }],
       });
     expect(url).toBe("/api/sources");
     if (init.method === "PUT")
@@ -603,21 +783,24 @@ it("prepares suggested boards and role searches locally until the user saves", a
     (screen.getByLabelText(/Company website/) as HTMLInputElement).value,
   ).toBe(employer.url);
   await user.click(
-    screen.getByRole("button", { name: "Review search for Technical Lead" }),
+    screen.getByRole("button", {
+      name: "Review search for Technical Lead hybrid Ottawa",
+    }),
   );
-  expect(
-    (screen.getByLabelText("Search query") as HTMLInputElement).value,
-  ).toBe("Technical Lead");
+  const draft = screen.getByLabelText("Search query") as HTMLInputElement;
+  expect(draft.value).toBe("Technical Lead hybrid Ottawa");
+  await user.clear(draft);
+  await user.paste("Technical Lead remote Canada");
   expect(request.mock.calls.map(([url]) => url)).toEqual([
     "/api/sources",
     "/api/sources/suggestions",
   ]);
   await user.click(
-    screen.getByRole("button", { name: "Add Google Jobs search" }),
+    screen.getByRole("button", { name: "Activate Google Jobs search" }),
   );
   await waitFor(() =>
     expect(preferences.searches).toEqual([
-      { query: "Technical Lead", country: "ca" },
+      { query: "Technical Lead remote Canada", country: "ca" },
     ]),
   );
   await user.click(await screen.findByText(/Additional employer boards/));

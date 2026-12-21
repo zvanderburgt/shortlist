@@ -6,12 +6,19 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import select
 
-from app.db.models import DiscoveryRun, Listing, PendingTarget, SourceSchedule, User
+from app.db.models import (
+    CandidateProfile,
+    DiscoveryRun,
+    Listing,
+    PendingTarget,
+    SourceSchedule,
+    User,
+)
 from app.jobs import discovery
 from app.jobs.discovery import check_sources, dispatch, pending, store_board
 from app.jobs.feeds import FEEDS
 from app.jobs.schemas import ManualJob
-from app.jobs.sources import Board, Schedule
+from app.jobs.sources import Board, SavedSearch, Schedule
 from tests.conftest import _make_client_for_user
 
 API = "/api/sources"
@@ -184,6 +191,79 @@ async def test_resume_by_url_and_feed_schedule(test_env, monkeypatch):
             ) == [(uid, 1)]
         await check_sources(ctx, str(uid))
         assert calls == [A.url, B.url, B.url, feed.url]
+
+
+async def test_feed_schedule_uses_current_profile(test_env, monkeypatch):
+    factory, owner, _, settings = test_env
+    monkeypatch.setattr("app.api.sources.worker_status", AsyncMock(return_value="offline"))
+    feed = FEEDS[0]
+    async with _make_client_for_user(factory, owner, settings) as client:
+        await configure(client, {feed.name: ON}, boards=(), followed_only=False)
+        assert (await client.get(API + "/runs")).json()["next_at"]
+        async with factory.begin() as db:
+            db.add(
+                CandidateProfile(
+                    user_id=owner.id, version=1, preferences_json={"canada_remote_ok": False}
+                )
+            )
+        activity = (await client.get(API + "/runs")).json()
+        assert activity["next_at"] is None and activity["cursors"][feed.name]
+        await set_due(factory, owner, feed.name)
+        async with factory.begin() as db:
+            assert not await pending(db, NOW)
+
+
+async def test_manual_scope_and_key_removal_between_searches(test_env, monkeypatch):
+    factory, owner, _, settings = test_env
+    monkeypatch.setattr("app.api.sources.worker_status", AsyncMock(return_value="offline"))
+    searches = [SavedSearch(query=q) for q in ("python", "kotlin")]
+    async with _make_client_for_user(factory, owner, settings) as client:
+        await configure(
+            client,
+            {A.url: {"enabled": False}, "Google Jobs": ON},
+            boards=[A],
+            searches=[s.model_dump() for s in searches],
+        )
+        assert (await client.get(API + "/runs")).json()["next_at"] is None
+        await set_due(factory, owner, "Google Jobs")
+        async with factory.begin() as db:
+            assert not await pending(db, NOW)
+        (
+            await client.put(API + "/search-key", json={"api_key": "test-rapid-key", "version": 1})
+        ).raise_for_status()
+        activity = (await client.get(API + "/runs")).json()
+        assert activity["next_at"] == activity["cursors"]["Google Jobs"]
+        targets = [t["url"] for t in activity["scope"]["targets"] if t["reason"] is None]
+        assert targets == [A.url, searches[0].url, searches[1].url]
+        uid = (await client.post(API + "/runs")).json()["id"]
+        # An overlapping schedule must not replay searches after their key is removed.
+        await set_due(factory, owner, "Google Jobs")
+        async with factory.begin() as db:
+            await pending(db, NOW)
+            assert set(await db.scalars(select(PendingTarget.target))) == set(targets[1:])
+        fetched = []
+
+        async def fetch(http, user_id, board, **options):
+            fetched.append(board.url)
+            if board == searches[0]:
+                (await client.delete(API + "/search-key")).raise_for_status()
+            return {}, 0, {}
+
+        reader = discovery.Boards()
+        reader.fetch = fetch
+        await check_sources({"factory": factory, "settings": settings, "boards": reader}, uid)
+        activity = (await client.get(API + "/runs")).json()
+        report = activity["runs"][0]["report"]
+        assert report["targets"] == targets
+        assert fetched == targets[:2]
+        assert report["results"][-1]["excluded"]
+        assert not any("error" in r for r in report["results"])
+        assert activity["next_at"] is None
+        async with factory.begin() as db:
+            assert not await pending(db, NOW)
+            assert not await db.scalar(select(PendingTarget))
+        await client.post(API + "/runs")
+        assert (await client.get(API + "/runs")).json()["runs"][0]["report"]["targets"] == [A.url]
 
 
 async def test_settings_changed_between_fetches_and_manual_during_ranking(test_env):

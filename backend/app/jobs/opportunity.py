@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from itertools import islice, zip_longest
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 from sqlalchemy import update
 
 from app.db.models import DiscoveryRun, Listing, User
@@ -36,34 +36,50 @@ MIN_SHARED_SAVINGS = 120
 
 class Recommendation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    index: int
+    index: int = Field(description="Copy this job's zero-based index exactly once.")
     tier: Literal["strong", "good", "stretch", "weak", "unclear"]
     reason: str = Field(min_length=1, max_length=400)
     concern: str = Field(max_length=300)
-    passage: str = Field(min_length=1, max_length=240)
-    claim: int
-    evidence: str = Field(max_length=240)
+    passage: str = Field(
+        min_length=1,
+        max_length=240,
+        description="Copy one short phrase verbatim from this description, not the title. "
+        "Use at least four non-space characters; no added ellipses.",
+    )
+    claim: int = Field(
+        description="Exact Evidence key. Use -1 only for weak or unclear without support."
+    )
+    evidence: str = Field(
+        max_length=240,
+        description="Copy one short phrase verbatim from that claim, preserving case and "
+        "punctuation. Use at least four non-space characters or the whole claim. Empty for -1.",
+    )
 
 
 class Reviews(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reviews: list[Recommendation] = Field(max_length=MAX_BATCH)
 
-    @field_validator("reviews", mode="before")
+    _malformed: set[int | None] = PrivateAttr(default_factory=set)
+
+    @model_validator(mode="wrap")
     @classmethod
-    def independent_results(cls, values):
+    def independent_results(cls, data, handler):
         """Keep valid siblings when one model response violates its item schema."""
+        values = data.get("reviews") if isinstance(data, dict) else None
         if not isinstance(values, list) or len(values) > MAX_BATCH:
-            return values
+            return handler(data)
         parsed = []
         bad = set()
         for value in values:
             try:
                 parsed.append(Recommendation.model_validate(value))
             except ValidationError:
-                if isinstance(value, dict) and type(value.get("index")) is int:
-                    bad.add(value["index"])
-        return [item for item in parsed if item.index not in bad]
+                index = value.get("index") if isinstance(value, dict) else None
+                bad.add(index if type(index) is int else None)
+        result = handler({**data, "reviews": [item for item in parsed if item.index not in bad]})
+        result._malformed = bad
+        return result
 
 
 def evidence_set(claims, full):
@@ -123,25 +139,39 @@ def grounded(quote, source):
     )
 
 
-def validated(reviews, jobs, claims, names, banned):
-    counts = Counter(r.index for r in reviews)
+def validated(reviews, jobs, claims, names, banned, *, rejected=None):
+    by_index = defaultdict(list)
+    for review in reviews:
+        by_index[review.index].append(review)
     results = {}
-    for r in reviews:
-        if not 0 <= r.index < len(jobs) or counts[r.index] != 1:
-            continue
-        if not grounded(r.passage, jobs[r.index]["description"]):
-            continue
-        if not r.reason.strip() or not related.safe(
-            " ".join((r.reason, r.concern, r.passage, r.evidence)), names, banned
-        ):
-            continue
-        result = r.model_dump(exclude={"index", "claim", "evidence"})
-        if r.claim == -1 and r.tier in {"weak", "unclear"} and not r.evidence:
-            results[r.index] = result
-        elif 0 <= r.claim < len(claims) and r.evidence.strip():
-            uid, text = claims[r.claim]
-            if grounded(r.evidence, text):
-                results[r.index] = dict(result, claim_id=uid)
+    for i, job in enumerate(jobs):
+        if len(by_index[i]) != 1:
+            reason = "job_index"
+        else:
+            r = by_index[i][0]
+            if not grounded(r.passage, job["description"]):
+                reason = "passage"
+            elif not r.reason.strip():
+                reason = "malformed"
+            elif not related.safe(
+                " ".join((r.reason, r.concern, r.passage, r.evidence)), names, banned
+            ):
+                reason = "protected"
+            elif r.claim == -1 and r.tier in {"weak", "unclear"} and not r.evidence:
+                results[i] = r.model_dump(exclude={"index", "claim", "evidence"})
+                continue
+            elif not 0 <= r.claim < len(claims):
+                reason = "claim_index"
+            elif not grounded(r.evidence, claims[r.claim][1]):
+                reason = "evidence"
+            else:
+                results[i] = dict(
+                    r.model_dump(exclude={"index", "claim", "evidence"}),
+                    claim_id=claims[r.claim][0],
+                )
+                continue
+        if rejected is not None:
+            rejected[i] = reason
     return results
 
 
@@ -357,6 +387,8 @@ async def run(
         state.pop("output_batch", None)
     prior = progress.get("totals", {})
     report.update(prior)
+    if "review_rejections" in prior:
+        report["review_rejections"] = prior["review_rejections"].copy()
     report.update(mode="opportunity", pending=0, cached=0, deferred=0, manual=bool(manual))
     report["rules_ms"] = prior.get("rules_ms", 0) + round((time.monotonic() - started) * 1000)
     report["clarification_reasons"] = dict(
@@ -467,6 +499,8 @@ async def run(
                 islice(
                     queue,
                     min(
+                        # Isolate the next posting until Fast returns a usable review.
+                        1 if progress.get("streak") else MAX_BATCH,
                         progress.get("batch_limit", MAX_BATCH),
                         state.get("output_batch", {}).get("size", MAX_BATCH),
                         max(1, cfg.llm_extract_jd_tokens // 450),
@@ -492,6 +526,7 @@ async def run(
         prompt, payload, saved, sent = request_payload(jobs, evidence, full)
         tokens = estimate_input_tokens(payload)
         attempts += 1
+        rejected = {}
         try:
             # Same model and output reserve throughout this run. Avoid a ledger
             # write for every larger request once a smaller one was refused.
@@ -509,7 +544,13 @@ async def run(
                     prompt_version=prompt.version,
                     timeout_seconds=ranking.FAST_TIMEOUT,
                 )
-            results = validated(answer.parsed.reviews, jobs, evidence, names, banned)
+            reply = answer.parsed
+            results = validated(reply.reviews, jobs, evidence, names, banned, rejected=rejected)
+            for i in rejected:
+                if not reply.reviews and not reply._malformed:
+                    rejected[i] = "empty"
+                elif i in reply._malformed:
+                    rejected[i] = "malformed"
             invalid_reason = "no_valid_reviews"
             if not full:
                 report["raw_chars"] = report.get("raw_chars", 0) + original_chars
@@ -609,6 +650,10 @@ async def run(
                         retry=True, failures=failures, retry_at=time.time() + 60 * 2**failures
                     )
                     report["failed"] = report.get("failed", 0) + 1
+                    # Store only fixed categories, never failed replies or quoted evidence.
+                    reasons = report.setdefault("review_rejections", {})
+                    reason = rejected.get(i, "response_format")
+                    reasons[reason] = reasons.get(reason, 0) + 1
                 await db.execute(
                     update(Listing)
                     .where(Listing.user_id == owner, Listing.id.in_(c.ids))
@@ -651,6 +696,7 @@ async def run(
                 "shared_batches",
                 "estimated_tokens_saved",
                 "failed",
+                "review_rejections",
             )
             if k in report
         }

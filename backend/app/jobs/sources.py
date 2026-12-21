@@ -350,8 +350,31 @@ class SourceSettings(Preferences):
     overrides: dict[str, Schedule] = Field(default_factory=dict, max_length=1000)
 
 
+class SourceTarget(BaseModel):
+    url: str
+    name: str
+    origin: Literal["catalog", "followed", "feed", "search"]
+    reason: Literal["disabled", "followed_only", "remote_off", "needs_key"] | None
+
+
+class SourceScope(BaseModel):
+    targets: list[SourceTarget]
+
+
+class TargetProfile(BaseModel):
+    target_roles: list[str] = Field(default_factory=list)
+    target_locations: list[str] = Field(default_factory=list)
+    hometown: str | None = None
+    work_modes: list[str] = Field(default_factory=lambda: ["remote", "hybrid"])
+    canada_remote_ok: bool = True
+    commute_radius: float | None = None
+    commute_unit: Literal["km", "minutes"] = "minutes"
+
+
 class Sources(BaseModel):
     preferences: SourceSettings
+    scope: SourceScope
+    target_profile: TargetProfile
     catalog: list[Board]
     hosts: dict[str, Source]
     search_key: bool = False

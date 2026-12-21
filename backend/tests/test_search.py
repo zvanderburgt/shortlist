@@ -56,6 +56,24 @@ async def test_search_key_seal_unseal_and_owner_isolation(test_env):
         assert (await client.get("/api/sources")).json()["search_key"] is False
 
 
+async def test_stale_tabs_cannot_activate_saved_searches(test_env):
+    factory, owner, _, settings = test_env
+    url = "/api/sources"
+    draft = Preferences(searches=[SavedSearch(query="Reporter")]).model_dump()
+    key = {"api_key": "example-key", "version": 0}
+    async with _make_client_for_user(factory, owner, settings) as client:
+        (await client.put(url, json=draft)).raise_for_status()
+        assert (await client.put(url + "/search-key", json=key)).status_code == 409
+        current = (await client.get(url)).json()
+        assert not current["search_key"]
+        paused = current["preferences"]
+        key["version"] = paused["version"]
+        (await client.put(url + "/search-key", json=key)).raise_for_status()
+        paused["searches"].append({"query": "Editor"})
+        assert (await client.put(url, json=paused)).status_code == 409
+        assert (await client.get(url)).json()["preferences"]["searches"] == draft["searches"]
+
+
 async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline):
     factory, owner, _, settings = test_env
     ctx = {"factory": factory, "settings": settings}
@@ -68,7 +86,7 @@ async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline
         assert (
             await client.put("/api/sources/search-key", json={"api_key": "super-secret-key"})
         ).is_success
-        prefs = Preferences(followed_only=True, followed=[gh], searches=[saved_search])
+        prefs = Preferences(version=1, followed_only=True, followed=[gh], searches=[saved_search])
         assert (await client.put("/api/sources", json=prefs.model_dump())).is_success
 
         # Robots must NEVER be requested for jsearch.p.rapidapi.com.
@@ -137,10 +155,15 @@ async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline
             run = await db.get(DiscoveryRun, uuid.UUID(run_id))
             assert run.status == "completed"
             assert "super-secret-key" not in str(run.report)
+            board, search = run.report["results"]
+            assert board["origin"] == "followed"
+            assert search["origin"] == "search"
+            assert search["incomplete"] == 1 and search["skipped"] == 0
             rows = list(await db.scalars(select(Listing)))
             assert len(rows) == 2
             # Grouped into ONE duplicate group via matching canonical_url_hash!
             assert len({r.group_id for r in rows}) == 1
+            assert sum(run.report["coverage"].values()) == 1
             js_row = next(r for r in rows if r.board_url == saved_search.url)
             assert len(js_row.external_id) == 40
             assert js_row.source_metadata == {

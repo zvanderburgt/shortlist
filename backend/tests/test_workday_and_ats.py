@@ -152,8 +152,9 @@ async def test_workday_limits_repeated_pages_and_429(offline):
             await reader.fetch(client, 1, WD_BOARD)
 
 
+@pytest.mark.parametrize("fail_resume", [False, True])
 async def test_workday_known_skip_continuation_and_workspace_filters(
-    test_env, offline, monkeypatch
+    test_env, offline, monkeypatch, fail_resume
 ):
     factory, owner, _, settings = test_env
     ctx = {"factory": factory}
@@ -243,12 +244,18 @@ async def test_workday_known_skip_continuation_and_workspace_filters(
             )
             assert stored == ["Dev_1"]
 
-        # Resume finishes Dev_2 without re-fetching Dev_1.
+        # A failed second slice must still credit Dev_1 to this board.
+        if fail_resume:
+            d2.respond(500)
         await check_sources(ctx, run_id)
         async with factory() as db:
             run = await db.get(DiscoveryRun, uuid.UUID(run_id))
-            assert run.status == "completed"
+            assert run.status == ("partial" if fail_resume else "completed")
+            assert run.report["results"][0]["new"] == (1 if fail_resume else 2)
+            assert sum(row["new"] for row in run.report["results"]) == run.report["new"]
             assert d1.call_count == 1 and d2.call_count == 1
+        if fail_resume:
+            return
 
         # Next run: both IDs are known -> zero detail calls!
         run_id2 = (await client.post("/api/sources/runs")).json()["id"]

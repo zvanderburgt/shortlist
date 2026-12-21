@@ -1,5 +1,7 @@
 import { SettingToggle } from "./SettingToggle";
 import { Matching } from "./Matching";
+import { DiscoveryCoverage } from "./DiscoveryCoverage";
+import { originLabels, ScopeSummary, type RunScope } from "./ScopeSummary";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { Clock } from "lucide-react";
@@ -12,6 +14,7 @@ export type Schedule = {
   timezone: string;
 };
 type Activity = {
+  scope?: RunScope;
   fast_enabled?: boolean;
   allowance?: {
     skip_daily_limits: boolean;
@@ -90,16 +93,20 @@ type Activity = {
             fallback?: string;
             fast_error?: string;
             invalid_streak?: number;
+            review_rejections?: Record<string, number>;
           };
           new: number;
           seen: number;
           boards: number;
+          coverage?: { eligible: number; filtered: number; unassessed: number };
           results: {
             source: string;
             company: string;
-            new: number;
-            seen: number;
-            skipped: number;
+            origin?: keyof typeof originLabels;
+            new?: number;
+            seen?: number;
+            skipped?: number;
+            incomplete?: number;
             expired?: number;
             error?: string;
             excluded?: boolean;
@@ -115,6 +122,137 @@ type Activity = {
     error_code: string | null;
   }>;
 };
+
+type DiscoveryReport = Extract<
+  Activity["runs"][number]["report"],
+  { kind: "discovery" }
+>;
+
+function SourceResults({ report }: { report: DiscoveryReport }) {
+  return (
+    <details>
+      <summary>
+        {report.new} new · {report.seen} found · {report.results.length}/
+        {report.boards} sources reported
+      </summary>
+      {report.results.map((b, i) => (
+        <p key={i} style={{ overflowWrap: "anywhere" }}>
+          {!b.source || b.company === b.source
+            ? b.company
+            : b.company + " · " + b.source}{" "}
+          ·{" "}
+          {b.excluded
+            ? "Excluded at run time"
+            : b.error
+              ? b.error.replaceAll("_", " ")
+              : `${b.new} new of ${b.seen}`}
+          {(b.error || b.excluded) &&
+            !!b.new &&
+            ` · ${b.new} new before interruption`}
+          {!!b.skipped && ` · ${b.skipped} skipped`}
+          {!!b.incomplete && ` · ${b.incomplete} incomplete snippets`}
+          {!!b.expired && ` · ${b.expired} expired`}
+        </p>
+      ))}
+    </details>
+  );
+}
+
+function originSummary(rows: DiscoveryReport["results"]) {
+  const failed = rows.filter((r) => r.error).length;
+  const excluded = rows.filter((r) => r.excluded).length;
+  const successful = rows.filter((r) => !r.error && !r.excluded);
+  const parts = [`${successful.length} succeeded`];
+  if (failed) parts.push(`${failed} failed`);
+  if (excluded) parts.push(`${excluded} excluded`);
+  const partial = rows.reduce(
+    (n, r) => n + (r.error || r.excluded ? (r.new ?? 0) : 0),
+    0,
+  );
+  if (partial) parts.push(`${partial} new before interruption`);
+  const metrics = {
+    new: "new",
+    seen: "found",
+    skipped: "skipped",
+    incomplete: "incomplete snippets",
+  };
+  for (const key of Object.keys(metrics) as (keyof typeof metrics)[]) {
+    if (successful.length && successful.every((r) => r[key] != null)) {
+      const total = successful.reduce((sum, r) => sum + r[key]!, 0);
+      parts.push(`${total} ${metrics[key]}`);
+    }
+  }
+  return parts.join(" · ");
+}
+
+function LatestDiscovery({ runs }: { runs: Activity["runs"] }) {
+  const latest = runs.find(
+    (r) =>
+      r.trigger !== "ranking" &&
+      r.status !== "queued" &&
+      r.status !== "running" &&
+      (r.report?.kind === "discovery"
+        ? !r.report.preview
+        : !r.report && r.status === "failed"),
+  );
+  if (!latest) return null;
+  const report = latest.report?.kind === "discovery" ? latest.report : null;
+  const coverage = report?.coverage;
+  return (
+    <div className="inset setting-group">
+      <div className="spread">
+        <h3>Latest discovery</h3>
+        <small>
+          {latest.trigger === "manual" ? "Manual" : "Scheduled"} ·{" "}
+          {latest.status} · {date(latest.queued_at)}
+        </small>
+      </div>
+      {latest.error_code && (
+        <p className="warning">
+          {errors[latest.error_code] ?? "Search failed. Try again."}
+        </p>
+      )}
+      {report && (
+        <>
+          {Object.entries({
+            ...originLabels,
+            unknown: "Origin not recorded",
+          }).map(([origin, label]) => {
+            const rows = report.results.filter(
+              (r) => (r.origin ?? "unknown") === origin,
+            );
+            return (
+              rows.length > 0 && (
+                <p key={origin}>
+                  {label}: {originSummary(rows)}
+                </p>
+              )
+            );
+          })}
+          <SourceResults report={report} />
+          {report.ranking?.fallback && (
+            <p className="warning">
+              {fallback[report.ranking.fallback] ??
+                "Ranking was incomplete. See Usage for details."}
+            </p>
+          )}
+          {report.results.some((r) => !r.error && !r.excluded) && (
+            <p>
+              Unique available jobs from successful sources, excluding dismissed
+              and handled jobs:{" "}
+              {coverage
+                ? `${coverage.eligible} eligible · ${coverage.filtered} filtered · ${coverage.unassessed} unassessed`
+                : "eligible and filtered counts unknown."}
+            </p>
+          )}
+        </>
+      )}
+      <small>
+        See Usage → Discovery runs for full history and ranking details.
+      </small>
+    </div>
+  );
+}
 
 const clarificationLabels: Record<string, string> = {
   confirm_remote_eligibility: "remote eligibility in Canada",
@@ -152,9 +290,20 @@ const capNames: Record<string, string> = {
   discovery_disabled: "Fast scoring disabled",
 };
 
+const rejectionLabels: Record<string, string> = {
+  empty: "empty review list",
+  malformed: "invalid review fields",
+  job_index: "missing, invalid or duplicate job index",
+  passage: "invalid job description quote",
+  protected: "privacy or content check",
+  claim_index: "invalid verified claim reference",
+  evidence: "invalid verified claim quote",
+  response_format: "unusable response format",
+};
+
 function fastFailure(code: string) {
   if (code === "no_valid_reviews")
-    return "The replies failed validation against the postings and verified claims. Try a different Fast model in Settings.";
+    return "The last reply contained no reviews that passed validation.";
   if (code === "configuration")
     return "Check the Fast model and connection in Settings.";
   if (code === "output_limit") return "Fast reached its response length limit.";
@@ -212,6 +361,17 @@ function RunWarnings({ run }: { run: Activity["runs"][number] }) {
             ` ${capNames[ranking.cap] ?? ranking.cap}.`}
         </p>
       )}
+      {ranking?.review_rejections && (
+        <p>
+          Rejected reviews this run ·{" "}
+          {Object.entries(ranking.review_rejections)
+            .map(
+              ([reason, count]) =>
+                `${rejectionLabels[reason] ?? "other"}: ${count}`,
+            )
+            .join(" · ")}
+        </p>
+      )}
       {report.resume_daily && (
         <p>Daily continuation requested for the next UTC day.</p>
       )}
@@ -236,8 +396,7 @@ function RunWarnings({ run }: { run: Activity["runs"][number] }) {
 const errors: Record<string, string> = {
   stop_requested: "Stopping after the current request…",
   all_failed: "All sources failed. Expand the results for details.",
-  no_enabled_sources:
-    "Enable a source and follow a company if using followed-only mode.",
+  no_enabled_sources: "No targets were available. Check Boards & feeds.",
   worker_interrupted:
     "The worker stopped twice. Check worker health and try again.",
   invalid_settings: "Review your saved sources and try again.",
@@ -413,7 +572,10 @@ function useActivity(
   const [failed, fail] = useState(false);
   const [revision, refresh] = useState(0);
   useEffect(() => {
-    if (!activePanel) return;
+    if (!activePanel) {
+      set(undefined);
+      return;
+    }
     const controller = new AbortController();
     let timer: number;
     async function poll() {
@@ -501,7 +663,12 @@ export function Discovery({
               <h2>Job discovery</h2>
             </div>
             <button
-              disabled={!!active}
+              disabled={
+                !activity ||
+                failed ||
+                !!active ||
+                activity.scope?.targets.every((t) => t.reason !== null)
+              }
               onClick={() =>
                 run("Queueing job discovery", async () => {
                   await api("/sources/runs", undefined, "POST");
@@ -557,6 +724,12 @@ export function Discovery({
               )}
             </div>
           )
+        )}
+        {!failed && activity && (
+          <>
+            <ScopeSummary scope={activity.scope} />
+            <LatestDiscovery runs={activity.runs} />
+          </>
         )}
         <div className="setting-group">
           <p>
@@ -720,8 +893,7 @@ export function Discovery({
             <h3>Board and source schedules</h3>
             <p>
               Boards inherit their source schedule. Sources inherit the default
-              above. Run now checks all enabled selections, including paused
-              schedules.
+              above. Pausing an automatic search does not affect Run now.
             </p>
           </div>
           <label>
@@ -766,6 +938,7 @@ export function DiscoveryRuns({ run }: { run: Run }) {
   return (
     <section className="card stack">
       <h3>Discovery runs</h3>
+      <DiscoveryCoverage />
       {failed && (
         <p role="alert">
           Couldn’t refresh discovery runs.{" "}
@@ -997,29 +1170,7 @@ export function DiscoveryRuns({ run }: { run: Run }) {
             </>
           )}
           {r.trigger === "ranking" ? null : r.report?.kind === "discovery" ? (
-            <details>
-              <summary>
-                {r.report.new} new · {r.report.seen} found ·{" "}
-                {r.report.results.length}/{r.report.boards} sources
-              </summary>
-              {r.report.results.map((b, i) => (
-                <p key={i}>
-                  {b.company === b.source
-                    ? b.source
-                    : b.company + " · " + b.source}{" "}
-                  ·{" "}
-                  {b.excluded
-                    ? "Excluded by current settings"
-                    : b.error
-                      ? b.error.replaceAll("_", " ")
-                      : b.new +
-                        " new of " +
-                        b.seen +
-                        (b.skipped ? " · " + b.skipped + " skipped" : "") +
-                        (b.expired ? " · " + b.expired + " expired" : "")}
-                </p>
-              ))}
-            </details>
+            <SourceResults report={r.report} />
           ) : (
             r.report && (
               <p>

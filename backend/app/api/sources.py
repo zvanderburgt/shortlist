@@ -32,9 +32,10 @@ from app.jobs.discovery import (
     ACTIVE,
     HEALTH_KEY,
     effective_key,
+    profile_rules,
     queue_run,
     schedule_rows,
-    selected,
+    source_scope,
     utc,
 )
 from app.jobs.extraction import DiscoveryScoring, preferences
@@ -47,9 +48,14 @@ router = APIRouter(prefix="/api/sources", tags=["sources"])
 local_router = APIRouter(prefix="/api/sources", tags=["sources"])
 
 
-def view(user: User, overrides) -> Sources:
+async def view(db: AsyncSession, user: User, overrides) -> Sources:
+    prefs = SourceSettings(**(user.discovery_preferences or {}), overrides=overrides)
+    profile = await profile_rules(db, user.id)
+    scope, _ = source_scope(prefs, profile, search_key=bool(user.search_secret))
     return Sources(
-        preferences=SourceSettings(**(user.discovery_preferences or {}), overrides=overrides),
+        preferences=prefs,
+        scope=scope,
+        target_profile=profile,
         catalog=CATALOG,
         hosts=HOSTS,
         search_key=bool(user.search_secret),
@@ -65,7 +71,7 @@ async def sources(
             select(User).where(User.id == user.id).execution_options(populate_existing=True)
         )
     ).one()
-    return view(owner, await schedule_rows(db, owner.id))
+    return await view(db, owner, await schedule_rows(db, owner.id))
 
 
 @router.get("/suggestions")
@@ -127,7 +133,7 @@ async def save_sources(
     owner.discovery_preferences = body.model_copy(
         update={"version": current.version + 1}
     ).model_dump(exclude={"overrides"})
-    result = view(owner, {key: value for key, value in requested.items() if key in valid})
+    result = await view(db, owner, {key: value for key, value in requested.items() if key in valid})
     await db.commit()
     return result
 
@@ -160,9 +166,11 @@ async def activity(
     rows = await schedule_rows(db, owner.id)
     cursors = {target: utc(row.next_at) if row.next_at else None for target, row in rows.items()}
     default = utc(owner.next_discovery_at) if owner.next_discovery_at else None
-    effective = {effective_key(board, rows) for board in selected(prefs)}
+    profile = await profile_rules(db, owner.id)
+    scope, boards = source_scope(prefs, profile, search_key=bool(owner.search_secret))
+    effective = {effective_key(board, rows) for board in boards}
     upcoming = []
-    for key in effective or {None}:
+    for key in effective:
         at = cursors.get(key, default)
         if at:
             zone = rows[key].timezone if key else prefs.schedule.timezone
@@ -219,6 +227,7 @@ async def activity(
         else:
             allowance = await LlmBudgetLedger.discovery_allowance(db, user.id, cfg, scoring)
     return {
+        "scope": scope,
         "fast_enabled": scoring.mode == "fast",
         "allowance": allowance,
         "worker": state,
@@ -325,6 +334,16 @@ async def review_listing(
     return await workspace.decide(db, user.id, listing_id, body.state, body.dismissal)
 
 
+def update_search_key(owner, secret, version=None):
+    # The key and source settings share a revision: either can activate paid searches.
+    prefs = owner.discovery_preferences or {}
+    current = prefs.get("version", 0)
+    if version is not None and current != version:
+        raise HTTPException(409, "Source settings changed. Reopen Sources and try again.")
+    owner.search_secret = secret
+    owner.discovery_preferences = {**prefs, "version": current + 1}
+
+
 @router.put("/search-key")
 async def save_search_key(
     body: search_api.SearchKeyUpdate,
@@ -337,7 +356,7 @@ async def save_search_key(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
-    owner.search_secret = search_api.seal(settings, owner.id, key)
+    update_search_key(owner, search_api.seal(settings, owner.id, key), body.version)
     await db.commit()
     return {"search_key": True}
 
@@ -347,7 +366,7 @@ async def clear_search_key(
     user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
     owner = await db.get(User, user.id, with_for_update=True, populate_existing=True)
-    owner.search_secret = None
+    update_search_key(owner, None)
     await db.commit()
     return {"search_key": False}
 

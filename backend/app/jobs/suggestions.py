@@ -12,14 +12,30 @@ from app.jobs.finder import try_board
 from app.jobs.sources import CATALOG, OPTIONAL_BOARDS, Board, SavedSearch, source_for_url
 
 
+def search_context(rules):
+    modes = rules.get("work_modes", [])
+    mode = modes[0] if len(modes) == 1 else ""
+    locations = rules.get("target_locations", [])
+    remote_ok = rules.get("canada_remote_ok") is not False and (not modes or "remote" in modes)
+    for location in locations:
+        if name_key(location) in {"remote", "remote canada"}:
+            if remote_ok:
+                return "Remote Canada"
+        elif location.strip():
+            return f"{mode} {location}".strip()
+    hometown = rules.get("hometown") if mode != "remote" else None
+    return f"{mode} {hometown or ''}".strip()
+
+
 def role_searches(profile, prefs):
     if not profile or len(prefs.searches) >= 5 or "Google Jobs" in prefs.disabled:
         return []
     seen = {name_key(s.query) for s in prefs.searches if s.country == "ca"}
     suggestions = []
+    context = search_context(profile.preferences_json)
     for reason, roles in (
-        ("Adjacent role", profile.expanded_roles_json.get("adjacent")),
         ("Target role", profile.preferences_json.get("target_roles")),
+        ("Adjacent role", profile.expanded_roles_json.get("adjacent")),
     ):
         if not isinstance(roles, list):
             continue
@@ -30,7 +46,14 @@ def role_searches(profile, prefs):
                 search = SavedSearch(query=role)
             except ValueError:
                 continue
-            seen.add(name_key(role))
+            if context and name_key(context) not in name_key(role):
+                try:
+                    search = SavedSearch(query=f"{role} {context}")
+                except ValueError:
+                    pass  # Keep the role alone if the combined query exceeds JSearch limits.
+            if name_key(search.query) in seen:
+                continue
+            seen.update((name_key(role), name_key(search.query)))
             suggestions.append({"query": search.query, "reason": reason})
             if len(suggestions) == 5:
                 return suggestions

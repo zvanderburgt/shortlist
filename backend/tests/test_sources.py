@@ -1,6 +1,10 @@
+from unittest.mock import AsyncMock
+
 import pytest
 import respx
 
+from app.db.models import CandidateProfile
+from app.jobs.feeds import FEEDS
 from app.jobs.sources import CATALOG, Board, Preferences, SavedSearch, source_of
 from tests.conftest import _make_client_for_user
 
@@ -70,6 +74,67 @@ async def test_private_source_preferences_and_safe_board_links(test_env):
         assert (await client.get(url)).json()["preferences"] == result
         assert (await second.get(url)).json() == initial
         assert not requests.calls
+
+
+async def test_profile_scope_and_catalog_overlap(test_env, monkeypatch):
+    factory, owner, other, settings = test_env
+    monkeypatch.setattr("app.api.sources.worker_status", AsyncMock(return_value="offline"))
+    profile = dict(
+        target_roles=["Engineer"],
+        target_locations=["Ottawa"],
+        hometown="Kanata",
+        work_modes=["remote", "hybrid"],
+        canada_remote_ok=False,
+        commute_radius=25.5,
+        commute_unit="km",
+    )
+    async with factory.begin() as db:
+        db.add(
+            CandidateProfile(
+                user_id=owner.id, version=1, preferences_json={"work_modes": ["remote"]}
+            )
+        )
+        db.add(
+            CandidateProfile(
+                user_id=owner.id, version=2, preferences_json=profile | {"notes": "private"}
+            )
+        )
+        db.add(
+            CandidateProfile(
+                user_id=other.id, version=3, preferences_json={"target_roles": ["Writer"]}
+            )
+        )
+    url = "/api/sources"
+    board = CATALOG[0]
+    search = SavedSearch(query="python")
+    prefs = Preferences(followed=[board], searches=[search], disabled=[FEEDS[0].name])
+    async with _make_client_for_user(factory, owner, settings) as client:
+        saved = (await client.put(url, json=prefs.model_dump())).raise_for_status().json()
+        assert saved == (await client.get(url)).json()
+        assert saved["target_profile"] == profile
+        assert saved["preferences"]["searches"] == [search.model_dump()]
+        assert (await client.get(url + "/runs")).json()["scope"] == saved["scope"]
+        targets = saved["scope"]["targets"]
+        by_url = {t["url"]: t for t in targets}
+        assert len(by_url) == len(targets) == len(CATALOG) + len(FEEDS) + 1
+        assert by_url[board.url] == dict(
+            url=board.url, name=board.name, origin="catalog", reason=None
+        )
+        assert by_url[FEEDS[0].url]["reason"] == "disabled"
+        assert by_url[FEEDS[1].url]["reason"] == "remote_off"
+        assert by_url[search.url] == dict(
+            url=search.url, name=search.name, origin="search", reason="needs_key"
+        )
+
+        changed = saved["preferences"] | {"followed_only": True, "disabled": ["Google Jobs"]}
+        saved = (await client.put(url, json=changed)).raise_for_status().json()
+        by_url = {t["url"]: t for t in saved["scope"]["targets"]}
+        assert by_url[board.url] == dict(
+            url=board.url, name=board.name, origin="followed", reason=None
+        )
+        assert by_url[search.url]["reason"] == "disabled"
+        assert by_url[FEEDS[1].url]["reason"] == "followed_only"
+        assert by_url[CATALOG[1].url]["reason"] == "followed_only"
 
 
 def test_tenant_boards_and_saved_search_validation():

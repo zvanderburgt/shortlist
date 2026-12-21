@@ -22,6 +22,7 @@ EXPIRY_DAYS = 14
 class SearchKeyUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     api_key: SecretStr
+    version: int = 0
 
 
 def validate_key(secret: SecretStr) -> str:
@@ -68,14 +69,15 @@ def parse_search(search: SavedSearch, data, *, now: datetime | None = None):
     rows = _job_rows(data)
     expiry = (now or datetime.now(UTC)) + timedelta(days=EXPIRY_DAYS)
     jobs: dict[str, SourcePosting] = {}
-    skipped = 0
+    skipped = incomplete = 0
     for row in rows:
         if not isinstance(row, dict):
             skipped += 1
             continue
         raw_desc = row.get("job_description")
         if not isinstance(raw_desc, str) or len(plain(raw_desc)) < MIN_DESCRIPTION_CHARS:
-            # Skip incomplete aggregator snippets rather than scoring false zero-overlap rejects.
+            # Expected snippets aren't malformed postings and don't make a run partial.
+            incomplete += 1
             continue
         try:
             raw_id = row.get("job_id")
@@ -118,7 +120,7 @@ def parse_search(search: SavedSearch, data, *, now: datetime | None = None):
             skipped += 1
     if skipped and not jobs:
         raise BoardError("invalid_postings")
-    return jobs, skipped
+    return jobs, skipped, {"incomplete": incomplete}
 
 
 async def _get_json(reader, url: str, api_key: str) -> dict:
