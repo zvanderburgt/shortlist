@@ -19,6 +19,8 @@ Open **Usage → Discovery runs → Export diagnostics** on the affected run. Th
 
 `provider_status: succeeded` means the response passed the outer format check. Look at `validation.valid_reviews`, `rejections`, `invalid_fields` and `quote_issues` to see why individual results were rejected. A review can have several invalid fields. Older workers did not record per-attempt validation, so missing data does not mean zero failures. The export excludes posting text, claims, prompts, replies, credentials and custom model names; timestamps and usage counts are included.
 
+`validation.reason_checks` counts explanations per returned item, not per requested job. Compare their sum with `jobs` to spot extra or missing results. `missing`, `not_text`, `blank` and `too_long` identify unusable explanations. `within_400` and `over_400` distinguish text within the former limit from text of 401–800 characters. Both still need valid citations and must pass privacy checks. Older exports identify the field but not why it failed.
+
 ## Decision after review
 
 Neon, Opus 5.5 and Astra 6.3 independently voted B with conditions. The experimental path ships behind its own Fast consent. Both recall and ranking floors block promotion. The following decisions supersede the draft where they differ.

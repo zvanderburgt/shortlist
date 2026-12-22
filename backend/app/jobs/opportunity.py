@@ -32,13 +32,19 @@ SUSPICIOUS = re.compile(
 MAX_BATCH = 8
 WINDOW = 32
 MIN_SHARED_SAVINGS = 120
+MAX_REASON_CHARS = 800
 
 
 class Recommendation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     index: int = Field(description="Copy this job's zero-based index exactly once.")
     tier: Literal["strong", "good", "stretch", "weak", "unclear"]
-    reason: str = Field(min_length=1, max_length=400)
+    reason: str = Field(
+        min_length=1,
+        max_length=MAX_REASON_CHARS,
+        description="Required plain text. Explain the tier in one short sentence (aim for 200 "
+        "characters). For unclear, state what is unknown. Never return null, a list or an object.",
+    )
     concern: str = Field(max_length=300)
     passage: str = Field(
         min_length=1,
@@ -56,12 +62,30 @@ class Recommendation(BaseModel):
     )
 
 
+def reason_check(item):
+    # Count every returned item, including extra results, without retaining its text.
+    if not isinstance(item, dict) or "reason" not in item:
+        return "missing"
+    text = item["reason"]
+    if not isinstance(text, str):
+        return "not_text"
+    if not text.strip():
+        return "blank"
+    if len(text) > MAX_REASON_CHARS:
+        return "too_long"
+    return "over_400" if len(text) > 400 else "within_400"
+
+
 class Reviews(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    reviews: list[Recommendation] = Field(max_length=MAX_BATCH)
+    reviews: list[Recommendation] = Field(
+        max_length=MAX_BATCH,
+        description="Exactly one review per job index, not one per evidence claim.",
+    )
 
     _malformed: set[int | None] = PrivateAttr(default_factory=set)
     _invalid_fields: Counter = PrivateAttr(default_factory=Counter)
+    _reason_checks: Counter = PrivateAttr(default_factory=Counter)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -85,6 +109,7 @@ class Reviews(BaseModel):
         result = handler({**data, "reviews": [item for item in parsed if item.index not in bad]})
         result._malformed = bad
         result._invalid_fields = fields
+        result._reason_checks = Counter(map(reason_check, values))
         return result
 
 
@@ -663,6 +688,7 @@ async def run(
                         valid_reviews=len(results),
                         rejections=dict(Counter(rejected.values())),
                         invalid_fields=dict(reply._invalid_fields),
+                        reason_checks=dict(reply._reason_checks),
                         quote_issues=quote_issues(reply.reviews, rejected, jobs, evidence),
                     )
             available = {

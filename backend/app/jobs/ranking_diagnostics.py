@@ -109,6 +109,11 @@ def attempt_summary(row):
                 d.get("quote_issues", {}), ("short_or_empty", "spacing", "case", "not_found")
             ),
         }
+        if "reason_checks" in d:
+            result["validation"]["reason_checks"] = counts(
+                d["reason_checks"],
+                ("missing", "not_text", "blank", "too_long", "over_400", "within_400"),
+            )
     return result
 
 

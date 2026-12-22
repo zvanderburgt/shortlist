@@ -78,6 +78,41 @@ def test_citation_binding_and_no_cross_posting_evidence():
     assert valid(review(0, tier="weak", claim=-1, evidence=""))
 
 
+def test_long_reasons_still_need_valid_citations_and_safe_text():
+    reason = "Relevant engineering experience. " * 15
+    item = dict(
+        tier="good",
+        reason=reason,
+        concern="Check SDKs",
+        passage="GraphQL",
+        claim=0,
+        evidence="TypeScript",
+    )
+    rows = [
+        item,
+        dict(item, reason=reason + "hidden@example.org"),
+        dict(item, passage="invented"),
+        dict(item, reason="x" * 801),
+        dict(item, reason=None),
+        dict(item, reason="  "),
+        {k: v for k, v in item.items() if k != "reason"},
+    ]
+    parsed = opportunity.Reviews.model_validate(
+        {"reviews": [dict(row, index=i) for i, row in enumerate(rows)]}
+    )
+    assert parsed._reason_checks == {
+        "over_400": 3,
+        "too_long": 1,
+        "not_text": 1,
+        "blank": 1,
+        "missing": 1,
+    }
+    results = opportunity.validated(
+        parsed.reviews, [{"description": CORE}] * len(rows), [("ref", CLAIM)], set(), []
+    )
+    assert set(results) == {0} and results[0]["reason"] == reason
+
+
 async def seed(factory, owner, n=2):
     async with factory.begin() as db:
         for text, verified in [
@@ -834,7 +869,7 @@ async def test_ranking_diagnostics_separate_provider_success_from_validation(tes
         items = json.loads(message["content"])["reviews"]
         items[0]["passage"] = "GraphQL  or REST"
         items[1]["evidence"] = "typescript"
-        items[2].update(tier="invalid", private_message="do not export")
+        items[2].update(tier="invalid", reason=None, private_message="do not export")
         message["content"] = json.dumps({"reviews": items})
         return httpx.Response(200, json=data)
 
@@ -856,7 +891,8 @@ async def test_ranking_diagnostics_separate_provider_success_from_validation(tes
             "depth": "initial",
             "jobs": 3,
             "valid_reviews": 0,
-            "invalid_fields": {"tier": 1, "other": 1},
+            "invalid_fields": {"tier": 1, "reason": 1, "other": 1},
+            "reason_checks": {"within_400": 2, "not_text": 1},
             "rejections": {"passage": 1, "evidence": 1, "malformed": 1},
             "quote_issues": {"spacing": 1, "case": 1},
         }
