@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ProfilePage } from "./Profile";
+import { references } from "./SupportingImport";
 import { Claim, Data } from "./api";
 
 afterEach(() => {
@@ -130,6 +131,71 @@ it("keeps role context when filtered and confirms only that project's drafts", a
     claim_ids: [project.id, stack.id],
     verified: true,
   });
+});
+
+it("only resolves unambiguous wiki references within the batch", () => {
+  expect(
+    references("[[API#notes|details]] [[API]] [[Other]] [[../Private]]", [
+      "api.md",
+      "Other.md",
+      "Other.txt",
+      "Private.md",
+    ]),
+  ).toEqual([
+    "API · selected",
+    "Other · ambiguous",
+    "../Private · not supplied",
+  ]);
+});
+
+it("requires excerpt selection and explicit confirmation before saving support", async () => {
+  const text = "Managed supplier accounts";
+  const { user, calls } = setup([role], {
+    "/api/support/preview": { text, masked: 0 },
+    "/api/support/review": {
+      digest: "digest",
+      candidates: [{ text, relation: "new", related: null }],
+    },
+    "/api/support/accept": [
+      { ...role, id: "fact", kind: "bullet", claim_text: text },
+    ],
+  });
+  await user.click(screen.getByText("Attach documents"));
+  await user.type(screen.getByLabelText("Or paste project notes"), text);
+  await user.click(screen.getByText("Check for sensitive details"));
+  await user.click(await screen.findByText("Compare with experience"));
+  await user.click(await screen.findByLabelText(/New fact/));
+  const save = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Save selected excerpts",
+  });
+  expect(save.disabled).toBe(true);
+  await user.click(screen.getByLabelText(/I reviewed these excerpts/));
+  await user.click(save);
+  expect(calls.at(-1)?.body).toMatchObject({
+    scope_id: "role",
+    confirmed: true,
+    selected: [0],
+    digest: "digest",
+  });
+});
+
+it("reviews multiple facts locally before one scoped confirmation", async () => {
+  const { user, calls } = setup([role], { "/api/claims/role/answers": [role] });
+  await user.click(screen.getByText("Strengthen this role"));
+  await user.type(
+    screen.getByLabelText(/personally responsible/),
+    "Managed accounts. Trained staff.",
+  );
+  await user.click(screen.getByText("Review facts"));
+  expect(calls).toHaveLength(0);
+  await user.click(screen.getByText("Confirm facts"));
+  expect(calls[0].body).toMatchObject({
+    topic: "ownership",
+    state: "answered",
+    facts: ["Managed accounts.", "Trained staff."],
+    use: "private",
+  });
+  expect(await screen.findByText(/Question 2 of/)).toBeTruthy();
 });
 
 it("adds a missing stack under its project as a draft", async () => {

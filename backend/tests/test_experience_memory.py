@@ -1,0 +1,136 @@
+from sqlalchemy import select
+
+from app.api.variants import library
+from app.db.models import LlmRun
+from app.resume.experience import evidence
+from tests.test_variants import completion
+from tests.test_variants import setup as setup
+
+
+async def test_questions_are_scoped_reversible_and_private(setup):
+    client, other, job, route, _ = setup
+    url = "/api/claims/real/answers"
+    response = dict(topic="operations", state="denied", phrase="formal on-call")
+    assert (await other.put(url, json=response)).status_code == 404
+    assert (await client.put(url, json=response)).status_code == 200
+    assert (await client.put(url, json=response)).status_code == 409
+    route.mock(
+        return_value=completion(
+            selected_claim_ids=["real", "different"],
+            follow_ups=[dict(source_id=k, topic="operations") for k in ("real", "different")],
+        )
+    )
+    export = (await client.post(job + "/tailor")).json()
+    assert export["validation_report_json"]["follow_ups"] == [
+        dict(source_id="different", topic="operations")
+    ]
+    assert "formal on-call" not in str(export) + str(route.calls[-1].request.content)
+    assert (await client.put(url, json=dict(topic="operations", state="reset"))).status_code == 200
+    revision = await client.post(
+        f"/api/variants/{export['id']}/render", json={"selected_claim_ids": ["real"]}
+    )
+    assert revision.status_code == 201
+    assert (
+        len((await client.post(job + "/tailor")).json()["validation_report_json"]["follow_ups"])
+        == 2
+    )
+
+
+async def test_own_facts_with_scoped_permissions(setup, test_env):
+    client, _, job, route, doc = setup
+    factory, user, *_ = test_env
+    heading = (
+        await client.post(
+            "/api/claims",
+            json=dict(
+                category="role",
+                kind="heading",
+                claim_text="Engineer",
+                employer_or_context="Studio",
+                source_doc_id=doc,
+                verified_by_user=True,
+            ),
+        )
+    ).json()
+    url = "/api/claims/" + heading["id"]
+    result = await client.put(
+        url + "/answers",
+        json=dict(
+            topic="operations",
+            state="answered",
+            facts=["Provided production support", "Maintained databases"],
+            use="resume",
+            updated_at=heading["updated_at"],
+        ),
+    )
+    assert result.status_code == 200, result.text
+    parent, first, second = result.json()
+    assert first["source_doc_id"] is None and first["provenance"] == "owner"
+    assert first["parent_id"] == heading["id"]
+    assert (await client.delete(url)).status_code == 409
+    skip = dict(topic="methods", state="skipped")
+    assert (
+        await client.put(url + "/answers", json=dict(skip, updated_at=parent["updated_at"]))
+    ).status_code == 200
+    assert (await client.put(f"/api/claims/{first['id']}/answers", json=skip)).status_code == 422
+    async with factory() as db:
+        assert first["id"] in (await library(db, user.id))[0]
+    for use, visible in [
+        ("local", [True, False, False]),
+        ("private", [False] * 3),
+        ("matching", [True, True, False]),
+        ("resume", [True] * 3),
+    ]:
+        saved = await client.put(url + "/permissions", json=dict(use=use, excluded=["databases"]))
+        assert saved.status_code == 200
+        async with factory() as db:
+            for purpose, expected in zip(("local", "matching", "resume"), visible, strict=True):
+                ids = {c.id for c in await evidence(db, user.id, purpose)}
+                assert (first["id"] in ids) == expected and second["id"] not in ids
+    assert (
+        await client.put(
+            url + "/permissions",
+            json=dict(use="private", excluded=[], updated_at=parent["updated_at"]),
+        )
+    ).status_code == 409
+    assert not route.called
+
+
+async def test_standalone_answer_inherits_wording_restrictions(setup):
+    client, _, job, route, _ = setup
+    response = await client.put(
+        "/api/claims/real/answers",
+        json=dict(topic="methods", state="answered", use="resume", facts=["Built internal APIs"]),
+    )
+    fact = response.json()[1]["id"]
+    assert (
+        await client.put(
+            "/api/claims/real/permissions", json=dict(use="resume", excluded=["Built APIs"])
+        )
+    ).status_code == 200
+    route.mock(
+        return_value=completion(
+            selected_claim_ids=[fact],
+            suggestions=[dict(kind="bullet", source_ids=[fact], text="Built APIs")],
+        )
+    )
+    export = (await client.post(job + "/tailor")).json()
+    assert export["validation_report_json"]["suggestions"] == []
+    assert "Built internal APIs" in export["rendered_markdown"]
+
+
+async def test_revocation_stops_repair(setup, test_env):
+    client, _, job, route, _ = setup
+
+    async def revoke(request):
+        saved = await client.put(
+            "/api/claims/real/permissions", json=dict(use="private", excluded=[])
+        )
+        assert saved.status_code == 200
+        return completion(selected_claim_ids=[])
+
+    route.mock(side_effect=revoke)
+    assert (await client.post(job + "/tailor")).status_code == 409
+    assert route.call_count == 1
+    async with test_env[0]() as db:
+        assert (await db.scalars(select(LlmRun))).one().status != "pending"

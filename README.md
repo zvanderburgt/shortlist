@@ -878,6 +878,21 @@ The minimum fit filter and digest use Strong 100, Good 75, Stretch 50, Unclear
 reviews replace initial results. Application scoring and tailoring continue
 to use the original posting. See the [plan and evaluation](docs/opportunity-ranking.md).
 
+#### Compare description formats (optional)
+
+With Fast opportunity review enabled, turn on **Settings → Search & schedules →
+Discovery scoring → Compare description formats**, then **Save scoring**. This
+is off by default. It affects future eligible batches, not cached results.
+Use a normal discovery run with new postings. In **Usage → Discovery runs**,
+open **Compression comparison** on the finished run or **Export diagnostics**.
+
+The comparison sends each eligible batch in only one format: ordinary compressed
+descriptions or the same descriptions with exact repeated passages shared.
+It balances formats by batch size. Solo retries and full reviews don't qualify.
+Ordinary batches can use more tokens and cost more. Your configured limits and
+normal retry policy still apply. Turn the option off and save to return to
+normal automatic sharing.
+
 #### Match transferable skills with Fast
 
 Enable **Discovery scoring → Related experience → Match transferable skills
@@ -1371,6 +1386,31 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
   the requested minimum. Unknown factors and empty skill lists get half credit.
   Inspect `score.breakdown_json` for evidence IDs, gaps, unknowns and points.
 
+## Link supporting project documents
+
+Start by importing your resume and confirming a role or project. In **Experience & Skills**,
+choose **Attach documents** on that entry, or **Import supporting documents** to choose
+where each file belongs. For a career notebook, select the Markdown master together
+with the supporting notes. Shortlist reports `[[note#section|alias]]` links by filename
+within this selection only; ambiguous and missing names are never fetched. Review
+one file and one role/project at a time. You can skip a master used only as an index.
+
+Choose up to 20 PDF, DOCX, UTF-8 Markdown or text files (5 MiB each, 200,000
+characters combined), or paste notes. Remove confidential material before upload.
+This separate workflow uses the Shortlist server, not an AI provider. Local checks
+mask recognizable contact details, internal addresses and credential-like lines;
+review the source label and redacted text yourself. Do not treat a project feature
+as personal work unless you can confirm your contribution.
+
+Compare complete lines against existing details. Matching is literal with word
+and number heuristics, not a semantic audit. Resolve disagreements manually;
+no existing wording is replaced. Select and confirm only accurate excerpts.
+The profile keeps the approved excerpt, label, source date, link time and reviewed
+text fingerprint, not the entire file. New facts are private until changed under
+**Use & limits**. Existing facts keep their permissions. **Supporting excerpts**
+shows citations and lets you unlink them individually. Removing the last link to
+a document-only fact returns it to private review. Earlier snapshots are unchanged.
+
 ## Build a tailored resume
 
 Confirm the master resume and any skill uploads, then verify the details in
@@ -1393,10 +1433,32 @@ one-time approval. Editing only the header preserves text confirmation.
 
 **Build resume** uses the Deep model and can incur provider charges. It receives
 the scrubbed posting and a bounded set of relevant verified experience and skill
-records. Check unusual identifiers before confirming uploads. The model selects
-IDs only. The server copies the original wording and preserves role and project
-relationships. It prioritizes a verified degree, relevant skills and experience
-across roles before adding supporting stacks when space permits. Private coverage
+records. Check unusual identifiers before confirming uploads. The model ranks
+records and may propose a short summary, condensed bullets and up to three
+project questions. The first export uses original wording. In **Review selection**,
+compare suggestions with the cited originals, approve accurate changes and save a
+new version. The server checks source availability, vocabulary, numbers and privacy
+again. These checks cannot prove meaning: check units, ownership and qualifiers.
+Saving an edited version does not call the model. For more detail, open
+**Strengthen your evidence for this job**. Rebuild to use newly confirmed facts.
+
+In **Experience & Skills**, choose **Strengthen my profile** or **Strengthen this
+role/project** for up to three optional questions. No extra model call is made:
+Shortlist proposes one fact per line by splitting sentences locally. Check the
+split, edit the wording and confirm only accurate facts. They are stored as
+owner statements, not as text extracted from a previous upload. If limiting
+resume sources, allow manual facts and the file supplying the verified heading.
+
+Answers default to private. **Use & limits** controls future local matching,
+AI matching and resume use in increasing order. The most restrictive ancestor
+wins. Reopen skipped, unknown or denied questions here on any device. Reopening
+does not erase existing facts. Denials and excluded phrases are literal filters
+within this entry and its descendants, not semantic checks across other records.
+Existing snapshots and previously submitted requests cannot be recalled.
+Apply migration `0025_experience_memory` before deploying; downgrading drops
+permissions and interview history, so back up first and do not serve downgraded
+data without reviewing disclosure settings.
+Never paste confidential project notes or prior applications as evidence. Private coverage
 notes compare the posting’s extracted requirements with current eligible evidence
 and the saved selection. They are recalculated on revision. A missing phrase
 can reflect a wording difference. Review compound requirements yourself.
@@ -1419,7 +1481,9 @@ curl -fsS "$api/jobs/$id/variants" | jq .
 curl -fsS "$api/variants/$variant" | jq .validation_report_json.choices
 ~~~
 
-To revise a v4 export locally, POST a JSON object containing an ordered
+For v5, include `approved_suggestions` as zero-based indices into that version’s
+`validation_report_json.suggestions`. Omission restores original wording.
+To revise a v4 or v5 export locally, POST a JSON object containing an ordered
 `selected_claim_ids` array and optional `contact_source_doc_id` to
 `/api/variants/{variant_id}/render`. Omitting the header produces a contact-free
 copy. Use the IDs from the saved choices. Include an experience bullet for each

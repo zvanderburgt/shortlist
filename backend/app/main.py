@@ -29,6 +29,7 @@ from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
 from app.api.sources import local_router as local_sources
 from app.api.sources import router as sources_router
+from app.api.support import router as support_router
 from app.api.upgrade import router as upgrade_router
 from app.api.uploads import router as uploads_router
 from app.api.variants import router as variants_router
@@ -171,6 +172,7 @@ def create_app() -> FastAPI:
     for router in (
         intake_router,
         uploads_router,
+        support_router,
         jobs_router,
         profile_router,
         sources_router,

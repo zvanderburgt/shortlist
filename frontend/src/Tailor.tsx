@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { answered, EvidenceQuestion } from "./EvidenceQuestion";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { ArrowRight, Download, Printer } from "lucide-react";
 import {
   api,
+  Claim,
   Data,
   date,
   docName,
@@ -58,6 +60,7 @@ function Export({ variant }: { variant: Variant }) {
 }
 
 export function Tailor({
+  updateClaims,
   data,
   job,
   run,
@@ -69,6 +72,7 @@ export function Tailor({
   built,
   consume,
 }: {
+  updateClaims: (claims: Claim[]) => void;
   building: boolean;
   built?: Variant;
   consume: () => void;
@@ -89,7 +93,13 @@ export function Tailor({
     [variant, setVariant] = useState<Variant>();
   const [ids, select] = useState<string[]>([]),
     [contact, setContact] = useState("");
+  const [approved, approve] = useState<number[]>([]);
   const report = variant?.validation_report_json;
+  const suggestions = report?.suggestions ?? [];
+  const applicable = approved
+    .filter((i) => suggestions[i]?.source_ids.every((id) => ids.includes(id)))
+    .sort((a, b) => a - b);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const choices = report?.choices ?? [];
   const saved = variant?.tailoring_plan_json?.selected_claim_ids ?? [];
   const contacts = data.docs.filter((d) => d.confirmed_at && d.has_contact);
@@ -101,9 +111,43 @@ export function Tailor({
     !availableContact(report.contact_source_doc_id),
   );
   const dirty =
+    applicable.join() !== (report?.approved_suggestions ?? []).join() ||
     ids.join() !== saved.join() ||
     activeContact !== availableContact(report?.contact_source_doc_id);
   const byId = new Map(choices.map((c) => [c.id, c]));
+  const [notice, setNotice] = useState("");
+  function questionScope(id: string) {
+    const originals = byId.get(id)?.originals;
+    const source = originals?.[1] ?? originals?.[0];
+    const claim = data.claims.find((c) => c.id === source?.id);
+    return claim?.experience?.anchor
+      ? data.claims.find(
+          (c) => c.id === claim.experience?.anchor && c.verified_by_user,
+        )
+      : claim;
+  }
+  const questions = (report?.follow_ups ?? []).filter(
+    ({ source_id, topic }) =>
+      questionScope(source_id) &&
+      !answered(questionScope(source_id)!, topic, data.claims) &&
+      byId
+        .get(source_id)
+        ?.originals.every((source) =>
+          data.claims.some(
+            (c) =>
+              c.id === source.id &&
+              c.verified_by_user &&
+              c.parent_id === source.parent_id &&
+              c.claim_text === source.claim_text &&
+              c.employer_or_context === source.employer_or_context &&
+              c.date_range === source.date_range &&
+              c.source_doc_id === source.source_doc_id,
+          ),
+        ),
+  );
+  const pending = questions.some(({ source_id, topic }) =>
+    Boolean(answers[source_id + ":" + topic]),
+  );
   const selected = ids.map((id) => byId.get(id)!);
   const supported = new Set(selected.flatMap((c) => c.supports));
   const ordered = [...selected, ...choices.filter((c) => !ids.includes(c.id))];
@@ -122,9 +166,14 @@ export function Tailor({
     [next[i], next[other]] = [next[other], next[i]];
     select(next);
   }
-  useUnsaved(dirty);
-  useEffect(() => retainDraft(job, dirty), [retainDraft, job, dirty]);
+  useUnsaved(dirty || pending);
+  useEffect(
+    () => retainDraft(job, dirty || pending),
+    [retainDraft, job, dirty, pending],
+  );
   function open(v?: Variant) {
+    setNotice("");
+    approve(v?.validation_report_json.approved_suggestions ?? []);
     setVariant(v);
     select(v?.tailoring_plan_json?.selected_claim_ids ?? []);
     setContact(v?.validation_report_json.contact_source_doc_id ?? "");
@@ -165,12 +214,23 @@ export function Tailor({
   }, [active, job, attempt, building]);
   useEffect(() => {
     if (built) {
+      setAnswers({});
       store(built);
       consume();
     }
   }, [built]);
   function canReplace() {
-    return !dirty || window.confirm("Discard the current export selections?");
+    if (
+      pending &&
+      !window.confirm("Discard unsaved evidence answers and selection changes?")
+    )
+      return false;
+    setAnswers({});
+    return (
+      pending ||
+      !dirty ||
+      window.confirm("Discard the current export selections?")
+    );
   }
   function store(v: Variant) {
     markBuilt(v.job_id);
@@ -202,9 +262,27 @@ export function Tailor({
           <>
             <p>
               {verified
-                ? "The deep model ranks verified experience and skills against the posting. Your wording stays intact. Contact details stay local."
+                ? "The deep model ranks verified evidence and suggests wording. Only wording you approve replaces your originals. Contact details stay local."
                 : "Confirm an experience bullet in Experience to build a resume."}
             </p>
+            {verified &&
+              !contacts.length &&
+              data.profile.preferences.resume_contact !== "" && (
+                <p className="warning">
+                  Without an approved contact header, the resume will have no
+                  name or contact details. Review the local header in Add
+                  Experience.
+                </p>
+              )}
+            {data.claims.some((c) => c.category === "education") &&
+              !data.claims.some(
+                (c) => c.category === "education" && c.verified_by_user,
+              ) && (
+                <p className="warning">
+                  Education is unconfirmed. Review it in Experience &amp; Skills
+                  before building if you want it included.
+                </p>
+              )}
             <div className="spread">
               <button
                 disabled={!verified || historyState === "loading"}
@@ -280,7 +358,11 @@ export function Tailor({
               <p>
                 Matches use verified evidence and skill aliases. Check wording
                 for requirements with no direct match. “Not shown” means the
-                evidence is available but omitted from this version.
+                evidence is available but omitted from this version. Use Review
+                selection to include it. For missing evidence, ask: which
+                project demonstrates this, what did I do, and how did I verify
+                the result? Add a detail under that project in Experience &amp;
+                Skills, confirm it, then build again. Leave genuine gaps blank.
               </p>
               {variant.gap_flags_json.map((g, i) => (
                 <p key={i}>{readable(g)}</p>
@@ -318,13 +400,109 @@ export function Tailor({
                           : "Review the local contact header in Add Experience and save it for export."}
                       </p>
                     )}
-                  <details className="card" key={variant.id}>
+                  {report.check_print_fit && (
+                    <p className="warning">
+                      This version may exceed one page. Check print preview or
+                      remove lower-priority details.
+                    </p>
+                  )}
+                  <span role="status">{notice}</span>
+                  {!!questions.length && (
+                    <details className="card" key={variant.id + ":questions"}>
+                      <summary>Strengthen your evidence for this job</summary>
+                      {questions.slice(0, 1).map(({ source_id, topic }) => {
+                        const key = source_id + ":" + topic;
+                        const source = byId.get(source_id)?.originals[0];
+                        return (
+                          source && (
+                            <EvidenceQuestion
+                              key={source_id + topic}
+                              source={source}
+                              topic={topic}
+                              scope={questionScope(source_id)!}
+                              update={updateClaims}
+                              done={(state, use) =>
+                                setNotice(
+                                  state === "answered" && use !== "resume"
+                                    ? "Saved outside resumes. Change Use & limits in Experience & Skills to include these facts."
+                                    : "Answer saved. Rebuild to use eligible facts. Manage decisions in Experience & Skills.",
+                                )
+                              }
+                              answer={answers[key] ?? ""}
+                              setAnswer={(value) =>
+                                setAnswers((old) => ({ ...old, [key]: value }))
+                              }
+                              run={run}
+                            />
+                          )
+                        );
+                      })}
+                    </details>
+                  )}
+                  <details
+                    className="card"
+                    key={variant.id}
+                    open={
+                      !!suggestions.length &&
+                      !variant.tailoring_plan_json?.parent_id
+                    }
+                  >
                     <summary>Review selection · {ids.length} included</summary>
                     <div className="stack">
                       <p>
                         Choose verified details and move bullets within a role.
                         Saving creates a new version without using AI.
                       </p>
+                      {!!suggestions.length && (
+                        <section className="stack">
+                          <h3>Review proposed wording</h3>
+                          <p>
+                            Check meaning, ownership and numbers against each
+                            source. Only approve accurate wording. Unchecked
+                            items use the original selection.
+                          </p>
+                          {suggestions.map((s, i) => (
+                            <div className="inset stack" key={i}>
+                              <strong>
+                                {s.kind === "summary"
+                                  ? "Professional summary"
+                                  : "Condensed bullet"}
+                              </strong>
+                              {s.source_ids.map((id) => {
+                                const c = byId.get(id)!.originals[0];
+                                return (
+                                  <small key={id}>
+                                    {c.employer_or_context} · {c.claim_text}
+                                  </small>
+                                );
+                              })}
+                              <p>{s.text}</p>
+                              <label className="check">
+                                <input
+                                  type="checkbox"
+                                  checked={applicable.includes(i)}
+                                  disabled={
+                                    !s.source_ids.every((id) =>
+                                      ids.includes(id),
+                                    )
+                                  }
+                                  onChange={(e) =>
+                                    approve(
+                                      e.target.checked
+                                        ? [
+                                            ...approved.filter((n) => n !== i),
+                                            i,
+                                          ]
+                                        : approved.filter((n) => n !== i),
+                                    )
+                                  }
+                                />
+                                Approve this {s.kind}
+                              </label>
+                            </div>
+                          ))}
+                        </section>
+                      )}
                       {!!report.skipped && (
                         <p>
                           {report.skipped} verified entries excluded by source,
@@ -433,6 +611,9 @@ export function Tailor({
                                   "/variants/" + variant.id + "/render",
                                   {
                                     selected_claim_ids: ids,
+                                    ...(suggestions.length && {
+                                      approved_suggestions: applicable,
+                                    }),
                                     contact_source_doc_id:
                                       activeContact || null,
                                   },

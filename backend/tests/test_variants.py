@@ -98,6 +98,92 @@ async def setup(test_env):
         yield client, second, f"/api/jobs/{job.id}", route, doc.json()["source_doc_id"]
 
 
+async def test_only_reviewed_source_bound_wording_reaches_export(setup):
+    client, _, job, route, _ = setup
+    bullet = dict(kind="bullet", source_ids=["real"], text="Built Postgres APIs.")
+    summary = dict(kind="summary", source_ids=["real"], text="Postgres APIs.")
+    route.mock(
+        return_value=completion(
+            selected_claim_ids=["real"],
+            suggestions=[
+                dict(bullet, text="Built Rust APIs."),
+                dict(bullet, text="Built APIs for 9 users."),
+                dict(summary, source_ids=["foreign"]),
+                bullet,
+                summary,
+            ],
+            follow_ups=[dict(source_id=k, topic="validation") for k in ("real", "draft")],
+        )
+    )
+    draft = (await client.post(job + "/tailor")).json()
+    report = draft["validation_report_json"]
+    assert report["suggestions"] == [bullet, summary]
+    assert report["follow_ups"] == [dict(source_id="real", topic="validation")]
+    assert ORIGINAL in draft["rendered_markdown"] and "## Summary" not in draft["rendered_markdown"]
+    path = "/api/variants/" + draft["id"] + "/render"
+    for ids, approvals in [(["different"], [1]), (["real"], [2]), (["real"], [0, 0])]:
+        assert (
+            await client.post(
+                path, json=dict(selected_claim_ids=ids, approved_suggestions=approvals)
+            )
+        ).status_code == 409
+    result = (
+        await client.post(path, json=dict(selected_claim_ids=["real"], approved_suggestions=[0, 1]))
+    ).json()
+    for output in (result["rendered_markdown"], result["rendered_html"]):
+        assert bullet["text"] in output and summary["text"] in output and ORIGINAL not in output
+    deselected = (await client.post(path, json={"selected_claim_ids": ["different"]})).json()
+    assert deselected["validation_report_json"]["suggestions"] == [bullet, summary]
+    assert (
+        await client.post(
+            path, json=dict(selected_claim_ids=["real"], approved_suggestions=[False])
+        )
+    ).status_code == 422
+    assert route.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "source, fragment",
+    [
+        ("Achieved a 0.5% reduction in errors", "5% reduction in errors"),
+        ("Served 1,500 users", "500 users"),
+        ("Reduced latency 40% for two services", "Reduced latency 40%"),
+    ],
+)
+def test_quantities_require_complete_source_sentences(source, fragment):
+    from app.resume.writing import grounded_sentence
+
+    assert not grounded_sentence(fragment, source)
+    assert grounded_sentence(source, source + ".")
+
+
+def test_proposals_cannot_pool_facts_or_remove_qualifiers():
+    from app.resume.writing import Suggestion, supported
+
+    rows = {
+        k: {"originals": [{"claim_text": text}]}
+        for k, text in {
+            "cli": "Built Rust CLI used by four analysts.",
+            "db": "Maintained Postgres APIs serving 2,000 merchants.",
+            "billing": "Helped migrate billing; did not lead the rollout.",
+            "time": "Saved 20 hours per week.",
+        }.items()
+    }
+    for text in ("Built Postgres APIs in Rust.", "Did lead the rollout.", "Saved 20 %.", "..."):
+        assert not supported(Suggestion(kind="summary", source_ids=list(rows), text=text), rows, [])
+
+
+async def test_follow_up_requires_exportable_evidence(setup):
+    client, *_ = setup
+    body = dict(category="project", employer_or_context="Studio", verified_by_user=True)
+    for text, status in [("Private alex@example.test", 422), ("Tested API responses", 201)]:
+        result = await client.post("/api/claims?for_resume=true", json=dict(body, claim_text=text))
+        assert result.status_code == status
+    assert not any(
+        c["claim_text"].startswith("Private ") for c in (await client.get("/api/claims")).json()
+    )
+
+
 async def test_review_and_immutable_exports(setup, test_env):
     client, second, job, route, doc = setup
     factory, _, _, settings = test_env
@@ -113,7 +199,7 @@ async def test_review_and_immutable_exports(setup, test_env):
     draft = response.json()
     assert draft["version_num"] == 1 and draft["profile_version"] == 2
     assert draft["kind"] == "export" and draft["rendered_markdown"]
-    assert draft["prompt_hash"] == load_prompt("tailor_resume", "v4").prompt_hash
+    assert draft["prompt_hash"] == load_prompt("tailor_resume", "v5").prompt_hash
     async with factory() as db:
         run = (await db.scalars(select(LlmRun))).one()
         assert run.prompt_hash == draft["prompt_hash"] and run.task_type == "tailor_resume"

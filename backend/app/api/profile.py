@@ -12,13 +12,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
-from app.db.models import CandidateProfile, CriteriaPreset, ProfileClaim, User
+from app.db.models import CandidateProfile, CriteriaPreset, User
 from app.db.session import get_db
 from app.jobs import simulation
 from app.jobs.commute import CITIES
 from app.jobs.criteria import SOFTWARE, Criteria, PresetUpdate, PresetView, PresetWrite, name_key
 from app.jobs.decisions import evaluate, known_skills
 from app.jobs.schemas import ManualJob
+from app.resume.experience import evidence as experience_evidence
 from app.resume.schemas import (
     CandidateProfileResponse,
     CandidateProfileUpdateRequest,
@@ -219,10 +220,8 @@ async def preview_criteria(
         .limit(1)
     )
     prefs = ProfilePreferencesSchema.model_validate(profile.preferences_json if profile else {})
-    claims = await db.scalars(
-        select(ProfileClaim.claim_text).where(
-            ProfileClaim.user_id == user.id, ProfileClaim.verified_by_user.is_(True)
-        )
+    claims = await experience_evidence(db, user.id)
+    evidence = known_skills(
+        [c.claim_text for c in claims], profile.skill_aliases_json if profile else {}
     )
-    evidence = known_skills(list(claims), profile.skill_aliases_json if profile else {})
     return evaluate(body.posting, body.criteria, prefs, evidence, datetime.now(UTC).date())

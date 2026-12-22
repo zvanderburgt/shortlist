@@ -153,6 +153,9 @@ def add_attempt(groups, attempt, cost):
     batch = None if not jobs else "solo" if jobs == 1 else "multi"
     dimensions = {k: attempt.get(k) for k in ("task", "prompt_version", "format_revision", "depth")}
     dimensions["batch"] = batch
+    # Ordinary comparison controls must never include batches ineligible for sharing.
+    if arm := attempt.get("compression_arm"):
+        dimensions.update(compression_arm=arm, batch_size=jobs)
     key = tuple(dimensions.values())
     if key not in groups:
         group = dimensions
@@ -298,6 +301,8 @@ async def export(db, run):
         summary["fast_error"] = (
             code if code in ("no_valid_reviews", "configuration") else failure_code(code)
         )
+    if ranking.get("compare_shared_passages") is True:
+        summary["compare_shared_passages"] = True
     if "review_rejections" in ranking:
         summary["review_rejections"] = counts(ranking["review_rejections"], REJECTIONS)
 

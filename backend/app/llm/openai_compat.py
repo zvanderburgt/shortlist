@@ -21,7 +21,7 @@ from app.config import DEFAULT_CLAIM_RESERVATION, Settings
 from app.llm import codex, plan
 from app.llm.catalog import high_claim_limits, is_go_deepseek_flash, provider
 from app.llm.diagnostics import counters, read_completion
-from app.llm.errors import LLMRequestError, StructuredOutputError
+from app.llm.errors import LLMError, LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger, opportunity_metadata
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
 from app.llm.siwc import Grant
@@ -239,6 +239,7 @@ class OpenAICompatClient:
         prompt_version: str | None,
         prompt_hash: str | None,
         discovery_metadata: dict | None,
+        still_allowed: Callable[[], Awaitable[bool]] | None = None,
     ) -> tuple[AttemptOutcome, int]:
         if timeout_seconds is not None:
             cfg = cfg.model_copy(update={"llm_timeout_seconds": timeout_seconds})
@@ -296,12 +297,27 @@ class OpenAICompatClient:
             first_text_ms = None
             streamed = None
 
+            async def check_consent(reservation=run_id):
+                nonlocal finalized
+                if still_allowed and not await still_allowed():
+                    await self._ledger.release_unsent(reservation)
+                    finalized = True
+                    raise LLMError("Evidence changed", error_code="evidence_changed")
+
             try:
+                # Revalidate after the budget wait and again after Codex session setup.
+                await check_consent()
                 if cfg.plan_slot:
                     try:
                         if cfg.codex_device:
                             body = await codex.complete(
-                                cfg, user_id, model_id, mode, messages, response_schema
+                                cfg,
+                                user_id,
+                                model_id,
+                                mode,
+                                messages,
+                                response_schema,
+                                check_consent=check_consent,
                             )
                         else:
                             async with asyncio.timeout(timeout_seconds):
@@ -558,6 +574,7 @@ class OpenAICompatClient:
         prompt_hash: str | None = None,
         timeout_seconds: float | None = None,
         discovery_metadata: dict | None = None,
+        still_allowed: Callable[[], Awaitable[bool]] | None = None,
     ) -> StructuredCompletionResult[T]:
         """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
         configured_model = (
@@ -618,6 +635,7 @@ class OpenAICompatClient:
                     prompt_version=prompt_version,
                     prompt_hash=prompt_hash,
                     discovery_metadata=discovery_metadata,
+                    still_allowed=still_allowed,
                 )
                 total_attempts += attempts
                 total_input_tokens += outcome.input_tokens

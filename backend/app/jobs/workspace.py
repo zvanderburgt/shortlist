@@ -8,11 +8,12 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, false, func, or_, select
 
-from app.db.models import CandidateProfile, Job, Listing, ListingReview, ProfileClaim, User
+from app.db.models import CandidateProfile, Job, Listing, ListingReview, User
 from app.jobs import handled, priorities
 from app.jobs.ranking import clean, expand_terms, terms
 from app.jobs.schemas import Dismissal
 from app.jobs.sources import FEED_HOSTS, HOSTS, SEARCH_HOST, source_for_url
+from app.resume.experience import evidence as experience_evidence
 
 View = Literal["inbox", "saved", "dismissed"]
 PROVIDERS = {
@@ -111,11 +112,7 @@ async def current_evidence(db, owner, rows):
         or {}
     )
     matches = {}
-    claims = await db.scalars(
-        select(ProfileClaim)
-        .where(ProfileClaim.user_id == owner, ProfileClaim.verified_by_user.is_(True))
-        .order_by(ProfileClaim.id)
-    )
+    claims = await experience_evidence(db, owner)
     for claim in claims:
         direct = terms(clean(claim.claim_text))
         expanded = expand_terms(direct, aliases)

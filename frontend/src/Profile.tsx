@@ -28,6 +28,8 @@ import { CriteriaEditor } from "./CriteriaEditor";
 import { Choices } from "./Choices";
 import { adjacentOptions, roleAliases, roles, suggestions } from "./roles";
 import { Trail } from "./Trail";
+import { EvidenceQuestion, Limits, topics } from "./EvidenceQuestion";
+import { Citations, readMaterial, SupportingImport } from "./SupportingImport";
 import "./Experience.css";
 import { prepareExtractionChime, playExtractionChime } from "./extractionChime";
 
@@ -808,29 +810,21 @@ function Intake({
               Import PDF or DOCX
               <input
                 type="file"
-                accept=".pdf,.docx"
+                accept=".pdf,.docx,.md,.txt"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
                   e.target.value = "";
                   if (!file) return;
                   run("Reading resume locally", async () => {
-                    if (file.size > 5 * 1024 ** 2)
-                      throw new ApiError(
-                        413,
-                        "Choose a PDF or DOCX up to 5 MiB.",
-                      );
-                    const result = await api<{ text: string }>(
-                      "/intake/read-file",
-                      file,
-                    );
-                    setText(result.text);
+                    setText(await readMaterial(file));
                     setFileName(file.name.slice(0, 255));
                   });
                 }}
               />
               <small>
-                Up to 5 MiB · Text PDFs up to 30 pages. You can also paste
-                below.
+                Markdown and plain text also accepted. Up to 5 MiB · Text PDFs
+                up to 30 pages. Attach supporting files after confirming your
+                roles in Experience &amp; Skills.
               </small>
             </label>
           )}
@@ -867,7 +861,7 @@ function Intake({
               }}
               placeholder={
                 describe
-                  ? "Where and when did you work? Describe a project, your own contribution, the tools you used and what changed. Rough notes are fine."
+                  ? "Name the role, project and dates. What problem did you own? What did you change, why, and how did you check it worked? Include scale or outcomes only if known. Rough notes are fine."
                   : "Paste a regular resume or a detailed career document. Plain text is fine."
               }
             />
@@ -898,7 +892,7 @@ function Intake({
               }
             />
           </label>
-          <details>
+          <details open>
             <summary>
               Local contact header <ChevronDown size={16} />
             </summary>
@@ -1104,8 +1098,11 @@ function ExperienceForm({
         />
       </label>
       <p>
-        Each line becomes a detail you can edit and confirm. This saves a
-        separate source locally without sending anything to a model.
+        Write one resume-ready line per accomplishment. Include the problem,
+        your decision and the result. Add separate lines for testing, scale or
+        production support when relevant. Each line becomes a detail you can
+        edit and confirm. This saves a separate source locally without sending
+        anything to a model.
       </p>
       <div className="end">
         <button type="button" className="ghost" onClick={cancel}>
@@ -1217,7 +1214,57 @@ function Claims({
   const [related, setRelated] = useState<Claim>();
   const editor = useRef<HTMLFormElement>(null);
   const [unsaved, markUnsaved] = useState(false);
-  useUnsaved(unsaved && editing !== undefined);
+  const [support, setSupport] = useState<string>();
+  const [session, start] = useState<{ id: string; topic: string }[]>([]);
+  const [step, advance] = useState(0);
+  const [answer, setAnswer] = useState("");
+  const [notice, setNotice] = useState("");
+  const prompt = useRef<HTMLHeadingElement>(null);
+  const scope = data.claims.find(
+    (c) =>
+      c.id === session[step]?.id &&
+      ["role", "project"].includes(c.category) &&
+      c.verified_by_user &&
+      (!c.parent_id ||
+        data.claims.some((p) => p.id === c.parent_id && p.verified_by_user)),
+  );
+  const question = scope ? session[step] : undefined;
+  useLayoutEffect(() => {
+    if (question) prompt.current?.focus();
+    else if (session[step]) {
+      start([]);
+      setAnswer("");
+      setNotice("Experience changed. Start a new session to continue.");
+    }
+  }, [question, session, step]);
+  useUnsaved((unsaved && editing !== undefined) || !!(question && answer));
+  function update(changed: Claim[]) {
+    const replacements = new Map(changed.map((c) => [c.id, c]));
+    patch({
+      claims: [
+        ...data.claims.map((c) => replacements.get(c.id) ?? c),
+        ...changed.filter((c) => !data.claims.some((old) => old.id === c.id)),
+      ],
+    });
+  }
+  function strengthen(entries: Claim[]) {
+    const next = entries
+      .flatMap((c) =>
+        topics(c, data.claims, data.profile.preferences.target_roles ?? []).map(
+          (topic, i) => ({ id: c.id, topic, i }),
+        ),
+      )
+      .sort((a, b) => a.i - b.i)
+      .slice(0, 3);
+    setNotice(
+      next.length
+        ? ""
+        : "No suggested questions. Reopen a question under Use & limits or add a detail.",
+    );
+    start(next);
+    advance(0);
+    setAnswer("");
+  }
   useLayoutEffect(() => {
     markUnsaved(false);
     if (editing !== undefined) editor.current?.querySelector("input")?.focus();
@@ -1253,6 +1300,29 @@ function Claims({
     data.claims.filter((c) => c.kind === "heading").map((c) => [c.id, c]),
   );
   const sources = new Map(data.docs.map((d) => [d.source_doc_id, docName(d)]));
+  const scopes = data.claims.filter(
+    (c) =>
+      c.verified_by_user &&
+      (c.kind === "heading" ||
+        (!c.parent_id && !c.experience?.anchor && c.kind !== "stack")) &&
+      ["role", "project"].includes(c.category) &&
+      (!c.parent_id || headings.get(c.parent_id)?.verified_by_user),
+  );
+  if (support !== undefined)
+    return (
+      <SupportingImport
+        scopes={scopes}
+        claims={data.claims}
+        roles={data.profile.preferences.target_roles ?? []}
+        initial={support}
+        close={(message) => {
+          setSupport(undefined);
+          setNotice(message);
+        }}
+        run={run}
+        update={update}
+      />
+    );
   type Group = { label: string; heading?: Claim; claims: Claim[] };
   const resume = sections.map(() => new Map<string, Map<string, Group>>());
   for (const c of visible) {
@@ -1333,6 +1403,72 @@ function Claims({
           </button>
         </div>
       </div>
+      <span role="status">{notice}</span>
+      {scopes.length > 0 && !question && (
+        <button
+          className="secondary"
+          disabled={adding || editing !== undefined}
+          onClick={() => setSupport("")}
+        >
+          Import supporting documents
+        </button>
+      )}
+      {scopes.length > 0 && !question && (
+        <button
+          className="secondary"
+          disabled={adding || editing !== undefined}
+          onClick={() => strengthen(scopes)}
+        >
+          Strengthen my profile
+        </button>
+      )}
+      {question && scope && (
+        <section className="stack guided">
+          <h3 tabIndex={-1} ref={prompt}>
+            Optional · Question {step + 1} of {session.length}
+          </h3>
+          {scope.kind === "heading" && (
+            <ul>
+              {data.claims
+                .filter(
+                  (c) =>
+                    c.parent_id === scope.id &&
+                    c.verified_by_user &&
+                    c.kind !== "heading",
+                )
+                .slice(0, 3)
+                .map((c) => (
+                  <li key={c.id}>{c.claim_text}</li>
+                ))}
+            </ul>
+          )}
+          <EvidenceQuestion
+            key={step}
+            scope={scope}
+            source={scope}
+            topic={question.topic}
+            answer={answer}
+            setAnswer={setAnswer}
+            run={run}
+            update={update}
+            done={() => {
+              setNotice("Saved. Review decisions under Use & limits.");
+              advance(step + 1);
+            }}
+          />
+          <button
+            className="secondary"
+            onClick={() => {
+              if (!answer || window.confirm("Discard your unsaved answer?")) {
+                start([]);
+                setAnswer("");
+              }
+            }}
+          >
+            Done for now
+          </button>
+        </section>
+      )}
       {adding && (
         <ExperienceForm
           cancel={() => setAdding(false)}
@@ -1360,6 +1496,10 @@ function Claims({
           onSubmit={(e) => {
             e.preventDefault();
             const f = Object.fromEntries(new FormData(e.currentTarget));
+            const confirm =
+              (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
+                "value",
+              ) === "confirm";
             run("Saving detail", async () => {
               const result = await api<Claim>(
                 "/claims" + (editing ? "/" + editing.id : ""),
@@ -1367,7 +1507,7 @@ function Claims({
                   ...f,
                   ...(!editing && related && { parent_id: related.id }),
                   date_range: f.date_range || null,
-                  verified_by_user: false,
+                  verified_by_user: confirm,
                 },
                 editing ? "PATCH" : "POST",
               );
@@ -1441,6 +1581,7 @@ function Claims({
               Cancel
             </button>
             <button>Save for review</button>
+            {editing && <button value="confirm">Save &amp; confirm</button>}
           </div>
         </form>
       )}
@@ -1575,6 +1716,26 @@ function Claims({
               ) : (
                 <div>{c.claim_text}</div>
               )}
+              {scopes.includes(c) && (
+                <button
+                  className="secondary"
+                  disabled={!!question || adding || editing !== undefined}
+                  onClick={() => strengthen([c])}
+                >
+                  Strengthen this {c.category}
+                </button>
+              )}
+              {scopes.includes(c) && (
+                <button
+                  className="secondary"
+                  disabled={!!question || adding || editing !== undefined}
+                  onClick={() => setSupport(c.id)}
+                >
+                  Attach documents
+                </button>
+              )}
+              <Citations claim={c} run={run} update={update} />
+              <Limits claim={c} run={run} update={update} />
               {(c.provenance ||
                 c.as_of ||
                 sources.has(c.source_doc_id ?? "")) && (

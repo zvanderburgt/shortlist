@@ -1,6 +1,7 @@
 import { SettingToggle } from "./SettingToggle";
 import { Matching } from "./Matching";
 import { DiscoveryCoverage } from "./DiscoveryCoverage";
+import { CompressionComparison } from "./CompressionComparison";
 import { originLabels, ScopeSummary, type RunScope } from "./ScopeSummary";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
@@ -53,6 +54,7 @@ type Activity = {
           ranking?: {
             top_titles?: string[];
             opportunity_preview?: boolean;
+            compare_shared_passages?: boolean;
             exhausted?: number;
             queue_states?: { initial: QueueState; upgrade: QueueState };
             failed_initial?: number;
@@ -1059,6 +1061,12 @@ export function DiscoveryRuns({ run }: { run: Run }) {
             {date(r.queued_at)}
           </div>
           <RunWarnings run={r} />
+          {r.report?.kind === "discovery" &&
+            r.report.ranking?.compare_shared_passages &&
+            r.status !== "running" &&
+            r.status !== "queued" && (
+              <CompressionComparison id={r.id} run={run} />
+            )}
           {(r.trigger === "ranking" ||
             (r.report?.kind === "discovery" && r.report.ranking)) &&
             !(r.report?.kind === "discovery" && r.report.preview) && (

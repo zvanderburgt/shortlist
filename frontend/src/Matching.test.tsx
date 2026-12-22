@@ -51,6 +51,7 @@ it("opts into Fast with discovery limits and allows switching back to local", as
       semantic: true,
       related_experience: true,
       opportunity_review: false,
+      compare_shared_passages: false,
       screening: "balanced",
       rescue: true,
       newest: false,
@@ -59,7 +60,23 @@ it("opts into Fast with discovery limits and allows switching back to local", as
       skip_daily_limits: true,
     },
   ]);
+  expect(screen.queryByLabelText("Compare description formats")).toBeNull();
+  await user.click(screen.getByLabelText(/Opportunity review/));
+  const compare = screen.getByLabelText<HTMLInputElement>(
+    "Compare description formats",
+  );
+  expect(compare.checked).toBe(false);
+  await user.click(compare);
+  await user.click(screen.getByText("Save scoring"));
+  await screen.findByRole("status");
+  expect(saves[1]).toMatchObject({
+    opportunity_review: true,
+    compare_shared_passages: true,
+  });
   await user.selectOptions(screen.getByLabelText("Scoring mode"), "off");
   await user.click(screen.getByText("Save scoring"));
-  expect(saves[1]).toMatchObject({ mode: "off" });
+  expect(saves[2]).toMatchObject({
+    mode: "off",
+    compare_shared_passages: false,
+  });
 });

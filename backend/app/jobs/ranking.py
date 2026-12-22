@@ -38,6 +38,7 @@ from app.llm.errors import BudgetExceededError, LLMRequestError
 from app.llm.ledger import LlmBudgetLedger, discovery_settings, request_limit
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
+from app.resume.experience import evidence as experience_evidence
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import CandidateProfileUpdateRequest, ProfilePreferencesSchema
 
@@ -101,13 +102,7 @@ async def profile_inputs(db, owner, *, lock=False):
         if p
         else CandidateProfileUpdateRequest()
     )
-    claims = (
-        select(ProfileClaim)
-        .execution_options(populate_existing=True)
-        .where(ProfileClaim.user_id == owner, ProfileClaim.verified_by_user.is_(True))
-        .order_by(ProfileClaim.id)
-    )
-    confirmed = list(await db.scalars(claims.with_for_update(read=True) if lock else claims))
+    confirmed = await experience_evidence(db, owner, lock=lock)
     signature = fingerprint(
         "qualification-v3",
         profile.model_dump(mode="json"),
@@ -120,6 +115,7 @@ async def profile_inputs(db, owner, *, lock=False):
                 c.date_range,
                 c.parent_id,
                 c.kind,
+                (c.experience or {}).get("use", "resume"),
             )
             for c in confirmed
         ],

@@ -305,6 +305,22 @@ async def test_device_error_is_actionable_and_private(workspace, runtime, caplog
         assert CODE not in result.text + status.text + caplog.text
 
 
+async def test_codex_rechecks_consent_before_sending_turn(workspace, test_env, runtime):
+    _, cfg = workspace
+    _, user, _, _ = test_env
+    codex.marker(cfg, user.id, "fast").touch()
+    cfg.plan_slot = "fast"
+    runtime.accounts.add(user.id.hex + "fast")
+
+    async def revoked():
+        raise RuntimeError("revoked")
+
+    with pytest.raises(RuntimeError, match="revoked"):
+        await codex.complete(cfg, user.id, "fast", "default", [], Probe, check_consent=revoked)
+    methods = [method for _, method, _ in runtime.calls]
+    assert "thread/start" in methods and "turn/start" not in methods
+
+
 async def test_slow_codex_turn_is_a_timeout_not_a_service_failure(
     workspace, test_env, runtime, monkeypatch
 ):
@@ -315,7 +331,7 @@ async def test_slow_codex_turn_is_a_timeout_not_a_service_failure(
     cfg.llm_timeout_seconds = 0.1
     started = asyncio.Event()
 
-    async def wait_for_model(*args):
+    async def wait_for_model(*args, **kwargs):
         started.set()
         await asyncio.sleep(3)
 

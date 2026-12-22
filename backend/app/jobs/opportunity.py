@@ -215,6 +215,16 @@ def request_payload(jobs, claims, full, *, share=True, nonce=None):
     return plain, original, 0, chars
 
 
+def comparison_arm(pairs, size):
+    """Randomize the first batch of each same-size pair; send its opposite next."""
+    key = str(size)  # Progress crosses JSON worker checkpoints.
+    if key in pairs:
+        return pairs.pop(key)
+    arm = random.choice(("ordinary", "shared"))
+    pairs[key] = "shared" if arm == "ordinary" else "ordinary"
+    return arm
+
+
 def grounded(quote, source):
     return (
         quote in source
@@ -405,7 +415,10 @@ async def active(db, owner, config, ctx, run_id, protections=None):
         not user
         or extraction.preferences(user.matching) != config
         or not await current(db, owner, ctx)
-        or (protections is not None and await related.protections(db, owner) != protections)
+        or (
+            protections is not None
+            and await related.inputs(db, owner, opportunity=True) != protections
+        )
     ):
         return None
     if run_id:
@@ -511,7 +524,12 @@ async def run(
             return report | {"fallback": "stopped"}
         state = dict(user.opportunity_state or {})
         claims, banned, names = await related.inputs(db, owner, opportunity=True)
-    protections = (banned, names)
+    protections = (claims, banned, names)
+
+    async def still_allowed():
+        async with factory() as session:
+            return await related.inputs(session, owner, opportunity=True) == protections
+
     # A long skills inventory must not crowd all project evidence out.
     categories = {c.id: c.category for c in ctx.claims}
     groups = defaultdict(list)
@@ -533,6 +551,11 @@ async def run(
     if progress.get("opportunity_signature", signature) != signature:
         return report | {"fallback": "profile_changed"}
     progress["opportunity_signature"] = signature
+    compare = config.compare_shared_passages and not manual
+    if progress.setdefault("compare_shared_passages", compare) != compare:
+        return report | {"fallback": "profile_changed"}
+    if compare:
+        report["compare_shared_passages"] = True
     # Truncation can spend the last request of the day. Remember the smaller
     # size across runs, independently of temporary budget-based reductions.
     limit = state.get("output_batch", {})
@@ -700,7 +723,19 @@ async def run(
         if not batch:
             continue
         evidence = evidence_set(claims, full)
-        prompt, payload, saved, sent = request_payload(jobs, evidence, full)
+        nonce = secrets.token_hex(12)
+        prompt, payload, saved, sent = request_payload(jobs, evidence, full, nonce=nonce)
+        arm = None
+        if compare and saved:
+            # Decide only after exact reconstruction and the normal savings threshold.
+            previous_pairs = progress.get("compression_pairs", {})
+            pairs = previous_pairs.copy()
+            arm = comparison_arm(pairs, len(batch))
+            progress["compression_pairs"] = pairs
+            if arm == "ordinary":
+                prompt, payload, saved, sent = request_payload(
+                    jobs, evidence, full, share=False, nonce=nonce
+                )
         tokens = estimate_input_tokens(payload)
         attempts += 1
         rejected = {}
@@ -717,6 +752,7 @@ async def run(
                     slot="fast",
                     model=cfg.llm_fast_model,
                     messages=payload,
+                    still_allowed=still_allowed,
                     response_schema=review_schema(len(jobs), len(evidence), full),
                     prompt_hash=prompt.prompt_hash,
                     prompt_version=prompt.version,
@@ -724,6 +760,7 @@ async def run(
                         depth="full" if full else "initial",
                         jobs=len(batch),
                         format_revision=FORMAT_REVISION,
+                        compression_arm=arm,
                     ),
                     timeout_seconds=ranking.FAST_TIMEOUT,
                 )
@@ -746,6 +783,8 @@ async def run(
                         report.get("estimated_tokens_saved", 0) + saved
                     )
         except BudgetExceededError as exc:
+            if arm:
+                progress["compression_pairs"] = previous_pairs  # No batch was sent.
             if not manual and exc.cap_type in {
                 "max_daily_tokens",
                 "daily_usd_cap",

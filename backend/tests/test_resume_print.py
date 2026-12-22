@@ -41,8 +41,21 @@ def example(stress):
         "Developed dashboards and role-based access controls for internal "
         "analytics and account reporting.",
     ]
+    # Exercise the expanded shortlist with more candidates than a single page can fit.
+    texts.extend(
+        [
+            "Protected the public search API with contract tests in continuous integration "
+            "before adding a second endpoint.",
+            "Introduced schema migrations and incremental ingestion for nightly vendor "
+            "catalog updates, skipping unchanged records.",
+            "Added a retry policy to the integration worker and documented how to recover "
+            "failed messages without duplicating updates.",
+            "Replaced a manual import process with configurable mapping templates and "
+            "validated incoming records before deployment.",
+        ]
+    )
     ids = []
-    for i, (project, text) in enumerate(zip("aaacccbb", texts, strict=True)):
+    for i, (project, text) in enumerate(zip("aaacccbbaacc", texts, strict=True)):
         key = str(i)
         ids.append(key)
         facts[key] = facts[project] | dict(

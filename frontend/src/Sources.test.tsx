@@ -286,6 +286,66 @@ it("separates first-pass queues, scored upgrades and failed actions without gues
   expect(screen.queryByText(/Choose Rank unranked jobs to retry/)).toBeNull();
 });
 
+it("compares only enrolled compression batches of the same size on demand", async () => {
+  const user = userEvent.setup();
+  const group = {
+    requests: 2,
+    attempted_jobs: 6,
+    succeeded: 2,
+    validated_batches: 2,
+    valid_reviews: 6,
+    zero_batches: 0,
+    latency_ms: 4000,
+    cost_usd: "0.004",
+    tokens_per_valid_review: 2000,
+    compression_arm: "ordinary",
+    batch_size: 3,
+  };
+  const request = vi.fn(async (url: string) => {
+    if (url === "/api/sources/runs/trial/diagnostics")
+      return Response.json({
+        aggregates: [
+          {
+            ...group,
+            compression_arm: "shared",
+            valid_reviews: 5,
+            rejections: { evidence: 1 },
+          },
+          group,
+          { ...group, batch_size: 4, attempted_jobs: 8 },
+          { ...group, compression_arm: undefined, attempted_jobs: 99 },
+        ],
+      });
+    return Response.json({
+      runs: [
+        {
+          id: "trial",
+          trigger: "ranking",
+          status: "completed",
+          queued_at: "2026-12-22T02:44:05Z",
+          report: {
+            kind: "discovery",
+            results: [],
+            ranking: { mode: "opportunity", compare_shared_passages: true },
+          },
+        },
+      ],
+    });
+  });
+  vi.stubGlobal("fetch", request);
+  render(<DiscoveryRuns run={(_, fn) => void fn()} />);
+  const toggle = await screen.findByText("Compression comparison");
+  expect(request.mock.calls.some(([url]) => url.endsWith("/diagnostics"))).toBe(
+    false,
+  );
+  await user.click(toggle);
+  await screen.findByText("3 jobs per batch · Shared");
+  screen.getByText(/5\/6 valid \(83%\).*Citation errors: 1/);
+  screen.getByText(/6\/6 valid \(100%\)/);
+  screen.getByText(/No matching batch in the other format/);
+  expect(screen.queryByText(/99 valid/)).toBeNull();
+});
+
 it("explains the remaining workspace allowance and preview deferrals", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("fetch", async (url: string) => {

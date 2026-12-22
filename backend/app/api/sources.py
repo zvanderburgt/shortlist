@@ -466,6 +466,7 @@ async def save_matching(
 ):
     row = await db.get(User, user.id, with_for_update=True, populate_existing=True)
     if not body.opportunity_review or body.mode != "fast":
+        body.compare_shared_passages = False
         row.opportunity_state = None
         if (row.matching or {}).get("opportunity_review"):
             await db.execute(

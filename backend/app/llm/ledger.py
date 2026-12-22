@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import structlog
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -61,6 +61,12 @@ def opportunity_metadata(data: dict) -> dict:
     for key in ("jobs", "format_revision"):
         if type(data.get(key)) is int and data[key] > 0:
             result[key] = data[key]
+    if (
+        result.get("depth") == "initial"
+        and 2 <= result.get("jobs", 0) <= 8
+        and data.get("compression_arm") in ("ordinary", "shared")
+    ):
+        result["compression_arm"] = data["compression_arm"]
     return result
 
 
@@ -322,6 +328,10 @@ class LlmBudgetLedger:
                     not self._discovery
                     or config.get("opportunity_review") is not True
                     or config.get("mode") != "fast"
+                    or (
+                        (diagnostics or {}).get("compression_arm")
+                        and config.get("compare_shared_passages") is not True
+                    )
                 ):
                     raise BudgetExceededError("consent", "Opportunity review disabled.")
                 if task_type.split(":")[0] in {"match_skills", "discovery_skills"} and (
@@ -400,6 +410,14 @@ class LlmBudgetLedger:
                 session.add(pending_run)
                 await session.commit()
                 return pending_run.id
+
+    async def release_unsent(self, run_id: uuid.UUID) -> None:
+        """Return the request slot and token reserve if disclosure consent changed."""
+        async with self._session_factory() as session:
+            await session.execute(
+                delete(LlmRun).where(LlmRun.id == run_id, LlmRun.status == "pending")
+            )
+            await session.commit()
 
     async def finalize_attempt(
         self,

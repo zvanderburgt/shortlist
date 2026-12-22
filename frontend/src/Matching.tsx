@@ -11,6 +11,7 @@ type Config = {
   semantic: boolean;
   related_experience: boolean;
   opportunity_review?: boolean;
+  compare_shared_passages?: boolean;
   screening: "broad" | "balanced" | "strict";
   rescue: boolean;
   newest: boolean;
@@ -73,6 +74,9 @@ export function Matching({
                       opportunity_review:
                         fields.get("mode") === "fast" &&
                         fields.has("opportunity_review"),
+                      compare_shared_passages: fields.has(
+                        "compare_shared_passages",
+                      ),
                       screening: fields.get("screening"),
                       daily_requests: limitValue(fields, "daily_requests"),
                       daily_usd: limitValue(fields, "daily_usd"),
@@ -123,6 +127,14 @@ export function Matching({
                     : "Choose Fast to review jobs in batches. Saving local mode turns off opportunity review."
                 }
               />
+              {fast && review && (
+                <SettingToggle
+                  title="Compare description formats"
+                  name="compare_shared_passages"
+                  defaultChecked={config.compare_shared_passages ?? false}
+                  description="Compare ordinary and shared text on same-size batches where sharing would save at least 120 estimated input tokens. Each batch uses just one format. Ordinary text can cost more. See Usage → Discovery runs."
+                />
+              )}
               <details>
                 <summary>How opportunity review works</summary>
                 <div className="setting-group">

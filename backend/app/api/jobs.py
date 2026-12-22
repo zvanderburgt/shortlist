@@ -21,7 +21,6 @@ from app.db.models import (
     Job,
     JobScore,
     Listing,
-    ProfileClaim,
     SkillEvidence,
     User,
 )
@@ -45,6 +44,7 @@ from app.jobs.scoring import baseline, hard_rules
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.openai_compat import OpenAICompatClient
+from app.resume.experience import evidence as experience_evidence
 from app.resume.schemas import CandidateProfileUpdateRequest
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
@@ -295,12 +295,7 @@ async def manual_job(
             else:
                 reasons = hard_rules(body, facts, prefs, today)
             if not reasons:
-                claims_query = (
-                    select(ProfileClaim)
-                    .where(ProfileClaim.user_id == uid, ProfileClaim.verified_by_user.is_(True))
-                    .execution_options(populate_existing=True)
-                )
-                claims = list(await db.scalars(claims_query))
+                claims = await experience_evidence(db, uid)
                 breakdown = baseline(facts, profile, claims, posting=body)
                 if (await db.scalar(select(User.matching).where(User.id == uid)) or {}).get(
                     "related_experience"
@@ -309,7 +304,7 @@ async def manual_job(
                     evidence = await related.resolve(
                         db, uid, [breakdown], client, settings.llm_fast_model
                     )
-                    claims = list(await db.scalars(claims_query.with_for_update(read=True)))
+                    claims = await experience_evidence(db, uid, lock=True)
                     breakdown = baseline(facts, profile, claims, posting=body)
                     if original_claims == {c.id: c.claim_text for c in claims}:
                         related.apply(breakdown, evidence)

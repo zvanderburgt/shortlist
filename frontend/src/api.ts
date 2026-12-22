@@ -1,4 +1,25 @@
+export type EvidenceUse = "private" | "local" | "matching" | "resume";
 export interface Claim {
+  experience?: {
+    anchor?: string;
+    sources?: Record<
+      string,
+      {
+        filename: string;
+        quote: string;
+        as_of: string | null;
+        linked_at: string;
+        scope_id: string;
+      }
+    >;
+    support_only?: boolean;
+    use?: EvidenceUse;
+    excluded?: string[];
+    answers?: Record<
+      string,
+      { state: string; phrase?: string; ids?: string[] }
+    >;
+  } | null;
   parent_id?: string | null;
   kind?: "heading" | "bullet" | "stack" | null;
   provenance?: string | null;
@@ -192,9 +213,20 @@ export interface Bullet {
   originals: Claim[];
 }
 export interface Variant extends Summary {
-  tailoring_plan_json?: { selected_claim_ids?: string[] };
+  tailoring_plan_json?: {
+    selected_claim_ids?: string[];
+    parent_id?: string | null;
+  };
   validation_report_json: {
     bullets?: Bullet[];
+    suggestions?: {
+      kind: "summary" | "bullet";
+      source_ids: string[];
+      text: string;
+    }[];
+    approved_suggestions?: number[];
+    check_print_fit?: boolean;
+    follow_ups?: { source_id: string; topic: string }[];
     choices?: {
       id: string;
       originals: Claim[];

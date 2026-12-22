@@ -4,9 +4,10 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.db.models import CandidateProfile, ListingGap, ProfileClaim
+from app.db.models import CandidateProfile, ListingGap
 from app.jobs.criteria import name_key
 from app.jobs.decisions import known_skills, matches
+from app.resume.experience import evidence as experience_evidence
 
 
 async def observe(db, owner, observations, rules, now):
@@ -48,12 +49,8 @@ async def evidence(db, owner):
         .order_by(CandidateProfile.version.desc())
         .limit(1)
     )
-    claims = await db.scalars(
-        select(ProfileClaim.claim_text).where(
-            ProfileClaim.user_id == owner, ProfileClaim.verified_by_user.is_(True)
-        )
-    )
-    return known_skills(list(claims), aliases or {})
+    claims = await experience_evidence(db, owner)
+    return known_skills([c.claim_text for c in claims], aliases or {})
 
 
 async def report(db, owner, start, end, limit, still_missing=False):

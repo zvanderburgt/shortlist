@@ -5,25 +5,41 @@ import re
 import uuid
 from types import SimpleNamespace
 
-from pydantic import Field, ValidationError
+from pydantic import Field, StrictInt, ValidationError, field_validator
 
 from app.jobs.scoring import contains, qualification_coverage
 from app.resume.constraints import separate_notes
-from app.resume.export import chronology, layout, title
+from app.resume.export import chronology, layout, section, title
 from app.resume.grouping import clean, master_experience
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import ContactHeaderSchema
 from app.resume.tailoring import ClaimId, Contract, lineage
 from app.resume.validator import prohibited
+from app.resume.writing import FollowUp, Suggestion
 
 
 class Selection(Contract):
-    selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=12)
+    selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=20)
+    suggestions: list[Suggestion] = Field(default_factory=list, max_length=21)
+    follow_ups: list[FollowUp] = Field(default_factory=list, max_length=3)
+
+    @field_validator("suggestions", "follow_ups", mode="before")
+    @classmethod
+    def optional_items(cls, items, info):
+        model, limit = (Suggestion, 21) if info.field_name == "suggestions" else (FollowUp, 3)
+        valid = []
+        for item in items[:limit] if isinstance(items, list) else []:
+            try:
+                valid.append(model.model_validate(item))
+            except ValidationError:
+                continue  # Optional writing must not invalidate a usable selection.
+        return valid
 
 
 class Revision(Contract):
     selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=50)
     contact_source_doc_id: uuid.UUID | None = None
+    approved_suggestions: list[StrictInt] = Field(default_factory=list, max_length=21)
 
 
 def scrub(text, names):
@@ -162,7 +178,12 @@ def eligible(claims, documents, preferences, banned, names):
             parents = lineage(c, facts)
         except ValueError:
             continue
-        if any(p["source_doc_id"] != c["source_doc_id"] for p in parents):
+        # Owner answers can cite a verified heading without pretending to come from its file.
+        anchor = (getattr(by_id[cid], "experience", None) or {}).get("anchor")
+        if anchor and anchor == c["parent_id"] and c["source_doc_id"] is None:
+            if len({p["source_doc_id"] for p in parents}) > 1:
+                continue
+        elif any(p["source_doc_id"] != c["source_doc_id"] for p in parents):
             continue
         if c["kind"] == "stack" and not parents and not c["source_doc_id"]:
             continue
@@ -178,13 +199,6 @@ def eligible(claims, documents, preferences, banned, names):
     return {k: r for k, r in rows.items() if section(r) != "stack" or r["group"] in groups}
 
 
-def section(row):
-    c = row["originals"][0]
-    if c["kind"] == "stack":
-        return "stack"
-    return c["category"] if c["category"] in ("skill", "education") else "experience"
-
-
 def assessment(requirements, aliases, rows):
     facts = {c["id"]: c for row in rows for c in row["originals"]}
     required, preferred = qualification_coverage(
@@ -197,9 +211,15 @@ def assessment(requirements, aliases, rows):
     return {"required": required, "preferred": preferred}
 
 
-def gap_flags(requirements, aliases, rows, selected):
+def gap_flags(requirements, aliases, rows, display, summary):
     available = assessment(requirements, aliases, rows.values())
-    shown = assessment(requirements, aliases, (rows[k] for k in selected))
+    visible_rows = [row for row in display if not summary or section(row) != "summary"]
+    if summary:
+        # Summary mentions carry no independent employment duration.
+        visible_rows.append(
+            {"originals": [{"id": None, "category": "skill", "claim_text": summary}]}
+        )
+    shown = assessment(requirements, aliases, visible_rows)
     flags = []
     for tier, source in available.items():
         visible = shown[tier]
@@ -239,7 +259,7 @@ def candidates(rows, score, job):
             )
     pool = []
     for row in rows.values():
-        if section(row) not in ("experience", "skill"):
+        if section(row) in ("stack", "education"):
             continue
         c, *parents = row["originals"]
         rank, reason = min(
@@ -265,6 +285,7 @@ def candidates(rows, score, job):
         if row["group"] in stacks:
             candidate["stack"] = stacks[row["group"]][0]
         size = len(str(candidate))
+        kind = "skill" if kind == "skill" else "experience"
         if counts[kind] >= (30 if kind == "skill" else 90) or size > remaining[kind]:
             continue
         remaining[kind] -= size
@@ -309,9 +330,9 @@ def wrapped(text, width, size, bold=False):
     return lines
 
 
-def print_height(rows, header):
+def print_height(rows, header, summary=None):
     """Points at A4 width. Match the section structure and print CSS in resume.html."""
-    name, contacts, sections = layout(rows, header)
+    name, contacts, sections = layout(rows, header, summary)
     width = 178 * 72 / 25.4
     height = wrapped(name, width, 21, True) * 28.14
     if contacts:
@@ -323,36 +344,33 @@ def print_height(rows, header):
     return height
 
 
+# Letter height minus 16 mm margins and an allowance for font substitution.
+PRINT_LIMIT = 0.96 * 247.4 * 72 / 25.4
+
+
 def fit(ids, rows, header=None):
     """Reserve coverage before filling in model order. Stacks use remaining space."""
     validate(ids, rows)
     header = header or ContactHeaderSchema()
     first = next(k for k in ids if section(rows[k]) == "experience")
-    root = rows[first]["supports"][-1]
     education = sorted(
         (k for k, r in rows.items() if section(r) == "education"),
         key=lambda k: (-rows[k].get("rank", 4), chronology(rows[k]["originals"][0])),
         reverse=True,
     )
-    # Only supplement model choices with direct matches, never arbitrary fillers.
-    matches = sorted(
-        (k for k, r in rows.items() if r.get("rank") in (0, 2) and k not in ids),
-        key=lambda k: rows[k]["rank"],
+    # A keyword in an accomplishment isn't proof of that responsibility.
+    skills = [k for k in ids if section(rows[k]) == "skill"]
+    skills.extend(
+        k for k, r in rows.items() if section(r) == "skill" and r.get("rank") == 0 and k not in ids
     )
-    ranked = [*ids, *matches]
-    skills = [k for k in ranked if section(rows[k]) == "skill"]
     skills.sort(key=lambda k: rows[k].get("rank", 4) != 0)
-    prior = [
-        k for k in ranked if section(rows[k]) == "experience" and rows[k]["supports"][-1] != root
-    ]
     selected = []
 
     def add(key, reason=None):
         if key in selected or len(selected) >= 50:
             return False
         trial = [rows[k] for k in [*selected, key]]
-        # Letter height minus 16 mm margins, allowing for font substitution.
-        if selected and print_height(trial, header) > 0.96 * 247.4 * 72 / 25.4:
+        if selected and print_height(trial, header) > PRINT_LIMIT:
             return False
         selected.append(key)
         if reason and rows[key].get("reason") in (None, "Role relevance"):
@@ -369,16 +387,11 @@ def fit(ids, rows, header=None):
             break
         if add(k, "Relevant skill"):
             reserved += 1
-    for k in prior:
-        if add(k, "Additional relevant role"):
-            break
-    # Allow one more required skill row without letting a large skills library
-    # consume all remaining space ahead of the model's accomplishments.
-    for k in skills:
-        if rows[k].get("rank") == 0 and add(k, "Required skill"):
-            break
     for k in ids:
-        add(k)
+        if section(rows[k]) in ("experience", "summary", "highlights"):
+            add(k)
+    for k in skills:
+        add(k, "Relevant skill")
     groups = {g for k in selected for g in rows[k]["supports"]}
     stacks = [k for k, r in rows.items() if section(r) == "stack" and r["group"] in groups]
     for k in sorted(stacks, key=lambda key: rows[key].get("rank", 4)):

@@ -9,9 +9,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.variants import library
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User
 from app.db.session import get_db
+from app.resume.experience import Answer, Permissions, evidence, resolved
 from app.resume.grouping import claim_reviews, clean, key, valid_parent
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import (
@@ -36,12 +38,13 @@ async def _get_owned_claim(
     *,
     user_id: uuid.UUID,
     claim_id: str,
+    lock: bool = False,
 ) -> ProfileClaim:
     stmt = select(ProfileClaim).where(
         ProfileClaim.id == claim_id,
         ProfileClaim.user_id == user_id,
     )
-    claim = (await db.execute(stmt)).scalar_one_or_none()
+    claim = await db.scalar(stmt.with_for_update() if lock else stmt)
     if claim is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -94,6 +97,7 @@ async def list_claims(
 @router.post("", response_model=ClaimResponse, status_code=status.HTTP_201_CREATED)
 async def create_claim(
     body: ClaimCreateRequest,
+    for_resume: bool = False,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> ClaimResponse:
@@ -117,6 +121,15 @@ async def create_claim(
     claim.provenance = body.provenance or "owner"
     await _validate_links(db, claim)
     db.add(claim)
+    if for_resume:
+        await db.flush()
+        rows, *_ = await library(db, user.id)
+        if claim.id not in rows:
+            raise HTTPException(
+                422,
+                "Detail not saved. Check source selection, verified headings, "
+                "private details and excluded facts.",
+            )
     await db.commit()
     await db.refresh(claim)
     return (await claim_reviews(db, user.id, [claim]))[0]
@@ -223,13 +236,23 @@ async def selected_claims(db: AsyncSession, user_id: uuid.UUID, body: ClaimSelec
     return claims
 
 
+async def delete_together(db, owner, claims):
+    ids = {c.id for c in claims}
+    surviving = await db.scalars(
+        select(ProfileClaim).where(ProfileClaim.user_id == owner, ProfileClaim.id.not_in(ids))
+    )
+    if any(c.parent_id in ids or (c.experience or {}).get("anchor") in ids for c in surviving):
+        raise HTTPException(409, "Delete linked details first or include them in the group.")
+    for claim in claims:
+        await db.delete(claim)
+    await db.commit()
+
+
 @router.post("/delete-bulk", status_code=204)
 async def delete_claims(
     body: ClaimSelection, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ) -> Response:
-    for claim in await selected_claims(db, user.id, body):
-        await db.delete(claim)
-    await db.commit()
+    await delete_together(db, user.id, await selected_claims(db, user.id, body))
     return Response(status_code=204)
 
 
@@ -250,6 +273,116 @@ async def bulk_verify_claims(
     reviews = await claim_reviews(db, user.id, claims)
     await db.commit()
     return ClaimBulkVerifyResponse(updated_count=len(claims), claims=reviews)
+
+
+async def locked_scope(db, user, claim_id, expected):
+    scope = await db.scalar(
+        select(ProfileClaim)
+        .where(ProfileClaim.user_id == user.id, ProfileClaim.id == claim_id)
+        .with_for_update()
+    )
+    if not scope:
+        raise HTTPException(404, "Claim not found.")
+    if expected and scope.updated_at.replace(
+        tzinfo=scope.updated_at.tzinfo or UTC
+    ) != expected.replace(tzinfo=expected.tzinfo or UTC):
+        raise HTTPException(409, "Experience changed. Refresh and review it again.")
+    scope.updated_at = datetime.now(UTC)
+    return scope
+
+
+@router.put("/{claim_id}/permissions", response_model=ClaimResponse)
+async def permissions(
+    claim_id: str,
+    body: Permissions,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    claim = await locked_scope(db, user, claim_id, body.updated_at)
+    if any(not rule.strip() or len(rule) > 120 for rule in body.excluded):
+        raise HTTPException(422, "Enter one phrase per line, up to 120 characters.")
+    claim.experience = {**(claim.experience or {}), "use": body.use, "excluded": body.excluded}
+    await db.commit()
+    return (await claim_reviews(db, user.id, [claim]))[0]
+
+
+@router.put("/{claim_id}/answers", response_model=list[ClaimResponse])
+async def answer_question(
+    claim_id: str,
+    body: Answer,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    scope = await locked_scope(db, user, claim_id, body.updated_at)
+    if (
+        scope.category not in ("role", "project", "metric")
+        or scope.kind == "stack"
+        or (scope.kind != "heading" and (scope.parent_id or (scope.experience or {}).get("anchor")))
+    ):
+        raise HTTPException(422, "Choose a role or project.")
+    memory = scope.experience or {}
+    answers = dict(memory.get("answers", {}))
+    new = []
+    if body.state == "reset":
+        answers.pop(body.topic, None)
+    else:
+        current = set(
+            await db.scalars(
+                select(ProfileClaim.id).where(
+                    ProfileClaim.user_id == user.id, ProfileClaim.verified_by_user.is_(True)
+                )
+            )
+        )
+        if not scope.verified_by_user or (scope.parent_id and scope.parent_id not in current):
+            raise HTTPException(409, "Confirm this experience first.")
+        if resolved(scope, body.topic, current):
+            raise HTTPException(409, "Already reviewed. Reopen this question first.")
+        if bool(body.facts) != (body.state == "answered"):
+            raise HTTPException(422, "Only confirmed answers can add facts.")
+        entry = {"state": body.state}
+        if body.state == "denied":
+            if not body.phrase:
+                raise HTTPException(422, "Name the specific phrase to exclude.")
+            entry["phrase"] = body.phrase
+        elif body.topic == "on_call" and body.state == "answered" and body.phrase == "on-call":
+            entry["phrase"] = "on-call"
+        for text in dict.fromkeys(map(clean, body.facts)):
+            if not text or len(text) > 4000:
+                raise HTTPException(422, "Check each fact (1–4000 characters).")
+            fact = ProfileClaim(
+                user_id=user.id,
+                parent_id=scope.id if scope.kind == "heading" else scope.parent_id,
+                category=scope.category,
+                employer_or_context=scope.employer_or_context,
+                date_range=scope.date_range,
+                kind="bullet",
+                provenance="owner",
+                original_text=text,
+                claim_text=text,
+                verified_by_user=True,
+                experience={"anchor": scope.id, "use": body.use},
+            )
+            db.add(fact)
+            new.append(fact)
+        if new:
+            await db.flush()
+            entry["ids"] = [c.id for c in new]
+        answers[body.topic] = entry
+    scope.experience = {**memory, "answers": answers}
+    await db.flush()
+    if new and body.use != "private":
+        allowed = {c.id for c in await evidence(db, user.id, body.use)}
+        if body.use == "resume":
+            rows, *_ = await library(db, user.id)
+            allowed = rows.keys()
+        if not all(c.id in allowed for c in new):
+            raise HTTPException(
+                422,
+                "Not saved. Check permissions, excluded phrases, source selection "
+                "and personal details.",
+            )
+    await db.commit()
+    return await claim_reviews(db, user.id, [scope, *new])
 
 
 @router.get("/{claim_id}", response_model=ClaimResponse)
@@ -273,6 +406,12 @@ async def update_claim(
     """Edit a claim owned by the current user."""
     claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id)
     fields = body.model_fields_set
+    if (
+        "parent_id" in fields
+        and body.parent_id != claim.parent_id
+        and (claim.experience or {}).get("anchor")
+    ):
+        raise HTTPException(409, "Interview facts cannot be moved outside their original scope.")
     before = (
         claim.claim_text,
         claim.employer_or_context,
@@ -350,7 +489,6 @@ async def delete_claim(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """Delete a claim owned by the current user."""
-    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id)
-    await db.delete(claim)
-    await db.commit()
+    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id, lock=True)
+    await delete_together(db, user.id, [claim])
     return Response(status_code=status.HTTP_204_NO_CONTENT)

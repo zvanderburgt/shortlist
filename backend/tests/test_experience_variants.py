@@ -35,6 +35,58 @@ def record(prefix, employer, dates):
     }
 
 
+def test_summary_cannot_replace_experience_or_hide_coverage_gaps():
+    from app.resume.assembly import gap_flags
+
+    def row(key, context, text):
+        fact = dict(
+            id=key,
+            category="role",
+            kind="bullet",
+            employer_or_context=context,
+            date_range=None,
+            claim_text=text,
+        )
+        return {"originals": [fact], "supports": []}
+
+    summary = row("s", "Summary", "Rust")
+    exp = row("e", "Lake", "Built APIs in Go")
+    rows = {"s": summary, "e": exp}
+    with pytest.raises(ValueError, match="experience bullet"):
+        fit(["s"], rows)
+    visible = [summary, row("e", "Lake", "Built APIs")]
+    assert gap_flags({"required_skills": ["Rust", "Go"]}, {}, rows, visible, "APIs in Go") == [
+        "Required · not shown · Rust"
+    ]
+
+
+def test_project_priority_and_verified_highlights():
+    facts = record("a", "Lake", "2022 – Present") | record("b", "Lake", "2022 – Present")
+    facts["aproject"].update(claim_text="Search", date_range="2022")
+    facts["a"]["claim_text"] = "Search: Protected API contracts"
+    facts["bproject"]["parent_id"] = "arole"
+    highlight = dict(
+        facts["arole"],
+        kind="bullet",
+        employer_or_context="KEY ACHIEVEMENTS",
+        date_range=None,
+        claim_text="Supported three teams",
+    )
+    rows = [{"originals": [facts[k], facts[k + "project"], facts["arole"]]} for k in "ab"] + [
+        {"originals": [highlight]},
+        {"originals": [dict(highlight, category="skill", claim_text="SQL")]},
+    ]
+    markdown, html = render(rows, ContactHeaderSchema())
+    assert "\n## Key Achievements\n" in markdown
+    for output in (markdown, html):
+        assert output.count("Search") == 1
+        assert (
+            output.index("Protected API contracts")
+            < output.index("Portal")
+            < output.index("Technical Skills")
+        )
+
+
 def test_bound_project_evidence_and_chronology():
     claims = record("a", "Old", "2020 – March 2024") | record("b", "New", "2024 – Present")
     claims.update(record("c", "Middle", "2020 – September 2024"))

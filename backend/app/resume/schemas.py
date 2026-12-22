@@ -173,6 +173,8 @@ class ExtractedClaimsPayload(BaseModel):
 class ClaimResponse(ClaimMetadata):
     """Serialized ProfileClaim returned by claim endpoints."""
 
+    experience: dict | None = None
+
     model_config = ConfigDict(from_attributes=True)
 
     id: str

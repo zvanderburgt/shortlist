@@ -933,9 +933,8 @@ def test_broad_window_keeps_members_and_resumes_before_new_arrivals():
     assert next(opportunity.broad_windows(remaining, state)) == windows[0]
 
 
-async def test_shared_batch_preserves_per_job_cache(test_env):
-    factory, owner, _, cfg = test_env
-    await seed(factory, owner, 3)
+async def seed_shared(factory, owner, count):
+    await seed(factory, owner, count)
     async with factory.begin() as db:
         for row in await db.scalars(select(Listing)):
             row.posting = dict(
@@ -945,10 +944,17 @@ async def test_shared_batch_preserves_per_job_cache(test_env):
                 + "Unique "
                 + row.external_id,
             )
+
+
+async def test_shared_batch_preserves_per_job_cache(test_env):
+    factory, owner, _, cfg = test_env
+    await seed_shared(factory, owner, 3)
     async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
         route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
-        await client.put("/api/sources/matching", json=CONFIG)
+        saved = await client.put("/api/sources/matching", json=CONFIG)
+        assert saved.json()["compare_shared_passages"] is False
         report = await ranking.rank(factory, owner.id, cfg)
+        assert "compare_shared_passages" not in report
         assert report["shared_batches"] == 1 and report["estimated_tokens_saved"] >= 120
         assert report["raw_chars"] > report["compressed_chars"] > report["sent_chars"]
         assert report["computed"] == 3
@@ -959,6 +965,84 @@ async def test_shared_batch_preserves_per_job_cache(test_env):
         again = await ranking.rank(factory, owner.id, cfg)
         assert again["cached"] == 2 and again["computed"] == 1
         assert len(route.calls) == 2 and b"<shared-" not in route.calls[1].request.content
+
+
+def test_comparison_randomizes_pairs_independently_by_batch_size(monkeypatch):
+    pairs = {}
+    choices = iter(["shared", "ordinary", "ordinary"])
+    monkeypatch.setattr(opportunity.random, "choice", lambda _: next(choices))
+    arms = [opportunity.comparison_arm(pairs, size) for size in (3, 5, 3, 3, 5, 3)]
+    assert arms == ["shared", "ordinary", "ordinary", "ordinary", "shared", "shared"]
+    assert not pairs
+
+
+async def test_comparison_is_single_send_balanced_across_slices_and_cache_neutral(
+    test_env, monkeypatch
+):
+    factory, owner, _, cfg = test_env
+    await seed_shared(factory, owner, 7)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 3)
+    monkeypatch.setattr(ranking, "FAST_BATCH", 1)
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
+        path = "/api/sources/matching"
+        await client.put(path, json=dict(CONFIG, compare_shared_passages=True))
+        run = (await client.post("/api/sources/rank")).json()["id"]
+        for _ in range(4):
+            await check_sources({"factory": factory, "settings": cfg}, run)
+        data = (await client.get(f"/api/sources/runs/{run}/diagnostics")).json()
+        assert data["status"] == "completed" and data["ranking"]["compare_shared_passages"]
+        assert data["ranking"]["shared_batches"] == 1
+        assert len(route.calls) == 4  # Two eligible batches, a solo and one earned upgrade.
+        eligible = [a for a in data["attempts"] if "compression_arm" in a]
+        assert sorted(a["compression_arm"] for a in eligible) == ["ordinary", "shared"]
+        assert {a["jobs"] for a in eligible} == {3}
+        assert {a["depth"] for a in eligible} == {"initial"}
+        assert {a["prompt_version"] for a in eligible} == {"v1", "v2"}
+        groups = [a for a in data["aggregates"] if "compression_arm" in a]
+        assert len(groups) == 2
+        for group in groups:
+            assert group["compression_arm"] == group["descriptions"]
+            assert group["valid_reviews"] == group["batch_size"] == 3
+            assert group["requests"] == 1
+        for call, attempt in zip(route.calls, data["attempts"], strict=True):
+            assert (b"<shared-" in call.request.content) == (
+                attempt.get("compression_arm") == "shared"
+            )
+            assert b"compression_arm" not in call.request.content
+        await client.put(path, json=CONFIG)
+        after = await ranking.rank(factory, owner.id, cfg)
+        assert after["cached"] == 7 and len(route.calls) == 4
+
+
+async def test_comparison_respects_budget_and_opt_out_before_reservation(test_env, monkeypatch):
+    factory, owner, _, cfg = test_env
+    await seed_shared(factory, owner, 6)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 3)
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
+        path = "/api/sources/matching"
+        await client.put(path, json=dict(CONFIG, compare_shared_passages=True, daily_requests=1))
+        progress = {}
+        result = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert result["fallback"] == "budget" and result["pending"] == 3
+        assert len(route.calls) == 1
+        assert progress["compression_pairs"] == {
+            "3": "ordinary" if b"<shared-" in route.calls[0].request.content else "shared"
+        }
+
+        await client.put(path, json=dict(CONFIG, compare_shared_passages=True))
+        provider = ranking.discovery_client(factory, cfg, None)
+        complete = provider.complete_structured
+
+        async def opt_out(**kwargs):
+            await client.put(path, json=CONFIG)  # Keep Fast on, revoke only the comparison.
+            return await complete(**kwargs)
+
+        monkeypatch.setattr(provider, "complete_structured", opt_out)
+        monkeypatch.setattr(ranking, "discovery_client", lambda *_: provider)
+        stopped = await ranking.rank(factory, owner.id, cfg)
+        assert stopped["fallback"] == "stopped" and len(route.calls) == 1
 
 
 async def test_section_history_preview_excludes_self_and_other_owners(test_env):

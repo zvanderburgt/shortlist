@@ -173,6 +173,8 @@ class ProfileClaim(Base):
 
     __tablename__ = "profile_claims"
 
+    experience: Mapped[dict | None] = mapped_column(JSONBType)
+
     parent_id: Mapped[str | None] = mapped_column(
         ForeignKey("profile_claims.id", ondelete="SET NULL"), index=True
     )

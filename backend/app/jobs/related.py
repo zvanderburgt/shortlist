@@ -13,12 +13,13 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.db.models import ProfileClaim, SkillEvidence, SourceDocument, User
+from app.db.models import SkillEvidence, SourceDocument, User
 from app.jobs.decisions import fingerprint
 from app.jobs.scoring import NEGATED, WEIGHTS, requirement
 from app.llm.errors import BudgetExceededError, LLMError
 from app.prompts.loader import load_prompt
 from app.resume.constraints import banned_facts
+from app.resume.experience import evidence as experience_evidence
 from app.resume.pii import scrub_resume_pii
 from app.resume.validator import prohibited
 
@@ -92,15 +93,8 @@ async def inputs(db, owner, *, opportunity=False):
     ):
         return [], [], set()
     banned, names = await protections(db, owner)
-    rows = await db.execute(
-        select(ProfileClaim.id, ProfileClaim.claim_text)
-        .where(
-            ProfileClaim.user_id == owner,
-            ProfileClaim.verified_by_user.is_(True),
-            ProfileClaim.kind.is_distinct_from("heading"),
-        )
-        .order_by(ProfileClaim.id)
-    )
+    facts = await experience_evidence(db, owner, "matching")
+    rows = ((c.id, c.claim_text) for c in facts if c.kind != "heading")
     claims = [
         (uid, text) for uid, text in rows if safe(text, names, banned) and not NEGATED.search(text)
     ]
@@ -150,6 +144,12 @@ async def resolve(db, owner, assessments, client, model, *, deadline=None, repor
         for row in rows:
             stored[row.input_hash] = {} if row.dismissed else row.result
     await db.commit()
+
+    async def still_allowed():
+        latest = await inputs(db, owner)
+        await db.commit()
+        return latest == (claims, banned, names)
+
     missing = [k for k, h in hashes.items() if h not in stored]
     insert = sqlite_insert if db.get_bind().dialect.name == "sqlite" else pg_insert
     if deadline is None:
@@ -174,6 +174,7 @@ async def resolve(db, owner, assessments, client, model, *, deadline=None, repor
                         payload=payload.replace("<", r"\u003c").replace(">", r"\u003e")
                     ),
                     response_schema=Decisions,
+                    still_allowed=still_allowed,
                     prompt_version=prompt.version,
                     prompt_hash=prompt.prompt_hash,
                     timeout_seconds=remaining,
@@ -224,6 +225,8 @@ async def resolve(db, owner, assessments, client, model, *, deadline=None, repor
         ):
             stored[row.input_hash] = {} if row.dismissed else row.result
         await db.commit()
+    if not await still_allowed():
+        return {}
     valid = dict(claims)
     return {
         k: dict(stored[h], key=h)

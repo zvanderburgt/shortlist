@@ -6,6 +6,8 @@ from html import escape
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
+from app.resume.grouping import SUMMARY
+from app.resume.grouping import key as normalized
 from app.resume.schemas import ContactHeaderSchema
 
 HTML = Environment(
@@ -41,10 +43,23 @@ def title(heading: dict) -> str:
     return " · ".join(filter(None, parts))
 
 
-def layout(rows: list[dict], header: ContactHeaderSchema):
+def section(row):
+    item, *parents = row["originals"]
+    if item.get("kind") == "stack":
+        return "stack"
+    if item["category"] in ("skill", "education"):
+        return item["category"]
+    if not parents and not item.get("date_range"):
+        context = normalized(item["employer_or_context"])
+        if context in SUMMARY:
+            return "highlights" if context in {"key achievements", "achievements"} else "summary"
+    return "experience"
+
+
+def layout(rows: list[dict], header: ContactHeaderSchema, approved_summary=None):
     contacts = [*header.emails, *header.phones, *header.postal_codes, *header.urls]
     name = header.full_name or "Resume"
-    skills, education = [], []
+    skills, education, summary, highlights = [], [], [], []
     roles = {}
     for row in sorted(rows, key=lambda r: r["originals"][0].get("kind") == "stack"):
         item = row["originals"][0]
@@ -61,33 +76,40 @@ def layout(rows: list[dict], header: ContactHeaderSchema):
             )
         else:
             source, *parents = row["originals"]
+            kind = section(row)
+            if kind in ("summary", "highlights"):
+                (summary if kind == "summary" else highlights).append(text)
+                continue
             role = parents[-1] if parents else source
             key = role["id"] if parents else row["group"]
             _, bullets, projects = roles.setdefault(key, (role, [], {}))
             if len(parents) == 2:
                 project = parents[0]
                 _, bullets = projects.setdefault(project["id"], (project, []))
+                text = text.removeprefix(project["claim_text"] + ": ") or text
             bullets.append(text)
     sections = []
-    if skills:
-        sections.append((2, "Technical Skills", skills))
+    if approved_summary or summary:
+        sections.append((2, "Summary", [approved_summary] if approved_summary else summary))
     if roles:
         sections.append((2, "Experience", []))
     for role, bullets, projects in sorted(
         roles.values(), key=lambda r: chronology(r[0]), reverse=True
     ):
         sections.append((3, title(role), bullets))
-        for project, items in sorted(
-            projects.values(), key=lambda p: chronology(p[0]), reverse=True
-        ):
+        for project, items in projects.values():
             sections.append((4, title(project), items))
+    if highlights:
+        sections.append((2, "Key Achievements", highlights))
+    if skills:
+        sections.append((2, "Technical Skills", skills))
     if education:
         sections.append((2, "Education", education))
     return name, contacts, sections
 
 
-def render(rows: list[dict], header: ContactHeaderSchema) -> tuple[str, str]:
-    name, contacts, sections = layout(rows, header)
+def render(rows: list[dict], header: ContactHeaderSchema, summary=None) -> tuple[str, str]:
+    name, contacts, sections = layout(rows, header, summary)
     html = HTML.render(name=name, contacts=contacts, sections=sections)
     lines = ["# " + markdown(name)]
     if contacts:

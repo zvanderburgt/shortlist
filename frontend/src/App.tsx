@@ -575,6 +575,20 @@ export function App() {
               ).map((id) => (
                 <div key={id} hidden={id !== selectedJob}>
                   <Tailor
+                    updateClaims={(changed) =>
+                      setData(
+                        (d) =>
+                          d && {
+                            ...d,
+                            claims: [
+                              ...changed,
+                              ...d.claims.filter(
+                                (c) => !changed.some((x) => x.id === c.id),
+                              ),
+                            ],
+                          },
+                      )
+                    }
                     building={building === id}
                     built={built?.job_id === id ? built : undefined}
                     consume={() => setBuilt(undefined)}

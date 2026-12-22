@@ -28,6 +28,30 @@
   border-left: 2px solid var(--border);
   padding-left: clamp(0.5rem, 2vw, 1.5rem);
 }
+.evidence-question {
+  min-inline-size: 0;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+.evidence-question legend {
+  max-width: 100%;
+  font-weight: 600;
+}
+.evidence-question button,
+.guided button,
+.experience-section button {
+  min-height: 44px;
+  white-space: normal;
+}
+.evidence-question .row {
+  flex-wrap: wrap;
+}
+.guided h3 {
+  scroll-margin-block: 8rem;
+}
 @media (max-width: 600px) {
   .experience-paths {
     grid-template-columns: 1fr;

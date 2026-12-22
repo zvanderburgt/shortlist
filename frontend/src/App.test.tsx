@@ -658,6 +658,27 @@ describe("Resume assembly", () => {
     expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(0);
     expect(calls.filter((c) => c.path.endsWith("/variants"))).toHaveLength(1);
   });
+  it("links private evidence prompts and approves saved wording by index only", async () => {
+    responses["/jobs/j/tailor"] = {
+      ...resume,
+      validation_report_json: {
+        ...resume.validation_report_json,
+        suggestions: [{ kind: "summary", source_ids: ["C1"], text: "APIs" }],
+        follow_ups: [{ source_id: "C1", topic: "validation" }],
+      },
+    };
+    const user = await start();
+    await user.click(await screen.findByText(/Strengthen your evidence/));
+    expect(screen.getByLabelText(/How did you test/)).toBeTruthy();
+    expect((await button("Save new version")).disabled).toBe(true);
+    await user.click(screen.getByLabelText("Approve this summary"));
+    await user.click(await button("Save new version"));
+    expect(calls.find((c) => c.path.endsWith("/render"))?.body).toEqual({
+      selected_claim_ids: ["C1"],
+      approved_suggestions: [0],
+      contact_source_doc_id: null,
+    });
+  });
   it("can save a revoked header removal without changing any bullets", async () => {
     responses["/jobs/j/variants"] = [resume];
     responses["/variants/variant"] = {

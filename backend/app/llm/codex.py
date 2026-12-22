@@ -209,7 +209,7 @@ def strict_schema(schema):
     return result
 
 
-async def run_turn(rpc, model, mode, messages, schema):
+async def run_turn(rpc, model, mode, messages, schema, *, check_consent=None):
     available = {m["id"]: m["modes"] for m in await rpc.models()}
     if model not in available or (mode != "default" and mode not in available[model]):
         raise PlanError(422, "Refresh the selected Codex model and effort.")
@@ -240,6 +240,8 @@ async def run_turn(rpc, model, mode, messages, schema):
         raise PlanError(502, UNSAFE)
     tid = thread["thread"]["id"]
     text = json.dumps([m for m in messages if m["role"] != "system"], ensure_ascii=False)
+    if check_consent:
+        await check_consent()
     started = await rpc.call(
         "turn/start",
         threadId=tid,
@@ -304,9 +306,9 @@ async def run_turn(rpc, model, mode, messages, schema):
                 answer = item["text"]
 
 
-async def complete(cfg, user_id, model, mode, messages, schema):
+async def complete(cfg, user_id, model, mode, messages, schema, *, check_consent=None):
     if not marker(cfg, user_id, cfg.plan_slot).exists():
         raise PlanError(428, RECONNECT)
     # Keep the deadline outside session(), which maps socket failures to unavailable.
     async with asyncio.timeout(cfg.llm_timeout_seconds), session(user_id, cfg.plan_slot) as rpc:
-        return await run_turn(rpc, model, mode, messages, schema)
+        return await run_turn(rpc, model, mode, messages, schema, check_consent=check_consent)
