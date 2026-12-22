@@ -718,7 +718,9 @@ async def rank(
             progress = {}
         manual = progress.get("manual_review")
         opportunities = config.mode == "fast" and config.opportunity_review
-        if (manual or progress.get("opportunity_signature")) and not opportunities:
+        if progress.get("daily_opportunity") and not (opportunities and config.resume_daily):
+            return dict(mode=config.mode, fallback="stopped")
+        if not opportunities and (manual or progress.get("opportunity_signature")):
             return dict(mode=config.mode, fallback="stopped")
         if fast:
             cfg, problem = resolve(user, settings)
@@ -841,7 +843,7 @@ async def rank(
                     hold_for_review(local, detail["clarification"])
                 if opportunities and not detail["filters"]:
                     local["fit"] = None
-                    if not manual and not config.include_watch and local["decision"] == "watch":
+                    if not config.include_watch and local["decision"] == "watch":
                         detail.update(deferred=True, deferred_reason="watch")
                     detail["_previous"] = []
                     detail["preference_points"] = (
@@ -922,6 +924,7 @@ async def rank(
                 run_id,
                 manual,
                 templates,
+                unranked_only=unranked_only,
             )
         candidates.sort(
             key=lambda c: (

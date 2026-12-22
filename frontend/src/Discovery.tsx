@@ -13,6 +13,12 @@ export type Schedule = {
   at: string;
   timezone: string;
 };
+type QueueState = {
+  ready: number;
+  cooling: number;
+  exhausted: number;
+  next_retry_at?: string;
+};
 type Activity = {
   scope?: RunScope;
   fast_enabled?: boolean;
@@ -48,6 +54,9 @@ type Activity = {
             top_titles?: string[];
             opportunity_preview?: boolean;
             exhausted?: number;
+            queue_states?: { initial: QueueState; upgrade: QueueState };
+            failed_initial?: number;
+            failed_upgrade?: number;
             clarification?: number;
             clarification_reviewed?: number;
             clarification_reasons?: Record<string, number>;
@@ -232,7 +241,7 @@ function LatestDiscovery({ runs }: { runs: Activity["runs"] }) {
           <SourceResults report={report} />
           {report.ranking?.fallback && (
             <p className="warning">
-              {fallback[report.ranking.fallback] ??
+              {fallbackMessage(report.ranking) ??
                 "Ranking was incomplete. See Usage for details."}
             </p>
           )}
@@ -279,6 +288,29 @@ const fallback: Record<string, string> = {
     "Your experience, preferences or scoring settings changed. Choose Rank existing jobs to apply the latest changes.",
   ranking_failed: "Ranking failed. Retry with Rank existing jobs.",
 };
+const opportunityFallback: Record<string, string> = {
+  stopped: "Stopped. Completed reviews are saved.",
+  budget: "Discovery or workspace limit reached. Completed reviews are saved.",
+  skipped_jobs: "Some opportunity reviews failed. Existing scores are saved.",
+  timed_out_jobs: "Some opportunity reviews timed out.",
+  repeated_timeouts:
+    "Fast timed out repeatedly. Check the connection in Settings.",
+  fast_unavailable:
+    "Fast could not finish reviewing. Check the connection in Settings.",
+  ranking_failed: "Ranking failed. Check run details before retrying.",
+};
+function fallbackMessage({
+  mode,
+  fallback: code,
+}: NonNullable<DiscoveryReport["ranking"]>) {
+  if (!code) return;
+  return mode === "opportunity"
+    ? (opportunityFallback[code] ?? fallback[code])
+    : fallback[code];
+}
+const opportunityActions =
+  "For opportunity review, Rank unranked jobs handles only ready, unscored jobs and never upgrades scores. Rank existing jobs can also upgrade scores after first passes earn credit. Daily continuation is opt-in. For a manual full review, use the Inbox.";
+
 const capNames: Record<string, string> = {
   discovery_daily: "Discovery daily requests or cost",
   discovery_requests: "Discovery daily requests",
@@ -325,10 +357,22 @@ function fastFailure(code: string) {
   return `Fast returned no usable reviews (${code.replaceAll("_", " ")}).`;
 }
 
+function queueSummary(state: QueueState) {
+  const next =
+    state.cooling && state.next_retry_at
+      ? ` (earliest retry: ${nextTime(state.next_retry_at, "UTC")})`
+      : "";
+  return `${state.ready} ready · ${state.cooling} in cooldown${next} · ${state.exhausted} exhausted`;
+}
+
 function RunWarnings({ run }: { run: Activity["runs"][number] }) {
   const report = run.report;
   if (report?.kind !== "discovery") return null;
   const ranking = report.ranking;
+  const queues = ranking?.queue_states;
+  const exhausted = queues
+    ? queues.initial.exhausted + queues.upgrade.exhausted
+    : ranking?.exhausted;
   const failed = report.results.filter((source) => source.error).length;
   const skipped = report.results.reduce(
     (sum, source) => sum + (source.skipped ?? 0),
@@ -348,17 +392,24 @@ function RunWarnings({ run }: { run: Activity["runs"][number] }) {
                 : run.last_fast_error
                   ? `Last recorded attempt · ${fastFailure(run.last_fast_error)}`
                   : "Fast stopped without a detailed error."}{" "}
-              Completed reviews are saved. Choose Rank unranked jobs to
-              continue.
+              Completed reviews are saved.
             </>
           ) : ranking.fallback === "no_evidence" ? (
             "Verify profile claims before running opportunity review."
           ) : (
-            (fallback[ranking.fallback] ?? "Previous ranking was incomplete.")
+            (fallbackMessage(ranking) ?? "Previous ranking was incomplete.")
           )}
           {ranking.fallback === "budget" &&
             ranking.cap &&
             ` ${capNames[ranking.cap] ?? ranking.cap}.`}
+        </p>
+      )}
+      {(!!ranking?.failed_initial || !!ranking?.failed_upgrade) && (
+        <p>
+          Failed review actions this run · First pass:{" "}
+          {ranking.failed_initial ?? 0} · Upgrades:{" "}
+          {ranking.failed_upgrade ?? 0}
+          {!!ranking.failed_upgrade && " (existing scores kept)"}
         </p>
       )}
       {ranking?.review_rejections && (
@@ -375,10 +426,24 @@ function RunWarnings({ run }: { run: Activity["runs"][number] }) {
       {report.resume_daily && (
         <p>Daily continuation requested for the next UTC day.</p>
       )}
-      {!!ranking?.exhausted && (
+      {queues && (
+        <>
+          <p>
+            First pass · {ranking.pending} pending without a score ·{" "}
+            {queueSummary(queues.initial)}
+          </p>
+          <p>
+            Possible upgrades (already scored) · {queueSummary(queues.upgrade)}.
+            Ready means no retry delay at the time of this run, not a guaranteed
+            upgrade.
+          </p>
+        </>
+      )}
+      {!!exhausted && (
         <p className="warning">
-          Automatic retries exhausted for {ranking.exhausted} individual jobs.
-          Request a full review from the Inbox to retry them.
+          Automatic retries exhausted for {exhausted}{" "}
+          {exhausted === 1 ? "job" : "jobs"}. Retries don’t reset automatically.
+          Request a full review from the Inbox to try again.
         </p>
       )}
       {run.status === "partial" && (failed > 0 || skipped > 0) && (
@@ -750,6 +815,12 @@ export function Discovery({
             Preview screening
           </button>
         </div>
+        <details>
+          <summary>
+            Which ranking option should I use for opportunity review?
+          </summary>
+          <p>{opportunityActions}</p>
+        </details>
         <div className="end">
           {[false, true].map((unrankedOnly) => (
             <button
@@ -947,6 +1018,7 @@ export function DiscoveryRuns({ run }: { run: Run }) {
   const { activity, failed, refresh } = useActivity(true);
   const [expanded, setExpanded] = useState(false);
   const runs = activity?.runs ?? [];
+  const visibleRuns = expanded ? runs : runs.slice(0, 3);
   return (
     <section className="card stack">
       <h3>Discovery runs</h3>
@@ -966,7 +1038,12 @@ export function DiscoveryRuns({ run }: { run: Run }) {
           schedules.
         </p>
       )}
-      {(expanded ? runs : runs.slice(0, 3)).map((r) => (
+      {visibleRuns.some(
+        (r) =>
+          r.report?.kind === "discovery" &&
+          r.report.ranking?.mode === "opportunity",
+      ) && <small>{opportunityActions}</small>}
+      {visibleRuns.map((r) => (
         <div key={r.id} className="inset">
           <div className="spread">
             <strong>
@@ -1138,7 +1215,9 @@ export function DiscoveryRuns({ run }: { run: Run }) {
                       {r.report.ranking.reviewed != null
                         ? `${r.report.ranking.reviewed} unique jobs reviewed`
                         : `${r.report.ranking.computed} review actions`}{" "}
-                      · {r.report.ranking.pending} pending
+                      {!r.report.ranking.queue_states &&
+                        r.report.ranking.pending != null &&
+                        `· ${r.report.ranking.pending} pending`}
                       {!!r.report.ranking.deferred_unreviewed &&
                         ` · ${r.report.ranking.deferred_unreviewed} Watch jobs deferred`}{" "}
                       · {r.report.ranking.full ?? 0} full reviews this run ·{" "}

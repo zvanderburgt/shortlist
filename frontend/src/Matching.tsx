@@ -138,8 +138,10 @@ export function Matching({
                     semantic thresholds do not restrict access.
                   </p>
                   <p>
-                    Every five initial reviews earn one automatic full review.
-                    You can also request a full review in the Inbox.
+                    Every five successful initial reviews earn one automatic
+                    full review attempt. Ready unscored jobs go first. Rank
+                    unranked jobs skips upgrades. You can also request a full
+                    review in the Inbox.
                   </p>
                   <p>
                     Minimum fit uses tiers. Strong 100 · Good 75 · Stretch 50 ·

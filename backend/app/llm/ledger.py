@@ -53,6 +53,17 @@ def provider_id(
     return uuid.uuid5(user_id, f"shortlist:{slot}:{kind}")
 
 
+def opportunity_metadata(data: dict) -> dict:
+    """Only request shape, never caller text or validation outcomes."""
+    result = {}
+    if data.get("depth") in ("initial", "full"):
+        result["depth"] = data["depth"]
+    for key in ("jobs", "format_revision"):
+        if type(data.get(key)) is int and data[key] > 0:
+            result[key] = data[key]
+    return result
+
+
 def can_bypass_daily_limits(cfg: Settings) -> bool:
     # A zero workspace cap is an explicit pause, not an allowance to override.
     return 0 not in (cfg.max_daily_requests, cfg.max_daily_tokens, cfg.daily_usd_cap)
@@ -342,7 +353,9 @@ class LlmBudgetLedger:
                 if violation is not None:
                     cap_type, detail = violation
                     blocked_run = LlmRun(
-                        diagnostics=diagnostics if self._discovery_run_id else None,
+                        diagnostics=diagnostics
+                        if self._discovery_run_id or task_type == "discovery_opportunity"
+                        else None,
                         provider_id=route_id,
                         user_id=user_id,
                         task_type=task_type,

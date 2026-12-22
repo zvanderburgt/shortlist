@@ -47,26 +47,34 @@ def test_compression_preserves_structure_and_middle_requirements():
     assert compress(ambiguous) == ambiguous
 
 
-def test_citation_binding_and_no_cross_posting_evidence():
-    def review(i, **kwargs):
-        fields = dict(
-            index=i,
-            tier="good",
-            reason="Transferable engineering",
-            concern="Check SDKs",
-            claim=0,
-            evidence="TypeScript",
-            passage="GraphQL",
-        )
-        return opportunity.Recommendation(**(fields | kwargs))
+def review(i, **kwargs):
+    fields = dict(
+        index=i,
+        tier="good",
+        reason="Transferable engineering",
+        concern="Check SDKs",
+        claim=0,
+        evidence="TypeScript",
+        passage="GraphQL",
+    )
+    return opportunity.Recommendation(**(fields | kwargs))
 
+
+def test_citation_binding_and_no_cross_posting_evidence():
     jobs = [{"description": CORE}, {"description": "Rust"}]
 
     def valid(*items):
         return opportunity.validated(items, jobs, [("ref", CLAIM)], set(), [])
 
     assert valid(review(0), review(1))[0]["claim_id"] == "ref"
-    assert not valid(review(1), review(0, evidence="Ruby"))
+    swapped = [review(1), review(0, evidence="Ruby")]
+    claims = [("ref", CLAIM), ("other", "Built Ruby services")]
+    rejected = {}
+    assert not opportunity.validated(swapped, jobs, claims, set(), [], rejected=rejected)
+    assert opportunity.quote_issues(swapped, rejected, jobs, claims) == {
+        "other_job": 1,
+        "other_claim": 1,
+    }
     assert not valid(review(0), review(0))
     assert not valid(review(0, passage="."), review(1, passage="Rust", evidence="."))
     parsed = opportunity.Reviews.model_validate(
@@ -78,8 +86,50 @@ def test_citation_binding_and_no_cross_posting_evidence():
     assert valid(review(0, tier="weak", claim=-1, evidence=""))
 
 
+def test_review_diagnostics_distinguish_item_errors_from_failed_jobs():
+    claims = [("ref", CLAIM)]
+    rows = [
+        review(0, claim=1234),
+        review(1, claim=-1, evidence=""),
+        review(2, claim=-1, tier="weak"),
+        review(3),
+        review(3),
+        review(5678),
+    ]
+    reply = opportunity.Reviews.model_validate({"reviews": [r.model_dump() for r in rows]})
+    jobs = [{"description": CORE}] * 5
+    rejected = {}
+    assert not opportunity.validated(reply.reviews, jobs, claims, set(), [], rejected=rejected)
+    metrics = opportunity.review_diagnostics(reply, rejected, jobs, claims)
+    assert metrics["returned_items"] == 6
+    assert metrics["job_issues"] == {"missing": 1, "duplicate": 1, "invalid": 1}
+    assert metrics["claim_issues"] == {
+        "out_of_range": 1,
+        "minus_one_tier": 1,
+        "minus_one_evidence": 1,
+    }
+    assert metrics["rejections"] == {"claim_index": 3, "job_index": 2}
+    assert "1234" not in str(metrics) and "5678" not in str(metrics)
+
+    jobs = [{"description": CORE, "title": "Engineer"}] * 4
+    mismatches = [
+        review(0, evidence=""),
+        review(1, passage="SQL"),
+        review(2, passage="Engineer"),
+        review(3, evidence="GraphQL"),
+    ]
+    rejected = {}
+    assert not opportunity.validated(mismatches, jobs, claims, set(), [], rejected=rejected)
+    assert opportunity.quote_issues(mismatches, rejected, jobs, claims) == {
+        "empty": 1,
+        "too_short": 1,
+        "title_company": 1,
+        "cross_field": 1,
+    }
+
+
 def test_long_reasons_still_need_valid_citations_and_safe_text():
-    reason = "Relevant engineering experience. " * 15
+    reason = "Relevant engineering experience. " * 16
     item = dict(
         tier="good",
         reason=reason,
@@ -101,7 +151,7 @@ def test_long_reasons_still_need_valid_citations_and_safe_text():
         {"reviews": [dict(row, index=i) for i, row in enumerate(rows)]}
     )
     assert parsed._reason_checks == {
-        "over_400": 3,
+        "over_500": 3,
         "too_long": 1,
         "not_text": 1,
         "blank": 1,
@@ -214,23 +264,64 @@ async def test_batches_consent_cache_manual_and_late_digest(test_env):
         assert (await client.post(path)).status_code == 409
 
 
-async def test_daily_cap_continues_full_review_even_with_fit(test_env):
+async def test_initials_precede_upgrades_and_daily_intent_survives_explicit_run(
+    test_env, monkeypatch
+):
+    from uuid import UUID
+
+    from app.db.models import DiscoveryRun
+    from app.jobs.discovery import pending
+
     factory, owner, _, cfg = test_env
-    await seed(factory, owner, 5)
+    await seed(factory, owner, 6)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 5)
+    tomorrow = datetime.now(UTC) + timedelta(days=1)
+    ctx = {"factory": factory, "settings": cfg}
     async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
         route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
-        await client.put("/api/sources/matching", json=dict(CONFIG, daily_requests=1))
+        await client.put(
+            "/api/sources/matching", json=dict(CONFIG, daily_requests=1, resume_daily=True)
+        )
         first = await ranking.rank(factory, owner.id, cfg)
         assert first["computed"] == 5 and first["fallback"] == "budget", first
-        assert len(route.calls) == 1
+        assert first["queue_states"]["initial"]["ready"] == 1
+        assert first["queue_states"]["upgrade"]["ready"] == 5
         async with factory.begin() as db:
+            user = await db.get(User, owner.id)
+            assert user.opportunity_state["credit"] == 5
+            user.opportunity_state = dict(user.opportunity_state, next_full=True)
             await db.execute(
                 update(LlmRun).values(created_at=datetime.now(UTC) - timedelta(days=1))
             )
-        second = await ranking.rank(factory, owner.id, cfg, unranked_only=True)
-        assert second["full"] == 1 and second["computed"] == 1, second
-        assert second["reviewed"] == second["cached"] == 5
+        second = await ranking.rank(factory, owner.id, cfg)
+        assert second["pending"] == 0 and second["fallback"] == "budget"
         assert len(route.calls) == 2
+        assert b"Review depth: full" not in route.calls[-1].request.content
+        async with factory.begin() as db:
+            cached = await db.scalar(select(Listing))
+            cached.fit = None  # The compatible assessment, not a numeric fit, decides eligibility.
+            cached_id = cached.id
+            await db.execute(
+                update(LlmRun).values(created_at=datetime.now(UTC) - timedelta(days=1))
+            )
+        explicit = (await client.post("/api/sources/rank?unranked_only=true")).json()["id"]
+        async with factory.begin() as db:
+            assert (await pending(db, tomorrow))[0][0] == UUID(explicit)
+            assert (await db.get(User, owner.id)).opportunity_state["resume_after"]
+        await check_sources(ctx, explicit)
+        assert len(route.calls) == 2
+        async with factory.begin() as db:
+            assert (await db.get(Listing, cached_id)).fit == 75
+            daily = (await pending(db, tomorrow))[0][0]
+            assert daily != UUID(explicit)
+        await check_sources(ctx, str(daily))
+        async with factory() as db:
+            stats = (await db.get(DiscoveryRun, daily)).report["ranking"]
+            assert stats["full"] == stats["computed"] == 1
+            assert stats["reviewed"] == stats["cached"] == 6
+            assert stats["queue_states"]["upgrade"]["ready"] == 5
+            assert (await db.get(User, owner.id)).opportunity_state["credit"] == 1
+        assert len(route.calls) == 3
 
 
 def test_repeated_company_terms_never_remove_obligations():
@@ -423,10 +514,11 @@ async def test_invalid_streak_isolates_jobs_and_reports_safe_reasons_across_slic
         assert "hidden@example.org" not in json.dumps(report)
 
 
-async def test_batching_resumes_after_a_valid_solo_review(test_env, monkeypatch):
+async def test_normal_batches_resume_after_a_valid_solo_review(test_env, monkeypatch):
     factory, owner, _, cfg = test_env
-    await seed(factory, owner, 5)
-    monkeypatch.setattr(opportunity, "MAX_BATCH", 2)
+    await seed(factory, owner, 8)
+    monkeypatch.setattr(opportunity, "MAX_BATCH", 4)
+    monkeypatch.setattr(ranking, "FAST_BATCH", 2)
     sizes = []
 
     def recover(request):
@@ -437,16 +529,110 @@ async def test_batching_resumes_after_a_valid_solo_review(test_env, monkeypatch)
         if len(sizes) == 1:
             items[0]["claim"] = 999
             items[1]["index"] = 99
+            items[2]["evidence"] = items[3]["evidence"] = "not in the claim"
             message["content"] = json.dumps({"reviews": items})
         return httpx.Response(200, json=data)
 
     async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
         mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=recover)
         await client.put("/api/sources/matching", json=CONFIG)
-        report = await ranking.rank(factory, owner.id, cfg)
-        assert sizes == [2, 1, 2]
-        assert report["reviewed"] == 3 and report["pending"] == 2
-        assert report["review_rejections"] == {"claim_index": 1, "job_index": 1}
+        progress = {}
+        first = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert first["resume"] and sizes == [4, 1]
+        report = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert sizes == [4, 1, 3]
+        assert report["reviewed"] == 4 and report["pending"] == 4
+        assert report["failed_initial"] == report["queue_states"]["initial"]["cooling"] == 4
+        assert report["queue_states"]["upgrade"]["ready"] == 4
+        assert report["review_rejections"] == {"claim_index": 1, "job_index": 1, "evidence": 2}
+
+
+async def test_collapse_counts_towards_solo_retry_cap_and_manual_recovery(test_env):
+    factory, owner, _, cfg = test_env
+    await seed(factory, owner)
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        route = mock.post(cfg.llm_base_url + "/chat/completions").respond(
+            200, json={"choices": [{"message": {"content": '{"reviews":[]}'}}]}
+        )
+        await client.put("/api/sources/matching", json=CONFIG)
+        first = await ranking.rank(factory, owner.id, cfg)
+        queue = first["queue_states"]["initial"]
+        assert queue["cooling"] == first["failed_initial"] == 2
+        assert datetime.fromisoformat(queue["next_retry_at"]) > datetime.now(UTC)
+        await ranking.rank(factory, owner.id, cfg, unranked_only=True)
+        assert len(route.calls) == 1
+        for failures in (1, 2):
+            async with factory.begin() as db:
+                for row in await db.scalars(select(Listing)):
+                    assert row.fit_detail["failures"] == failures
+                    cause = "batch_collapse" if failures == 1 else "individual"
+                    assert row.fit_detail["retry_cause"] == cause
+                    row.fit_detail = dict(row.fit_detail, retry_at=0)
+                    uid = row.id
+            result = await ranking.rank(factory, owner.id, cfg)
+        assert result["queue_states"]["initial"] == dict(ready=0, cooling=0, exhausted=2)
+        assert result["failed_initial"] == 2 and result["failed_upgrade"] == 0
+        await ranking.rank(factory, owner.id, cfg, unranked_only=True)
+        assert [c.request.content.count(b"Product builder") for c in route.calls] == [2, 1, 1, 1, 1]
+        path = f"/api/sources/listings/{uid}/opportunity"
+        ctx = {"factory": factory, "settings": cfg}
+        manual = (await client.post(path)).json()["id"]
+        await check_sources(ctx, manual)
+        summary = (await client.get(f"/api/sources/runs/{manual}/diagnostics")).json()["ranking"]
+        assert summary["failed_initial"] == 1 and summary["failed_upgrade"] == 0
+        async with factory() as db:
+            assert (await db.get(Listing, uid)).fit_detail["failures"] == 3
+        route.mock(side_effect=reply)
+        await check_sources(ctx, (await client.post(path)).json()["id"])
+        assert len(route.calls) == 7
+        async with factory() as db:
+            row = await db.get(Listing, uid)
+            assert row.fit == 100 and row.fit_detail["opportunity"]["depth"] == "full"
+            assert not {"retry", "retry_cause", "failures", "retry_at"}.intersection(row.fit_detail)
+
+
+async def test_failed_upgrades_spend_credit_keep_scores_and_survive_slices(test_env, monkeypatch):
+    factory, owner, _, cfg = test_env
+    await seed(factory, owner, 15)
+    async with factory.begin() as db:
+        await db.execute(update(Listing).values(fit=50))  # Old mode, no compatible assessment.
+    async with _make_client_for_user(factory, owner, cfg) as client, respx.mock() as mock:
+        route = mock.post(cfg.llm_base_url + "/chat/completions").mock(side_effect=reply)
+        await client.put("/api/sources/matching", json=CONFIG)
+        initial = await ranking.rank(factory, owner.id, cfg, unranked_only=True)
+        assert initial["computed"] == initial["queue_states"]["upgrade"]["ready"] == 15
+        assert not initial.get("full")
+        # The daily opt-in can be revoked after the run was queued.
+        stopped = await ranking.rank(factory, owner.id, cfg, progress={"daily_opportunity": True})
+        assert stopped["fallback"] == "stopped"
+        route.mock(side_effect=None).respond(401, json={})
+        outage = await ranking.rank(factory, owner.id, cfg)
+        assert outage["fallback"] == "fast_unavailable" and not outage["failed_upgrade"]
+        async with factory() as db:
+            assert (await db.get(User, owner.id)).opportunity_state["credit"] == 15
+        route.respond(200, json={"choices": []})
+        empty = await ranking.rank(factory, owner.id, cfg)
+        assert empty["fast_error"] == "empty_choices" and not empty["failed_upgrade"]
+        async with factory() as db:
+            assert (await db.get(User, owner.id)).opportunity_state["credit"] == 10
+        monkeypatch.setattr(ranking, "FAST_BATCH", 1)
+        progress = {}
+        route.respond(200, json={"choices": [{"message": {"content": "{"}}]})
+        first = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert first["resume"] and first["failed_upgrade"] == 1
+        async with factory() as db:
+            assert (await db.get(User, owner.id)).opportunity_state["credit"] == 5
+        route.respond(200, json={"choices": [{"message": {"content": '{"reviews":[]}'}}]})
+        result = await ranking.rank(factory, owner.id, cfg, progress=progress)
+        assert not result.get("resume") and result["fallback"] == "skipped_jobs"
+        assert result["failed_upgrade"] == result["failed"] == 2
+        assert result["failed_initial"] == result["pending"] == 0
+        assert result["queue_states"]["upgrade"]["ready"] == 13
+        assert result["queue_states"]["upgrade"]["cooling"] == 2
+        async with factory() as db:
+            assert (await db.get(User, owner.id)).opportunity_state["credit"] == 0
+            for row in await db.scalars(select(Listing)):
+                assert row.fit == 75 and row.fit_detail["opportunity"]["depth"] == "initial"
 
 
 async def test_daily_rotation_and_continuation(test_env, monkeypatch):
@@ -584,6 +770,7 @@ async def test_watch_manual_review_and_duplicate_cache(test_env):
         stats = await ranking.rank(factory, owner.id, cfg)
         assert stats["deferred"] == stats["deferred_unreviewed"] == 2
         assert stats["clarification_reviewed"] == stats["pending"] == 0
+        assert all(not any(queue.values()) for queue in stats["queue_states"].values())
         page = (await client.get("/api/sources/listings?fit=eligible")).json()
         assert not route.calls and page["opportunity_pending"] == 0
         assert (await client.get("/api/sources/listings?fit=awaiting")).json()["total"] == 0
@@ -887,12 +1074,20 @@ async def test_ranking_diagnostics_separate_provider_success_from_validation(tes
         assert "private_message" not in response.text and "do not export" not in response.text
         (attempt,) = data["attempts"]
         assert attempt["match"] == "run_id" and attempt["provider_status"] == "succeeded"
+        (group,) = data["aggregates"]
+        assert group["format_revision"] == attempt["format_revision"] == opportunity.FORMAT_REVISION
+        assert group["depth"] == "initial" and group["attempted_jobs"] == 3
+        assert group["zero_batches"] == 1 and group["returned_items"] == 3
+        assert group["rejections"] == data["ranking"]["review_rejections"]
         assert attempt["validation"] == {
             "depth": "initial",
             "jobs": 3,
             "valid_reviews": 0,
             "invalid_fields": {"tier": 1, "reason": 1, "other": 1},
-            "reason_checks": {"within_400": 2, "not_text": 1},
+            "returned_items": 3,
+            "claim_issues": {},
+            "job_issues": {},
+            "reason_checks": {"within_500": 2, "not_text": 1},
             "rejections": {"passage": 1, "evidence": 1, "malformed": 1},
             "quote_issues": {"spacing": 1, "case": 1},
         }

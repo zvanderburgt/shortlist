@@ -542,7 +542,12 @@ async def stop_ranking(
     )
     if not run or (run.trigger != "ranking" and not (run.report or {}).get("ranking")):
         raise HTTPException(409, "No active ranking to stop.")
-    if owner.opportunity_state:
+    report = run.report or {}
+    if owner.opportunity_state and not (
+        report.get("unranked_only")
+        or report.get("preview")
+        or report.get("ranking_progress", {}).get("manual_review")
+    ):
         owner.opportunity_state = {
             k: v for k, v in owner.opportunity_state.items() if k != "resume_after"
         }

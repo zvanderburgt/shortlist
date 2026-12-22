@@ -6,7 +6,7 @@ import {
   type Priorities,
   type Presets,
 } from "./RankingPriorities";
-import { JobDescription } from "./JobDescription";
+import { JobDescription, rolePreview } from "./JobDescription";
 import { DiscoveryHistory } from "./DiscoveryHistory";
 import { FilterSimulation } from "./FilterSimulation";
 import { Adzuna } from "./Adzuna";
@@ -31,7 +31,31 @@ export type Posting = {
   location?: string;
   work_mode?: string;
   url: string;
+  salary_min?: number | null;
+  salary_max?: number | null;
+  salary_currency?: string | null;
+  salary_period?: string | null;
 };
+
+function salary(posting: Posting) {
+  const low = posting.salary_min?.toLocaleString("en-CA");
+  const high = posting.salary_max?.toLocaleString("en-CA");
+  if (!low && !high) return <small>Salary unavailable</small>;
+  const amount = !low
+    ? `Up to ${high}`
+    : !high
+      ? `From ${low}`
+      : low === high
+        ? low
+        : `${low}–${high}`;
+  return (
+    <strong>
+      Salary · {amount} {posting.salary_currency}
+      {posting.salary_period && ` / ${posting.salary_period}`}
+    </strong>
+  );
+}
+
 const views = { inbox: "Inbox", saved: "Saved", dismissed: "Dismissed" };
 type View = keyof typeof views;
 const defaults = {
@@ -152,6 +176,14 @@ const deferredReasons: Record<string, string> = {
   similarity: "Below the semantic similarity cutoff for this run.",
   budget: "Higher-priority jobs filled this run’s request slots.",
 };
+
+function fastAssessment(detail: Page["items"][number]["fit_detail"]) {
+  return detail?.mode === "fast" &&
+    detail.assessment &&
+    "qualification" in detail.assessment
+    ? detail.assessment
+    : undefined;
+}
 
 function pendingLabel(
   detail: { deferred?: boolean; retry?: boolean },
@@ -799,24 +831,24 @@ export function Inbox({
             job_id,
           }) => (
             <article className="inset review-job" key={id}>
-              <div className="spread">
-                <div>
-                  <h3 className="row">
-                    {selectable && (
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${p.title} at ${p.company}`}
-                        disabled={pending || state !== "ready"}
-                        checked={selected.includes(id)}
-                        onChange={(event) =>
-                          select(
-                            event.target.checked
-                              ? [...selected, id]
-                              : selected.filter((key) => key !== id),
-                          )
-                        }
-                      />
-                    )}
+              <div className="posting-preview">
+                <div className="row">
+                  {selectable && (
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${p.title} at ${p.company}`}
+                      disabled={pending || state !== "ready"}
+                      checked={selected.includes(id)}
+                      onChange={(event) =>
+                        select(
+                          event.target.checked
+                            ? [...selected, id]
+                            : selected.filter((key) => key !== id),
+                        )
+                      }
+                    />
+                  )}
+                  <h3>
                     <button
                       className="posting-title"
                       aria-controls={"posting-" + id}
@@ -829,18 +861,14 @@ export function Inbox({
                       <ChevronDown size={18} aria-hidden="true" />
                     </button>
                   </h3>
-                  <FeedbackNote feedback={dismissal} />
-                  <p>
-                    {[p.company, p.location, p.work_mode, source]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
                 </div>
-                <div className="row">
+                <div className="posting-company">
+                  {[p.company, p.location, p.work_mode]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </div>
+                <div className="row posting-match">
                   {expired && <span className="tag">No longer listed</span>}
-                  {decision && (
-                    <span className="tag capitalize">{decision}</span>
-                  )}
                   {job_id && (
                     <span className="status-pill status-ready">
                       {package_built ? "Package built" : "Scored"}
@@ -849,18 +877,14 @@ export function Inbox({
                   {external_package && (
                     <span className="tag">External package</span>
                   )}
-                  {detail?.mode === "pending" && (
+                  {detail?.mode === "pending" ? (
                     <span className="status-pill status-pending">
                       {pendingLabel(detail, queued)}
                     </span>
-                  )}
-                  {detail?.mode === "opportunity" ? (
+                  ) : detail?.mode === "opportunity" ? (
                     <span className="status-pill capitalize">
                       {detail.opportunity
-                        ? detail.opportunity.tier +
-                          " · " +
-                          detail.opportunity.depth +
-                          " review"
+                        ? detail.opportunity.tier + " opportunity"
                         : detail.deferred
                           ? "Automatic review off"
                           : detail.retry
@@ -869,154 +893,32 @@ export function Inbox({
                               : "Review incomplete"
                             : "Awaiting review"}
                     </span>
+                  ) : fit == null && !fastAssessment(detail) ? (
+                    <span className="tag capitalize">
+                      {decision ?? "Not assessed"}
+                    </span>
                   ) : (
                     <Rating
+                      compact={!expanded[id]}
                       fit={fit}
                       discovery={detail?.mode === "fast" ? "fast" : "estimate"}
-                      assessment={
-                        detail?.mode === "fast" &&
-                        detail.assessment &&
-                        "qualification" in detail.assessment
-                          ? detail.assessment
-                          : undefined
-                      }
+                      assessment={fastAssessment(detail)}
                     />
                   )}
+                  {salary(p)}
+                  {possible_package && !external_package && !package_built && (
+                    <span className="tag">Possible external package</span>
+                  )}
+                  {!!detail?.clarification?.length && (
+                    <span className="tag">Needs confirmation</span>
+                  )}
                 </div>
+                {!expanded[id] && p.description && (
+                  <p className="posting-excerpt">
+                    {rolePreview(p.description)}
+                  </p>
+                )}
               </div>
-              {scores && (
-                <div className="row">
-                  <strong>Priority · {scores.priority}/100</strong>
-                  <span>
-                    Desirability ·{" "}
-                    {fitOnly
-                      ? "Not weighted"
-                      : scores.desirability == null
-                        ? "Unknown"
-                        : scores.desirability + "/100"}
-                  </span>
-                  {data.priorities?.preset === "legacy" && (
-                    <small>Balanced preview</small>
-                  )}
-                </div>
-              )}
-              {detail?.mode === "opportunity" && (
-                <div className="stack">
-                  {detail.deferred && detail.opportunity?.depth !== "full" && (
-                    <p>
-                      Automatic Watch reviews are off. You can still request a
-                      full review.
-                    </p>
-                  )}
-                  {detail.retry && !detail.deferred && (
-                    <p className="warning">
-                      {(detail.failures ?? 0) >= 3
-                        ? "Three review attempts failed. Request a full review to try again."
-                        : "Fast couldn't complete the review. A later ranking run can retry it."}
-                    </p>
-                  )}
-                  {detail.opportunity && (
-                    <>
-                      <p>{detail.opportunity.reason}</p>
-                      {detail.opportunity.concern && (
-                        <p>
-                          <strong>Worth checking</strong> ·{" "}
-                          {detail.opportunity.concern}
-                        </p>
-                      )}
-                      <details>
-                        <summary>Review evidence</summary>
-                        <p>Posting · {detail.opportunity.passage}</p>
-                        {detail.opportunity.claim_id && (
-                          <p>
-                            Verified experience ·{" "}
-                            {claims?.find(
-                              (c) =>
-                                c.verified_by_user &&
-                                c.id === detail.opportunity?.claim_id,
-                            )?.claim_text ??
-                              "Review your current profile and rerank."}
-                          </p>
-                        )}
-                      </details>
-                    </>
-                  )}
-                  {detail.opportunity?.depth !== "full" &&
-                    !expired &&
-                    view !== "dismissed" && (
-                      <button
-                        className="secondary"
-                        disabled={pending || data.run_active}
-                        onClick={async () => {
-                          wait(true);
-                          report("");
-                          try {
-                            await api(
-                              "/sources/listings/" + id + "/opportunity",
-                              undefined,
-                              "POST",
-                            );
-                            refresh((v) => v + 1);
-                          } catch {
-                            report(
-                              "Couldn’t queue a full review. Check opportunity settings and active runs.",
-                            );
-                          } finally {
-                            wait(false);
-                          }
-                        }}
-                      >
-                        Request full review with Fast
-                      </button>
-                    )}
-                </div>
-              )}
-              {possible_package && !external_package && !package_built && (
-                <p className="warning">
-                  Possible external package · Check the company and title before
-                  applying.
-                </p>
-              )}
-              {!!detail?.clarification?.length && (
-                <p className="warning">
-                  {detail.mode === "fast" || detail.opportunity
-                    ? "Reviewed · "
-                    : ""}
-                  {detail.clarification
-                    .map(
-                      (reason) =>
-                        (
-                          ({
-                            confirm_remote_eligibility:
-                              "Confirm whether you can work remotely from Canada",
-                            confirm_location: "Confirm the office location",
-                            confirm_salary: "Confirm the posted salary",
-                            insufficient_requirements:
-                              "Too few requirements to score",
-                          }) as Record<string, string>
-                        )[reason] ?? readable(reason),
-                    )
-                    .join(" · ")}
-                </p>
-              )}
-              {result && !detail?.clarification?.length && (
-                <p>
-                  {[
-                    readable(result.reason),
-                    ...(result.reasons ?? [])
-                      .filter((r) => r !== result.reason)
-                      .map(readable),
-                    ...result.requirements,
-                    result.region_note &&
-                      result.region_note !== result.reason &&
-                      readable(result.region_note),
-                    result.stack_score != null &&
-                      "Stack " + result.stack_score + " / 100",
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </p>
-              )}
               {score && (
                 <div className="row">
                   {view !== "saved" && (
@@ -1060,154 +962,13 @@ export function Inbox({
                   )}
                 </div>
               )}
-              <details
+              <div
                 id={"posting-" + id}
-                open={!!expanded[id]}
-                onToggle={(event) => {
-                  const open = event.currentTarget.open;
-                  setExpanded((prev) =>
-                    !!prev[id] === open ? prev : { ...prev, [id]: open },
-                  );
-                }}
+                hidden={!expanded[id]}
+                className="stack"
               >
-                <summary>
-                  Review match and posting <ChevronDown size={18} />
-                </summary>
-                <div className="stack">
-                  {!!result?.core?.length && (
-                    <p>Core skills · {result.core.join(", ")}</p>
-                  )}
-                  {!!result?.adjacent?.length && (
-                    <p>Adjacent skills · {result.adjacent.join(", ")}</p>
-                  )}
-                  {!!result?.gaps?.length && (
-                    <p>Gaps at assessment · {result.gaps.join(", ")}</p>
-                  )}
-                  {(metadata?.confirm_location ||
-                    result?.region_note === "confirm_remote_eligibility" ||
-                    result?.region_note === "confirm_location") && (
-                    <p className="warning">
-                      Confirm location and remote eligibility with the employer.
-                    </p>
-                  )}
-                  {metadata?.virtual && <p>Virtual location listed</p>}
-                  {metadata?.requisition_id && (
-                    <p>Requisition {metadata.requisition_id}</p>
-                  )}
-                  {expires_at && <p>Posting expires {date(expires_at)}</p>}
-                  {detail && (
-                    <div className="info">
-                      <strong>
-                        {detail.mode === "opportunity"
-                          ? "Opportunity review"
-                          : detail.mode === "fast"
-                            ? "Fast assessment"
-                            : detail.mode === "pending"
-                              ? pendingLabel(detail, queued)
-                              : "Provisional estimate"}{" "}
-                        · Profile v{detail.profile_version}
-                      </strong>
-                      {scores && <FactorDetails factors={detail.factors} />}
-                      {!!detail.filters?.length && (
-                        <p>
-                          Filtered ·{" "}
-                          {detail.filters
-                            .map((f) => f.replaceAll("_", " "))
-                            .join(", ")}
-                        </p>
-                      )}
-                      {detail.assessment &&
-                        ("qualification" in detail.assessment ? (
-                          <Evidence
-                            assessment={detail.assessment}
-                            claims={claims}
-                            navigate={navigate}
-                          />
-                        ) : (
-                          <PreviousAssessment value={detail.assessment} />
-                        ))}
-                      {detail.similarity !== undefined && (
-                        <p>
-                          Semantic similarity · {detail.similarity.toFixed(3)}{" "}
-                          (not a fit score).
-                          {detail.closest_title_role &&
-                            ` Closest title match: ${detail.closest_title_role}.`}
-                          {detail.description_boost &&
-                            " The description increased this job’s similarity."}
-                        </p>
-                      )}
-                      {queued && (
-                        <p>
-                          Selected for the current Fast run. This list refreshes
-                          automatically.
-                        </p>
-                      )}
-                      {detail.mode === "pending" && !queued && (
-                        <p>
-                          {detail.deferred
-                            ? (deferredReasons[detail.deferred_reason ?? ""] ??
-                              "Outside the current automatic screening selection.")
-                            : detail.retry
-                              ? "Fast could not score this job. Untried jobs take priority on the next run."
-                              : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
-                          You can also score this job manually.
-                        </p>
-                      )}
-                      {(!detail.mode || detail.mode === "provisional") &&
-                        detail.points && (
-                          <p>
-                            Rules {detail.rules}/100 · Role {detail.points.role}
-                            /45 · Confirmed terms {detail.points.evidence}/35 ·
-                            Location {detail.points.location}/12 · Work mode{" "}
-                            {detail.points.mode}
-                            /8
-                          </p>
-                        )}
-                      {detail.lowered_for && (
-                        <p>
-                          Dismissal preference · up to 10 points off for this{" "}
-                          {detail.lowered_for}
-                        </p>
-                      )}
-                      {(!detail.mode || detail.mode === "provisional") &&
-                        detail.matched && (
-                          <>
-                            {detail.role && <p>Closest role · {detail.role}</p>}
-                            <p>
-                              Shared terms ·{" "}
-                              {detail.matched.join(", ") || "None found"}
-                            </p>
-                            {evidence && detail.matched.length > 0 && (
-                              <details>
-                                <summary>
-                                  Confirmed experience <ChevronDown size={16} />
-                                </summary>
-                                {detail.matched.map((term) => {
-                                  const claim = evidence[term];
-                                  return (
-                                    <p key={term}>
-                                      <strong>{term}</strong> ·{" "}
-                                      {claim ? (
-                                        <>
-                                          {claim.alias ? "Alias · " : ""}
-                                          {claim.context} · {claim.text}
-                                        </>
-                                      ) : (
-                                        "Evidence changed. Rank existing jobs again."
-                                      )}
-                                    </p>
-                                  );
-                                })}
-                              </details>
-                            )}
-                          </>
-                        )}
-                    </div>
-                  )}
-                  <small>
-                    {source} · Last seen {date(last_seen)}
-                  </small>
-                  <div className="spread">
+                {expanded[id] && (
+                  <>
                     <div className="row">
                       {(links ?? [{ source, url: p.url }]).map((link) => (
                         <a
@@ -1219,37 +980,341 @@ export function Inbox({
                           View on {link.source} ↗
                         </a>
                       ))}
+                      <small>
+                        {source} · Last seen {date(last_seen)}
+                      </small>
                     </div>
-                    {score &&
-                      (job_id ? (
-                        <button onClick={() => openRanked?.(job_id)}>
-                          Open ranked job
-                        </button>
-                      ) : (
-                        !external_package &&
-                        !expired &&
-                        view !== "dismissed" && (
+                    <FeedbackNote feedback={dismissal} />
+                    {decision &&
+                      (fit != null ||
+                        fastAssessment(detail) ||
+                        detail?.mode === "pending" ||
+                        detail?.mode === "opportunity") && (
+                        <strong className="capitalize">{decision}</strong>
+                      )}
+                    {scores && (
+                      <div className="row">
+                        <strong>Priority · {scores.priority}/100</strong>
+                        <span>
+                          Desirability ·{" "}
+                          {fitOnly
+                            ? "Not weighted"
+                            : scores.desirability == null
+                              ? "Unknown"
+                              : scores.desirability + "/100"}
+                        </span>
+                        {data.priorities?.preset === "legacy" && (
+                          <small>Balanced preview</small>
+                        )}
+                      </div>
+                    )}
+                    {detail?.mode === "opportunity" && (
+                      <div className="stack">
+                        {detail.deferred &&
+                          detail.opportunity?.depth !== "full" && (
+                            <p>
+                              Automatic Watch reviews are off. You can still
+                              request a full review.
+                            </p>
+                          )}
+                        {detail.retry && !detail.deferred && (
+                          <p className="warning">
+                            {(detail.failures ?? 0) >= 3
+                              ? "Three review attempts failed. Request a full review to try again."
+                              : "Fast couldn't complete the review. A later ranking run can retry it."}
+                          </p>
+                        )}
+                        {detail.opportunity && (
                           <>
-                            <button
-                              className={build ? "secondary" : ""}
-                              onClick={() => score(p)}
-                            >
-                              {detail?.mode === "fast"
-                                ? "Save assessment"
-                                : "Score with Fast"}
-                            </button>
-                            {build && (
-                              <button onClick={() => build(p)}>
-                                Build resume
-                              </button>
+                            <small className="capitalize">
+                              {detail.opportunity.depth} review
+                            </small>
+                            <p>{detail.opportunity.reason}</p>
+                            {detail.opportunity.concern && (
+                              <p>
+                                <strong>Worth checking</strong> ·{" "}
+                                {detail.opportunity.concern}
+                              </p>
                             )}
+                            <details>
+                              <summary>Review evidence</summary>
+                              <p>Posting · {detail.opportunity.passage}</p>
+                              {detail.opportunity.claim_id && (
+                                <p>
+                                  Verified experience ·{" "}
+                                  {claims?.find(
+                                    (c) =>
+                                      c.verified_by_user &&
+                                      c.id === detail.opportunity?.claim_id,
+                                  )?.claim_text ??
+                                    "Review your current profile and rerank."}
+                                </p>
+                              )}
+                            </details>
                           </>
-                        )
-                      ))}
-                  </div>
-                  {expanded[id] && <JobDescription text={p.description} />}
-                </div>
-              </details>
+                        )}
+                        {detail.opportunity?.depth !== "full" &&
+                          !expired &&
+                          view !== "dismissed" && (
+                            <button
+                              className="secondary"
+                              disabled={pending || data.run_active}
+                              onClick={async () => {
+                                wait(true);
+                                report("");
+                                try {
+                                  await api(
+                                    "/sources/listings/" + id + "/opportunity",
+                                    undefined,
+                                    "POST",
+                                  );
+                                  refresh((v) => v + 1);
+                                } catch {
+                                  report(
+                                    "Couldn’t queue a full review. Check opportunity settings and active runs.",
+                                  );
+                                } finally {
+                                  wait(false);
+                                }
+                              }}
+                            >
+                              Request full review with Fast
+                            </button>
+                          )}
+                      </div>
+                    )}
+                    {possible_package &&
+                      !external_package &&
+                      !package_built && (
+                        <p className="warning">
+                          Possible external package · Check the company and
+                          title before applying.
+                        </p>
+                      )}
+                    {!!detail?.clarification?.length && (
+                      <p className="warning">
+                        {detail.mode === "fast" || detail.opportunity
+                          ? "Reviewed · "
+                          : ""}
+                        {detail.clarification
+                          .map(
+                            (reason) =>
+                              (
+                                ({
+                                  confirm_remote_eligibility:
+                                    "Confirm whether you can work remotely from Canada",
+                                  confirm_location:
+                                    "Confirm the office location",
+                                  confirm_salary: "Confirm the posted salary",
+                                  insufficient_requirements:
+                                    "Too few requirements to score",
+                                }) as Record<string, string>
+                              )[reason] ?? readable(reason),
+                          )
+                          .join(" · ")}
+                      </p>
+                    )}
+                    {result && !detail?.clarification?.length && (
+                      <p>
+                        {[
+                          readable(result.reason),
+                          ...(result.reasons ?? [])
+                            .filter((r) => r !== result.reason)
+                            .map(readable),
+                          ...result.requirements,
+                          result.region_note &&
+                            result.region_note !== result.reason &&
+                            readable(result.region_note),
+                          result.stack_score != null &&
+                            "Stack " + result.stack_score + " / 100",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+                    <details>
+                      <summary>
+                        Match evidence and scoring details{" "}
+                        <ChevronDown size={18} />
+                      </summary>
+                      <div className="stack">
+                        {!!result?.core?.length && (
+                          <p>Core skills · {result.core.join(", ")}</p>
+                        )}
+                        {!!result?.adjacent?.length && (
+                          <p>Adjacent skills · {result.adjacent.join(", ")}</p>
+                        )}
+                        {!!result?.gaps?.length && (
+                          <p>Gaps at assessment · {result.gaps.join(", ")}</p>
+                        )}
+                        {(metadata?.confirm_location ||
+                          result?.region_note ===
+                            "confirm_remote_eligibility" ||
+                          result?.region_note === "confirm_location") && (
+                          <p className="warning">
+                            Confirm location and remote eligibility with the
+                            employer.
+                          </p>
+                        )}
+                        {metadata?.virtual && <p>Virtual location listed</p>}
+                        {metadata?.requisition_id && (
+                          <p>Requisition {metadata.requisition_id}</p>
+                        )}
+                        {expires_at && (
+                          <p>Posting expires {date(expires_at)}</p>
+                        )}
+                        {detail && (
+                          <div className="info">
+                            <strong>
+                              {detail.mode === "opportunity"
+                                ? "Opportunity review"
+                                : detail.mode === "fast"
+                                  ? "Fast assessment"
+                                  : detail.mode === "pending"
+                                    ? pendingLabel(detail, queued)
+                                    : "Provisional estimate"}{" "}
+                              · Profile v{detail.profile_version}
+                            </strong>
+                            {scores && (
+                              <FactorDetails factors={detail.factors} />
+                            )}
+                            {!!detail.filters?.length && (
+                              <p>
+                                Filtered ·{" "}
+                                {detail.filters
+                                  .map((f) => f.replaceAll("_", " "))
+                                  .join(", ")}
+                              </p>
+                            )}
+                            {detail.assessment &&
+                              ("qualification" in detail.assessment ? (
+                                <Evidence
+                                  assessment={detail.assessment}
+                                  claims={claims}
+                                  navigate={navigate}
+                                />
+                              ) : (
+                                <PreviousAssessment value={detail.assessment} />
+                              ))}
+                            {detail.similarity !== undefined && (
+                              <p>
+                                Semantic similarity ·{" "}
+                                {detail.similarity.toFixed(3)} (not a fit
+                                score).
+                                {detail.closest_title_role &&
+                                  ` Closest title match: ${detail.closest_title_role}.`}
+                                {detail.description_boost &&
+                                  " The description increased this job’s similarity."}
+                              </p>
+                            )}
+                            {queued && (
+                              <p>
+                                Selected for the current Fast run. This list
+                                refreshes automatically.
+                              </p>
+                            )}
+                            {detail.mode === "pending" && !queued && (
+                              <p>
+                                {detail.deferred
+                                  ? (deferredReasons[
+                                      detail.deferred_reason ?? ""
+                                    ] ??
+                                    "Outside the current automatic screening selection.")
+                                  : detail.retry
+                                    ? "Fast could not score this job. Untried jobs take priority on the next run."
+                                    : "Waiting for Fast. The next ranking run retries pending jobs."}{" "}
+                                You can also score this job manually.
+                              </p>
+                            )}
+                            {(!detail.mode || detail.mode === "provisional") &&
+                              detail.points && (
+                                <p>
+                                  Rules {detail.rules}/100 · Role{" "}
+                                  {detail.points.role}
+                                  /45 · Confirmed terms {detail.points.evidence}
+                                  /35 · Location {detail.points.location}/12 ·
+                                  Work mode {detail.points.mode}
+                                  /8
+                                </p>
+                              )}
+                            {detail.lowered_for && (
+                              <p>
+                                Dismissal preference · up to 10 points off for
+                                this {detail.lowered_for}
+                              </p>
+                            )}
+                            {(!detail.mode || detail.mode === "provisional") &&
+                              detail.matched && (
+                                <>
+                                  {detail.role && (
+                                    <p>Closest role · {detail.role}</p>
+                                  )}
+                                  <p>
+                                    Shared terms ·{" "}
+                                    {detail.matched.join(", ") || "None found"}
+                                  </p>
+                                  {evidence && detail.matched.length > 0 && (
+                                    <details>
+                                      <summary>
+                                        Confirmed experience{" "}
+                                        <ChevronDown size={16} />
+                                      </summary>
+                                      {detail.matched.map((term) => {
+                                        const claim = evidence[term];
+                                        return (
+                                          <p key={term}>
+                                            <strong>{term}</strong> ·{" "}
+                                            {claim ? (
+                                              <>
+                                                {claim.alias ? "Alias · " : ""}
+                                                {claim.context} · {claim.text}
+                                              </>
+                                            ) : (
+                                              "Evidence changed. Rank existing jobs again."
+                                            )}
+                                          </p>
+                                        );
+                                      })}
+                                    </details>
+                                  )}
+                                </>
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    </details>
+                    <div className="row">
+                      {score &&
+                        (job_id ? (
+                          <button onClick={() => openRanked?.(job_id)}>
+                            Open ranked job
+                          </button>
+                        ) : (
+                          !external_package &&
+                          !expired &&
+                          view !== "dismissed" && (
+                            <>
+                              <button
+                                className={build ? "secondary" : ""}
+                                onClick={() => score(p)}
+                              >
+                                {detail?.mode === "fast"
+                                  ? "Save assessment"
+                                  : "Score with Fast"}
+                              </button>
+                              {build && (
+                                <button onClick={() => build(p)}>
+                                  Build resume
+                                </button>
+                              )}
+                            </>
+                          )
+                        ))}
+                    </div>
+                    <JobDescription text={p.description} />
+                  </>
+                )}
+              </div>
             </article>
           ),
         )}

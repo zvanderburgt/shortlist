@@ -1646,8 +1646,7 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
   };
   render(<App />);
   await user.click(await button("Browse stored jobs and reports"));
-  await screen.findByText("Developer");
-  await user.click(screen.getByText("Review match and posting"));
+  await user.click(await screen.findByRole("button", { name: "Developer" }));
   for (const name of [
     "Save",
     "Dismiss",

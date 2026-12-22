@@ -68,10 +68,11 @@ it("applies custom priorities locally, shows missing factors and keeps required 
       "PUT",
     ),
   );
+  await screen.findByText("Provisional estimate · 60/100");
+  await user.click(screen.getByRole("button", { name: "Analyst" }));
   await screen.findByText("Priority · 80/100");
   screen.getByText("Desirability · 100/100");
-  screen.getByText("Provisional estimate · 60/100");
-  await user.click(screen.getByRole("button", { name: "Analyst" }));
+  await user.click(screen.getByText("Match evidence and scoring details"));
   screen.getByText(/Pay target unknown/);
   await user.clear(remote);
   await user.click(screen.getByRole("button", { name: "Save priorities" }));

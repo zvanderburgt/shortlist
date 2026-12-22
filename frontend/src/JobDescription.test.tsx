@@ -1,6 +1,11 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { JobDescription } from "./JobDescription";
+import { JobDescription, rolePreview } from "./JobDescription";
+
+it("keeps long postings short even without visual line clamping", () => {
+  const text = "Build APIs. ".repeat(100);
+  expect(rolePreview(text)).toBe(text.slice(0, 299) + "…");
+});
 
 it("formats flattened postings without breaking salary ranges or ordinary prose", () => {
   render(

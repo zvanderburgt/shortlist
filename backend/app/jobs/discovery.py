@@ -129,6 +129,7 @@ async def queue_run(
     *,
     due=None,
     unranked_only=False,
+    daily_opportunity=False,
     preview=False,
 ) -> DiscoveryRun:
     """Caller holds the owner lock. Freeze requests before handing an ID to Redis."""
@@ -175,6 +176,8 @@ async def queue_run(
         report["preview"] = True
     if unranked_only:
         report["unranked_only"] = True
+    if daily_opportunity:
+        report["ranking_progress"] = {"daily_opportunity": True}
     if trigger == "scheduled":
         report["manual_targets"] = [url for url, row in waiting.items() if row.manual]
         if report["targets"] and set(report["targets"]) <= set(report["manual_targets"]):
@@ -265,8 +268,8 @@ async def pending(db: AsyncSession, now: datetime) -> list[tuple[uuid.UUID, int]
             state = dict(owner.opportunity_state or {})
             due = state.get("resume_after")
             if due and due < now.date().isoformat():
-                run = await queue_run(db, owner, "ranking", now, unranked_only=True)
-                if run.trigger == "ranking" and (run.report or {}).get("unranked_only"):
+                run = await queue_run(db, owner, "ranking", now, daily_opportunity=True)
+                if (run.report or {}).get("ranking_progress", {}).get("daily_opportunity"):
                     state.pop("resume_after")
                     owner.opportunity_state = state
             continue

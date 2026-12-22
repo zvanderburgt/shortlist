@@ -214,6 +214,78 @@ it("separates the last Fast failure from rejected reviews across the run", async
   }
 });
 
+it("separates first-pass queues, scored upgrades and failed actions without guessing legacy counts", async () => {
+  const ranking = {
+    mode: "opportunity",
+    fallback: "skipped_jobs",
+    count: 20,
+    reviewed: 14,
+    pending: 6,
+    cached: 8,
+  };
+  const run = {
+    trigger: "ranking",
+    queued_at: "2026-12-21T15:41:00Z",
+    status: "partial",
+  };
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      runs: [
+        {
+          ...run,
+          id: "mixed",
+          report: {
+            kind: "discovery",
+            results: [],
+            ranking: {
+              ...ranking,
+              failed_initial: 1,
+              failed_upgrade: 2,
+              queue_states: {
+                initial: {
+                  ready: 3,
+                  cooling: 2,
+                  exhausted: 1,
+                  next_retry_at: "2026-12-21T16:12:00Z",
+                },
+                upgrade: { ready: 8, cooling: 0, exhausted: 2 },
+              },
+            },
+          },
+        },
+        {
+          ...run,
+          id: "legacy",
+          report: {
+            kind: "discovery",
+            results: [],
+            ranking: { ...ranking, exhausted: 4 },
+          },
+        },
+      ],
+    }),
+  );
+  render(<DiscoveryRuns run={(_, fn) => void fn()} />);
+  await screen.findByText(
+    /First pass · 6 pending without a score · 3 ready · 2 in cooldown.*earliest retry: .*UTC.*1 exhausted/,
+  );
+  screen.getByText(
+    /Possible upgrades \(already scored\) · 8 ready · 0 in cooldown · 2 exhausted.*not a guaranteed upgrade/,
+  );
+  screen.getByText(
+    /Failed review actions this run · First pass: 1 · Upgrades: 2.*existing scores kept/,
+  );
+  screen.getByText(
+    /exhausted for 3 jobs.*don’t reset automatically.*full review from the Inbox/,
+  );
+  screen.getByText(/14 unique jobs reviewed · 6 pending · 0 full reviews/);
+  screen.getByText(/exhausted for 4 jobs/);
+  screen.getByText(
+    /Rank unranked jobs.*never upgrades.*Rank existing jobs.*earn credit.*Daily continuation is opt-in/,
+  );
+  expect(screen.queryByText(/Choose Rank unranked jobs to retry/)).toBeNull();
+});
+
 it("explains the remaining workspace allowance and preview deferrals", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("fetch", async (url: string) => {

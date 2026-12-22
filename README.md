@@ -860,8 +860,17 @@ eligibility. Semantic cutoffs have no effect in this mode. Pending work stays
 visible. Daily continuation requires its own opt-in. The existing request,
 token and spend caps apply, so a job may expire before review.
 
-Each five initial results fund one automatic full review within the same
-limits. You can also choose **Request full review with Fast** in the Inbox.
+**Rank unranked jobs** only requests missing assessments. **Rank existing jobs**
+and opt-in daily continuation can also upgrade earlier reviews, after ready
+unscored jobs. Every five successful initial reviews earn one automatic full
+review attempt. An invalid response uses that attempt but keeps the initial
+score. Blocked requests do not spend it.
+
+In **Usage → Discovery runs**, check the initial and upgrade queues separately.
+A job that's cooling down won't retry immediately. After three unsuccessful
+automatic attempts, use **Request full review with Fast** in the Inbox for a
+single manual retry. **Export diagnostics** downloads run statistics and recent
+attempt details without sending a new request to Fast.
 Weak opportunities remain available in **All results** and are omitted from the
 default Inbox and digest. The recommendation includes a passage and, when available, a verified claim.
 The minimum fit filter and digest use Strong 100, Good 75, Stretch 50, Unclear
@@ -927,7 +936,7 @@ reset. Paid providers may charge for every request.
 If limits or provider errors interrupt scoring, remaining jobs show **Fast pending**
 until a later ranking run. Check **Usage → Discovery runs** for progress, limits and fallback
 reasons. **Stop ranking** lets an in-flight request finish. **Rank unranked jobs**
-starts a fresh pass over unscored listings, putting failed jobs behind untried ones.
+starts a fresh pass over eligible unscored listings, respecting retry delays.
 A provider rate limit stops the run immediately. Optional daily continuation queues
 unfinished work after the next UTC midnight if a daily limit or screening budget
 was reached. This can spend money each day, even without a scheduled search.

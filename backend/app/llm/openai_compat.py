@@ -22,7 +22,7 @@ from app.llm import codex, plan
 from app.llm.catalog import high_claim_limits, is_go_deepseek_flash, provider
 from app.llm.diagnostics import counters, read_completion
 from app.llm.errors import LLMRequestError, StructuredOutputError
-from app.llm.ledger import LlmBudgetLedger
+from app.llm.ledger import LlmBudgetLedger, opportunity_metadata
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
 from app.llm.siwc import Grant
 
@@ -238,6 +238,7 @@ class OpenAICompatClient:
         response_schema: type[BaseModel],
         prompt_version: str | None,
         prompt_hash: str | None,
+        discovery_metadata: dict | None,
     ) -> tuple[AttemptOutcome, int]:
         if timeout_seconds is not None:
             cfg = cfg.model_copy(update={"llm_timeout_seconds": timeout_seconds})
@@ -268,6 +269,11 @@ class OpenAICompatClient:
                     if k.lower() not in ("user-agent", "x-opencode-session")
                 }
                 headers.update({"User-Agent": "Shortlist/0.1", "x-opencode-session": conversation})
+        diagnostics = dict(
+            thinking=mode, output_limit=estimate_out, reservation_only=reservation_only
+        )
+        if task_type == "discovery_opportunity" and discovery_metadata:
+            diagnostics.update(opportunity_metadata(discovery_metadata))
         max_attempts = 1 + self._settings.llm_max_retries
         attempts_made = 0
 
@@ -282,9 +288,7 @@ class OpenAICompatClient:
                 prompt_hash=prompt_hash,
                 estimated_input_tokens=estimated_tokens,
                 estimated_output_tokens=estimate_out,
-                diagnostics=dict(
-                    thinking=mode, output_limit=estimate_out, reservation_only=reservation_only
-                ),
+                diagnostics=diagnostics,
                 slot=slot,
             )
             started = time.monotonic()
@@ -553,6 +557,7 @@ class OpenAICompatClient:
         prompt_version: str | None = None,
         prompt_hash: str | None = None,
         timeout_seconds: float | None = None,
+        discovery_metadata: dict | None = None,
     ) -> StructuredCompletionResult[T]:
         """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
         configured_model = (
@@ -612,6 +617,7 @@ class OpenAICompatClient:
                     response_schema=response_schema,
                     prompt_version=prompt_version,
                     prompt_hash=prompt_hash,
+                    discovery_metadata=discovery_metadata,
                 )
                 total_attempts += attempts
                 total_input_tokens += outcome.input_tokens

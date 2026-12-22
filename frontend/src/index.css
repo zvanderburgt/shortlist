@@ -1037,8 +1037,62 @@ dialog.delete-claims {
 .review-job summary {
   min-height: 44px;
 }
-.review-job > details {
-  border-top: 1px solid var(--border);
+.posting-preview {
+  position: relative;
+  display: grid;
+  gap: 6px;
+}
+.posting-preview > .row:first-child {
+  flex-wrap: nowrap;
+}
+.posting-preview h3 {
+  flex: 1;
+  font-size: 20px;
+}
+.posting-preview button.posting-title {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 32px;
+}
+/* A filter on press would shrink the absolute hit area to the title. */
+button.posting-title:enabled:active {
+  filter: none;
+}
+.posting-title::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.posting-preview input {
+  position: relative;
+  z-index: 1;
+}
+.posting-company {
+  font-weight: 550;
+}
+.posting-match {
+  margin-block: 4px;
+  font-size: 14px;
+  column-gap: 18px;
+}
+.posting-match .score {
+  font-size: 15px;
+}
+.posting-match .rating,
+.posting-match .score {
+  text-align: left;
+}
+.review-job > .stack > details:has(> .stack:empty),
+.review-job > .stack > .row:empty {
+  display: none;
+}
+.posting-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  line-height: 1.5;
+  max-width: 85ch;
 }
 .review-job .info p {
   margin-block: 8px;

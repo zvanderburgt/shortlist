@@ -71,9 +71,13 @@ it("separates qualification from estimates and only shows confirmed evidence", a
   screen.getByText("Provisional estimate · 75/100");
   screen.getByText("Excluded");
   screen.getByText(/Not enough information/);
-  screen.getByText(/Reviewed · Too few requirements to score/);
   const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Job 2" }));
+  screen.getByText(/Reviewed · Too few requirements to score/);
   await user.click(screen.getByRole("button", { name: "Job 0" }));
+  await user.click(
+    screen.getAllByText("Match evidence and scoring details")[0],
+  );
   screen.getAllByText("Preference fit · 90/100");
   screen.getAllByText("Python · partial");
   screen.getAllByText("Missing evidence · Go");
@@ -188,7 +192,12 @@ it("searches unranked postings and scores only an explicitly chosen posting", as
     title: "Maintenance lead",
     company: "Pine",
     location: "Toronto",
-    description: "Schedule repairs",
+    description:
+      "About us: Pine has a long history. About the role: Schedule repairs. Requirements: • Field experience",
+    salary_min: 80000,
+    salary_max: 95000,
+    salary_currency: "CAD",
+    salary_period: "year",
     url: "https://jobs.lever.co/pine/abc",
   };
   const fetch = vi.fn(async (url: string) =>
@@ -225,12 +234,15 @@ it("searches unranked postings and scores only an explicitly chosen posting", as
     expanded: false,
   });
   expect(screen.getByText("watch")).toBeTruthy();
-  expect(screen.getByText("thin stack signal · Stack 9 / 100")).toBeTruthy();
-  const summary = screen.getByText("Review match and posting");
+  screen.getByText("Salary · 80,000–95,000 CAD / year");
+  screen.getByText("Schedule repairs.");
+  expect(screen.queryByText(/Field experience/)).toBeNull();
+  expect(screen.queryByText(/thin stack signal/)).toBeNull();
   await user.click(title);
-  expect(summary.closest("details")?.open).toBe(true);
+  screen.getByText("thin stack signal · Stack 9 / 100");
+  screen.getByText("Field experience");
   expect(title.getAttribute("aria-expanded")).toBe("true");
-  await user.click(summary);
+  await user.click(title);
   await screen.findByRole("button", { name: posting.title, expanded: false });
   await user.click(title);
   expect(screen.getByText("Core skills · C#")).toBeTruthy();
@@ -428,7 +440,8 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
   expect(params.get("decision")).toBe("watch");
   expect(params.get("source")).toBe("Lever");
   expect(params.get("work_mode")).toBe("remote");
-  await user.click(screen.getByText("Review match and posting"));
+  await click("Warehouse lead");
+  await user.click(screen.getByText("Match evidence and scoring details"));
   expect(screen.getByRole("link", { name: /View on Remotive/ })).toBeTruthy();
   await user.click(screen.getByText("Confirmed experience"));
   expect(screen.getByText(/Scheduled fleet maintenance/)).toBeTruthy();
@@ -479,7 +492,8 @@ it("filters Dayforce and keeps provider evidence outside manual scoring", async 
   );
   render(<Inbox score={score} />);
   await user.selectOptions(screen.getByLabelText("Source"), "Dayforce");
-  await user.click(await screen.findByText("Review match and posting"));
+  await user.click(await screen.findByRole("button", { name: posting.title }));
+  await user.click(screen.getByText("Match evidence and scoring details"));
   expect(
     screen.getByText(/Confirm location and remote eligibility/),
   ).toBeTruthy();
@@ -519,6 +533,7 @@ it("shows opportunity evidence and allows requesting a full review below the pre
   });
   vi.stubGlobal("fetch", load);
   render(<Inbox />);
+  await user.click(await screen.findByRole("button", { name: "Developer" }));
   await screen.findByText("Check product scope");
   screen.getByText(/1 awaiting opportunity review/);
   screen.getByText(

@@ -33,6 +33,13 @@ MAX_BATCH = 8
 WINDOW = 32
 MIN_SHARED_SAVINGS = 120
 MAX_REASON_CHARS = 800
+FORMAT_REVISION = 1
+
+QUOTE_RULE = (
+    "Copy one short continuous verbatim quote from the source, preserving case, spacing and "
+    "punctuation. Include surrounding words for short terms like Go or SQL: at least four "
+    "non-space characters or the whole source. No added ellipses."
+)
 
 
 class Recommendation(BaseModel):
@@ -42,23 +49,20 @@ class Recommendation(BaseModel):
     reason: str = Field(
         min_length=1,
         max_length=MAX_REASON_CHARS,
-        description="Required plain text. Explain the tier in one short sentence (aim for 200 "
-        "characters). For unclear, state what is unknown. Never return null, a list or an object.",
+        description="Explain the tier in concise plain text. For unclear, state what is unknown.",
     )
     concern: str = Field(max_length=300)
     passage: str = Field(
         min_length=1,
         max_length=240,
-        description="Copy one short phrase verbatim from this description, not the title. "
-        "Use at least four non-space characters; no added ellipses.",
+        description="Only this job's description, never the title or another job. " + QUOTE_RULE,
     )
     claim: int = Field(
         description="Exact Evidence key. Use -1 only for weak or unclear without support."
     )
     evidence: str = Field(
         max_length=240,
-        description="Copy one short phrase verbatim from that claim, preserving case and "
-        "punctuation. Use at least four non-space characters or the whole claim. Empty for -1.",
+        description="Empty for -1. Otherwise use only the cited Evidence claim. " + QUOTE_RULE,
     )
 
 
@@ -73,7 +77,7 @@ def reason_check(item):
         return "blank"
     if len(text) > MAX_REASON_CHARS:
         return "too_long"
-    return "over_400" if len(text) > 400 else "within_400"
+    return "over_500" if len(text) > 500 else "within_500"
 
 
 class Reviews(BaseModel):
@@ -84,6 +88,7 @@ class Reviews(BaseModel):
     )
 
     _malformed: set[int | None] = PrivateAttr(default_factory=set)
+    _indices: Counter = PrivateAttr(default_factory=Counter)
     _invalid_fields: Counter = PrivateAttr(default_factory=Counter)
     _reason_checks: Counter = PrivateAttr(default_factory=Counter)
 
@@ -97,20 +102,63 @@ class Reviews(BaseModel):
         parsed = []
         bad = set()
         fields = Counter()
+        indices = Counter()
         for value in values:
             try:
-                parsed.append(Recommendation.model_validate(value))
+                item = Recommendation.model_validate(value)
+                parsed.append(item)
+                indices[item.index] += 1
             except ValidationError as exc:
                 for error in exc.errors(include_input=False, include_context=False):
                     key = next(iter(error["loc"]), None)
                     fields[key if key in Recommendation.model_fields else "other"] += 1
                 index = value.get("index") if isinstance(value, dict) else None
-                bad.add(index if type(index) is int else None)
+                if type(index) is not int:
+                    index = None
+                bad.add(index)
+                indices[index] += 1
         result = handler({**data, "reviews": [item for item in parsed if item.index not in bad]})
         result._malformed = bad
+        result._indices = indices
         result._invalid_fields = fields
         result._reason_checks = Counter(map(reason_check, values))
         return result
+
+
+def _review_format(job_count, claim_count, full):
+    def indices(count):
+        if count < 2:
+            return "0" if count else "none"
+        return f"0 through {count - 1}"
+
+    reason = (
+        "2-3 short sentences: strongest case for applying, strongest case against, and verdict"
+        if full
+        else "one short sentence explaining the tier"
+    )
+    count = "1 review" if job_count == 1 else f"{job_count} reviews"
+    return {
+        "reviews": f"Return exactly {count}, one per job in index order.",
+        "index": f"index: job index ({indices(job_count)}), each exactly once.",
+        "claim": f"claim: Evidence key ({indices(claim_count)}), not the job index. "
+        'Use -1 only for weak or unclear without support, with evidence="".',
+        "reason": f"reason: plain text, {reason}. For unclear, state what is unknown. "
+        f"Aim for at most 500 characters; hard limit {MAX_REASON_CHARS}.",
+    }
+
+
+def review_schema(job_count, claim_count, full=False):
+    # Request-local descriptions only: keep the existing wire constraints and sibling salvage.
+    class BatchReviews(Reviews):
+        @classmethod
+        def model_json_schema(cls, *args, **kwargs):
+            schema = super().model_json_schema(*args, **kwargs)
+            fields = schema["properties"] | schema["$defs"]["Recommendation"]["properties"]
+            for name, description in _review_format(job_count, claim_count, full).items():
+                fields[name]["description"] = description
+            return schema
+
+    return BatchReviews
 
 
 def evidence_set(claims, full):
@@ -127,6 +175,11 @@ def evidence_set(claims, full):
 def request_payload(jobs, claims, full, *, share=True, nonce=None):
     """Choose sharing only when the entire rendered request is smaller."""
     nonce = nonce or secrets.token_hex(12)
+    instructions = "\n".join(_review_format(len(jobs), len(claims), full).values())
+    instructions += (
+        "\npassage: only this job's description, never the title or another job. "
+        "evidence: only the cited claim. For each quote: " + QUOTE_RULE
+    )
 
     def encode(value):
         return json.dumps(value, ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
@@ -140,7 +193,7 @@ def request_payload(jobs, claims, full, *, share=True, nonce=None):
         return prompt.render_messages(
             depth="full" if full else "initial",
             claims=encode(dict(enumerate(t for _, t in claims))),
-            jobs="\n".join(blocks),
+            jobs="\n".join([instructions, *blocks]),
         )
 
     plain = load_prompt("discovery_opportunity")
@@ -180,15 +233,61 @@ def quote_issues(reviews, rejected, jobs, evidence):
             quote, source = r.evidence, evidence[r.claim][1]
         else:
             continue
-        if quote in source:
-            counts["short_or_empty"] += 1
+        job = jobs[r.index]
+        if not quote.strip():
+            counts["empty"] += 1
+        elif len("".join(quote.split())) < 4:
+            counts["too_short"] += 1
         elif " ".join(quote.split()) in " ".join(source.split()):
             counts["spacing"] += 1
         elif quote.casefold() in source.casefold():
             counts["case"] += 1
+        elif rejected[r.index] == "evidence" and any(grounded(quote, t) for _, t in evidence):
+            counts["other_claim"] += 1
+        elif rejected[r.index] == "passage" and any(
+            grounded(quote, j["description"]) for j in jobs
+        ):
+            counts["other_job"] += 1
+        elif any(grounded(quote, job.get(k, "")) for k in ("title", "company")):
+            counts["title_company"] += 1
+        elif (rejected[r.index] == "evidence" and grounded(quote, job["description"])) or (
+            rejected[r.index] == "passage" and any(grounded(quote, t) for _, t in evidence)
+        ):
+            counts["cross_field"] += 1
         else:
             counts["not_found"] += 1
     return dict(counts)
+
+
+def review_diagnostics(reply, rejected, jobs, evidence):
+    # Count extra response items separately from failed jobs; never export raw indices.
+    indices = reply._indices
+    positions = range(len(jobs))
+    job_issues = {
+        "missing": sum(indices[i] == 0 for i in positions),
+        "duplicate": sum(indices[i] > 1 for i in positions),
+        "invalid": sum(n for i, n in indices.items() if i not in positions),
+    }
+    claim_issues = Counter()
+    for r in reply.reviews:
+        if rejected.get(r.index) != "claim_index":
+            continue
+        if r.claim != -1:
+            claim_issues["out_of_range"] += 1
+        else:
+            if r.tier not in {"weak", "unclear"}:
+                claim_issues["minus_one_tier"] += 1
+            if r.evidence:
+                claim_issues["minus_one_evidence"] += 1
+    return dict(
+        returned_items=sum(indices.values()),
+        job_issues={k: v for k, v in job_issues.items() if v},
+        claim_issues=dict(claim_issues),
+        rejections=dict(Counter(rejected.values())),
+        invalid_fields=dict(reply._invalid_fields),
+        reason_checks=dict(reply._reason_checks),
+        quote_issues=quote_issues(reply.reviews, rejected, jobs, evidence),
+    )
 
 
 def validated(reviews, jobs, claims, names, banned, *, rejected=None):
@@ -290,7 +389,7 @@ def choose_full(items, turn):
 def publish(candidate, result):
     detail = candidate.values["fit_detail"]
     detail.update(opportunity=result, mode="opportunity")
-    for key in ("retry", "retry_at", "failures", "queued_run"):
+    for key in ("retry", "retry_cause", "retry_at", "failures", "queued_run"):
         detail.pop(key, None)
     if result["depth"] == "full":
         detail.pop("deferred", None)
@@ -400,6 +499,8 @@ async def run(
     run_id,
     manual,
     templates,
+    *,
+    unranked_only=False,
 ):
     from app.jobs import ranking
 
@@ -447,10 +548,39 @@ async def run(
         Counter(reason for c in candidates for reason in c.values["fit_detail"]["clarification"])
     )
 
+    def retry_state(detail, now):
+        if detail.get("failures", 0) >= 3:
+            return "exhausted"
+        return "cooling" if detail.get("retry_at", 0) > now else "ready"
+
     def snapshot():
-        # Full reviews can upgrade initial reviews. Count each group once.
-        reviewed = [c for c in candidates if c.values["fit"] is not None]
+        # A group can move from initial to upgrade and then leave both queues in one slice.
+        now = time.time()
+        states = {k: dict(ready=0, cooling=0, exhausted=0) for k in ("initial", "upgrade")}
+        reviewed = []
+        deferred = 0
+        for c in candidates:
+            detail = c.values["fit_detail"]
+            if c.values["fit"] is not None:
+                reviewed.append(c)
+            if detail.get("deferred"):
+                deferred += 1
+                continue
+            if (detail.get("opportunity") or {}).get("depth") == "full":
+                continue
+            queue = states["initial" if c.values["fit"] is None else "upgrade"]
+            status = retry_state(detail, now)
+            queue[status] += 1
+            if status == "cooling":
+                at = datetime.fromtimestamp(detail["retry_at"], UTC).isoformat()
+                queue["next_retry_at"] = min(at, queue.get("next_retry_at", at))
         return report | dict(
+            queue_states=states,
+            waiting=sum(q["cooling"] for q in states.values()),
+            exhausted=sum(q["exhausted"] for q in states.values()),
+            failed_initial=report.get("failed_initial", 0),
+            failed_upgrade=report.get("failed_upgrade", 0),
+            deferred=deferred,
             reviewed=len(reviewed),
             clarification_reviewed=sum(
                 bool(c.values["fit_detail"]["clarification"]) for c in reviewed
@@ -460,6 +590,7 @@ async def run(
         )
 
     broad, deep = [], []
+    waiting = False
     now = time.time()
     skipped = set(progress.get("skip_reviews", []))
     for c in candidates:
@@ -485,26 +616,25 @@ async def run(
             if result := previous.get("opportunity"):
                 publish(c, result)
                 report["cached"] += 1
-            for field in ("retry", "failures", "retry_at"):
+            for field in ("retry", "retry_cause", "failures", "retry_at"):
                 if field in previous:
                     detail[field] = previous[field]
         if (detail.get("opportunity") or {}).get("depth") == "full":
             detail["review_key"] = full_key
             continue
-        if detail.get("deferred") and not manual:
-            report["deferred"] += 1
-            continue
-        if c.values["fit"] is None:
+        if c.values["fit"] is None and not detail.get("deferred"):
             report["pending"] += 1
         if manual:
             if any(str(uid) == manual for uid in c.ids):
                 deep.append(c)
             continue
-        if detail.get("failures", 0) >= 3:
-            report["exhausted"] = report.get("exhausted", 0) + 1
+        if detail.get("deferred") or (unranked_only and c.values["fit"] is not None):
             continue
-        if any(str(uid) in skipped for uid in c.ids) or detail.get("retry_at", 0) > now:
-            report["waiting"] = report.get("waiting", 0) + 1
+        status = retry_state(detail, now)
+        if status == "exhausted":
+            continue
+        if status == "cooling" or any(str(uid) in skipped for uid in c.ids):
+            waiting = True
             continue
         (deep if c.values["fit"] is not None else broad).append(c)
     report["cached"] = max(0, report["cached"] - prior.get("computed", 0) + prior.get("full", 0))
@@ -520,9 +650,7 @@ async def run(
         changes = [dict(id=uid, **c.values) for c in candidates for uid in c.ids]
         for i in range(0, len(changes), 128):
             await db.execute(update(Listing), changes[i : i + 128])
-    if not candidates or (
-        not broad and not deep and not report.get("waiting") and not progress.get("budget_deferred")
-    ):
+    if not (broad or deep or waiting or report.get("failed") or progress.get("budget_deferred")):
         return snapshot()
     if problem:
         return snapshot() | {"fallback": "fast_unavailable", "fast_error": "configuration"}
@@ -540,10 +668,7 @@ async def run(
         ):
             report["resume"] = True
             break
-        full = bool(
-            deep
-            and (manual or (state.get("credit", 0) >= 5 and (not queue or state.get("next_full"))))
-        )
+        full = not queue
         selected = (
             [choose_full(deep, state.get("full", 0))]
             if full
@@ -592,9 +717,14 @@ async def run(
                     slot="fast",
                     model=cfg.llm_fast_model,
                     messages=payload,
-                    response_schema=Reviews,
+                    response_schema=review_schema(len(jobs), len(evidence), full),
                     prompt_hash=prompt.prompt_hash,
                     prompt_version=prompt.version,
+                    discovery_metadata=dict(
+                        depth="full" if full else "initial",
+                        jobs=len(batch),
+                        format_revision=FORMAT_REVISION,
+                    ),
                     timeout_seconds=ranking.FAST_TIMEOUT,
                 )
             reply = answer.parsed
@@ -654,7 +784,6 @@ async def run(
                 "empty_content",
             }:
                 report.update(fallback="fast_unavailable", fast_error=invalid_reason)
-                break
             results = {}
         except (LLMError, PlanError, TimeoutError, ValueError) as exc:
             report["fast_error"] = failure_code(
@@ -670,6 +799,12 @@ async def run(
                 else "fast_unavailable"
             )
             break
+        if full and not manual:
+            # An unusable response spends the upgrade attempt; a blocked call or outage doesn't.
+            state["full"] = state.get("full", 0) + 1
+            state["credit"] -= 5
+        if report.get("fallback") == "fast_unavailable":
+            break  # No message to assess. Don't charge a retry to the posting.
         progress["streak"] = 0 if results else progress.get("streak", 0) + 1
         async with factory.begin() as db:
             user = await active(db, owner, config, ctx, run_id, protections)
@@ -686,10 +821,7 @@ async def run(
                         depth="full" if full else "initial",
                         jobs=len(batch),
                         valid_reviews=len(results),
-                        rejections=dict(Counter(rejected.values())),
-                        invalid_fields=dict(reply._invalid_fields),
-                        reason_checks=dict(reply._reason_checks),
-                        quote_issues=quote_issues(reply.reviews, rejected, jobs, evidence),
+                        **review_diagnostics(reply, rejected, jobs, evidence),
                     )
             available = {
                 r.id: posting_key(r.posting)
@@ -702,7 +834,7 @@ async def run(
                     continue
                 detail = c.values["fit_detail"]
                 if i in results:
-                    if c.values["fit"] is None:
+                    if c.values["fit"] is None and not detail.get("deferred"):
                         report["pending"] -= 1
                     publish(c, dict(results[i], depth="full" if full else "initial"))
                     report["computed"] += 1
@@ -710,14 +842,22 @@ async def run(
                         detail["review_key"] = fingerprint(full_signature, c.key)
                         report["full"] = report.get("full", 0) + 1
                     else:
-                        deep.append(c)
+                        if not unranked_only:
+                            deep.append(c)
                         state["credit"] = state.get("credit", 0) + 1
                 else:
                     skipped.update(str(uid) for uid in c.ids)
-                    failures = detail.get("failures", 0) + 1
+                    failures = min(3, detail.get("failures", 0) + 1)
+                    collapse = len(batch) > 1 and not results
                     detail.update(
-                        retry=True, failures=failures, retry_at=time.time() + 60 * 2**failures
+                        retry=True,
+                        retry_cause="batch_collapse" if collapse else "individual",
+                        failures=failures,
+                        retry_at=time.time() + 60 * 2**failures,
                     )
+                    # A manual full review can be the first assessment of an unscored job.
+                    counter = "failed_initial" if c.values["fit"] is None else "failed_upgrade"
+                    report[counter] = report.get(counter, 0) + 1
                     report["failed"] = report.get("failed", 0) + 1
                     # Store only fixed categories, never failed replies or quoted evidence.
                     reasons = report.setdefault("review_rejections", {})
@@ -729,16 +869,11 @@ async def run(
                     .values(fit_detail=detail, fit=c.values["fit"])
                 )
             if not manual:
-                if full:
-                    state["full"] = state.get("full", 0) + 1
-                    if results:
-                        state["credit"] -= 5
-                else:
+                if not full:
                     state["broad"] = state.get("broad", 0) + len(batch)
                     state["window"] = [str(item.uid) for item in queue]
                 if not report["pending"]:
                     state.pop("output_batch", None)
-                state["next_full"] = not full
                 user.opportunity_state = dict(state)
         if progress["streak"] >= ranking.MAX_FAILURE_STREAK:
             report.update(
@@ -765,6 +900,8 @@ async def run(
                 "shared_batches",
                 "estimated_tokens_saved",
                 "failed",
+                "failed_initial",
+                "failed_upgrade",
                 "review_rejections",
             )
             if k in report
@@ -779,7 +916,8 @@ async def run(
         async with factory.begin() as db:
             user = await active(db, owner, config, ctx, run_id, protections)
             if user:
-                state.pop("resume_after", None)
+                if not unranked_only:
+                    state.pop("resume_after", None)
                 if config.resume_daily and (
                     (
                         report.get("fallback") == "budget"
@@ -787,6 +925,6 @@ async def run(
                     )
                     or report.get("overflow")
                 ):
-                    state["resume_after"] = datetime.now(UTC).date().isoformat()
+                    state.setdefault("resume_after", datetime.now(UTC).date().isoformat())
                 user.opportunity_state = dict(state)
     return report

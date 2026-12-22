@@ -4,6 +4,26 @@ const heading =
 const highlight =
   /(\$\s?\d+(?:[,.]\d+)*[kK]?|\b\d+(?:\s*[-–]\s*\d+)?\+? years?\b)/gi;
 
+export function rolePreview(text = "") {
+  let preview = text.trim();
+  const sections = text.split(heading);
+  for (let i = 1; i < sections.length; i += 2) {
+    if (
+      /^(about the (role|job)|job |.*responsibilities|what you['’]ll do)/i.test(
+        sections[i],
+      ) &&
+      sections[i + 1].trim()
+    ) {
+      preview = sections[i + 1].trim().replace(/^[•▪●]\s*/, "");
+      break;
+    }
+  }
+  // CSS line clamping alone exposes the entire posting to screen readers.
+  if (preview.length <= 300) return preview;
+  const end = preview.lastIndexOf(" ", 300);
+  return preview.slice(0, end > 200 ? end : 300) + "…";
+}
+
 function emphasize(text: string) {
   return text
     .split(highlight)

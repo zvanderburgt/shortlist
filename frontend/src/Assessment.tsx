@@ -7,7 +7,9 @@ export function Rating({
   assessment,
   fit,
   discovery,
+  compact,
 }: {
+  compact?: boolean;
   assessment?: Assessment;
   fit?: number | null;
   discovery?: "fast" | "estimate";
@@ -22,18 +24,24 @@ export function Rating({
             ? "Not enough information to assess qualifications"
             : `Qualification · ${assessment.qualification}/100`}
         </strong>
-        <small>Qualification measures evidence for the required skills.</small>
-        <small>Preference fit · {assessment.preference_fit}/100</small>
-        {assessment.qualification !== null && (
-          <small>
-            Required:{" "}
-            {Object.keys(assessment.required.matches).length +
-              related.filter((r) => r.credit === 1).length}{" "}
-            matched ·{" "}
-            {Object.keys(assessment.required.partial ?? {}).length +
-              related.filter((r) => r.credit < 1).length}{" "}
-            partial · {assessment.required.gaps.length} gaps
-          </small>
+        {!compact && (
+          <>
+            <small>
+              Qualification measures evidence for the required skills.
+            </small>
+            <small>Preference fit · {assessment.preference_fit}/100</small>
+            {assessment.qualification !== null && (
+              <small>
+                Required:{" "}
+                {Object.keys(assessment.required.matches).length +
+                  related.filter((r) => r.credit === 1).length}{" "}
+                matched ·{" "}
+                {Object.keys(assessment.required.partial ?? {}).length +
+                  related.filter((r) => r.credit < 1).length}{" "}
+                partial · {assessment.required.gaps.length} gaps
+              </small>
+            )}
+          </>
         )}
       </span>
     );
