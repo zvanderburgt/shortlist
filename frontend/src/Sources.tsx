@@ -159,7 +159,11 @@ export function Sources({
   }, [panel]);
   return (
     <div className="stack">
-      <div className="section-switch" role="group" aria-label="Settings">
+      <div
+        className="section-switch settings-navigation"
+        role="group"
+        aria-label="Settings"
+      >
         {Object.entries(sections).map(([id, name]) => (
           <button
             key={name}

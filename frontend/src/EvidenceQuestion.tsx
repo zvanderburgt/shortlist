@@ -83,11 +83,26 @@ export function Usage({
   );
 }
 
+const focusedQuestions: Record<string, string> = {
+  "AI validation":
+    "If you used an AI coding tool here, what change did you check and how did you test or correct it?",
+  testing:
+    "Which behavior did you test and what would a failure have affected?",
+  security:
+    "What security risk did you check and how did you verify the result?",
+  performance:
+    "What performance issue did you address and what changed? Include measurements only if known.",
+  integrations:
+    "Which systems did you connect and how did you handle failures?",
+  "data modeling": "What data model or schema decision did you make and why?",
+};
+
 type Actions = { run: Run; update: (claims: Claim[]) => void };
 export function EvidenceQuestion({
   scope,
   source,
   topic,
+  focus,
   answer,
   setAnswer,
   run,
@@ -97,6 +112,7 @@ export function EvidenceQuestion({
   scope: Claim;
   source: Claim;
   topic: string;
+  focus?: string;
   answer: string;
   setAnswer: (value: string) => void;
   done: (state: string, use: EvidenceUse) => void;
@@ -107,7 +123,8 @@ export function EvidenceQuestion({
   const [routineOnly, setRoutineOnly] = useState(false);
   const context = scope.claim_text + " " + scope.employer_or_context;
   const prompt =
-    topic !== "scale"
+    (focus && focusedQuestions[focus]) ||
+    (topic !== "scale"
       ? prompts[topic]
       : /nurse|clinic|health|caregiver/i.test(context)
         ? "What caseload or improvement can you describe without identifying patients?"
@@ -115,7 +132,7 @@ export function EvidenceQuestion({
           ? "How large was your portfolio, and what changed for customers?"
           : /electrician|trades|construction/i.test(context)
             ? "How many sites or installations did you handle, and what improved?"
-            : prompts.scale;
+            : prompts.scale);
   const hint = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   function save(state: string) {

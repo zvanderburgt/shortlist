@@ -285,6 +285,7 @@ class Candidate:
     excerpt: str = ""
     first_seen: float = 0
     company: str = ""
+    legacy_key: str | None = None
 
 
 def hold_for_review(values, reasons):
@@ -363,11 +364,17 @@ async def hydrate(db, owner, candidates, ctx, today):
                 await db.execute(
                     select(DiscoveryExtraction.input_hash, DiscoveryExtraction.facts).where(
                         DiscoveryExtraction.user_id == owner,
-                        DiscoveryExtraction.input_hash.in_([c.key for c in batch]),
+                        DiscoveryExtraction.input_hash.in_(
+                            [k for c in batch for k in (c.key, c.legacy_key) if k]
+                        ),
                     )
                 )
             ).all()
         )
+        # Reuse identical v3 postings without relabelling the stored extraction.
+        for candidate in batch:
+            if candidate.key not in facts and candidate.legacy_key in facts:
+                facts[candidate.key] = facts[candidate.legacy_key]
         hits = {c.uid: c for c in batch if c.key in facts}
         if hits:
             for uid, posting, metadata in await db.execute(
@@ -870,6 +877,9 @@ async def rank(
                             posting["title"],
                             posting["description"][:600],
                             first_seen.timestamp(),
+                            legacy_key=extraction.input_hash(
+                                posting, cfg.llm_fast_model, version="v3"
+                            ),
                         )
                     )
             if opportunities and (old_detail or {}).get("review_key"):

@@ -10,7 +10,7 @@ from app.resume.assembly import assessment, fit
 from app.resume.export import section
 from app.resume.tailoring import ClaimId, Contract
 from app.resume.validator import WORD, normalize, prohibited
-from app.resume.writing import QUALIFIED, achievement_line, legacy_polish, polish
+from app.resume.writing import QUALIFIED, achievement_line, legacy_polish, polish, summary_safe
 
 
 class Review(Contract):
@@ -100,6 +100,35 @@ def grounded_clause(clause, record, summary):
     return False
 
 
+def shared_action(text, records):
+    """Elide one repeated verb only for two simple, unqualified objects."""
+    if (
+        len(records) != 2
+        or not records[0].get("supports")
+        or records[0]["supports"] != records[1].get("supports")
+    ):
+        return False
+    parts = []
+    for row in records:
+        source = row["originals"][0]["claim_text"].removesuffix(".")
+        if QUALIFIED.search(source) or PROTECTED.search(source):
+            return False
+        match = re.fullmatch(
+            r"(Built|Developed|Maintained|Implemented|Tested|Documented) "
+            r"([A-Za-z]+(?: [A-Za-z]+){0,2})",
+            source,
+        )
+        if not match or re.search(
+            r"\b(?:and|or|for|as|but|with|in|from|on|by|to|of|at|using|during|before|after|via)\b",
+            match[2],
+            re.I,
+        ):
+            return False
+        parts.append(match.groups())
+    (verb, first), (other, second) = parts
+    return verb == other and first != second and text == f"{verb} {first} and {second}"
+
+
 def bound_assertions(text, records, summary):
     # Each combined bullet must preserve a complete assertion per citation.
     # Match whole sources before splitting so internal conjunctions survive.
@@ -110,6 +139,8 @@ def bound_assertions(text, records, summary):
         return all(
             any(grounded_clause(part.rstrip(".!?"), r, True) for r in records) for part in sentences
         )
+    if shared_action(text, records):
+        return True
     for form in surface_forms(records[0], False):
         if not text.startswith(form):
             continue
@@ -172,7 +203,7 @@ def admissible(item, rows, banned):
             or (len(keys) > 1 and any(section(r) != "experience" for r in records))
         ):
             return False
-    elif any(section(r) in ("education", "stack") for r in records):
+    elif any(section(r) in ("education", "stack") or not summary_safe(r) for r in records):
         return False
     sources = [r["originals"][0]["claim_text"] for r in records]
     if text in sources or not WORD.search(text):
@@ -187,7 +218,7 @@ def rewritten(row, text):
     return {**row, "originals": [dict(original, claim_text=text), *parents]}
 
 
-def assemble(ids, rows, edits, header, omissions, requirements, aliases):
+def assemble(ids, rows, edits, header, omissions, requirements, aliases, *, moving=None):
     """Fit combined bullets once but keep all source IDs for reversible revisions."""
     fitted = {k: dict(row) for k, row in rows.items()}
     folded = {}
@@ -212,6 +243,13 @@ def assemble(ids, rows, edits, header, omissions, requirements, aliases):
             visible = {key, *row["supports"]}
             row["matches"] = [name for name, hits in matches.items() if visible.intersection(hits)]
     ranked = list(dict.fromkeys(folded.get(k, k) for k in ids))
+    if moving:
+        # Price the introduction once. Its source still counts toward the
+        # selection limit, but cannot earn proof or use space a second time.
+        source = moving["source_ids"][0]
+        ranked.remove(source)
+        saved = fitted.pop(source)
+        intro = dict(moving, source_ids=[])
     page = fit(
         ranked,
         fitted,
@@ -219,6 +257,9 @@ def assemble(ids, rows, edits, header, omissions, requirements, aliases):
         omissions=omissions,
         summary_option=intro,
     )
+    if moving:
+        fitted[source] = saved
+        page.insert(sum(k in page for k in ids[: ids.index(source)]), source)
     for key, target in folded.items():
         if target in omissions:
             omissions[key] = omissions[target]

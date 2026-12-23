@@ -372,3 +372,324 @@ def test_markdown_headings_shared_actions_and_attributes_keep_meaning():
         "Ruby",
     }
     assert len(rows["delivery"]["demonstrations"]) == 1
+
+
+# Frozen positive and negative pairs. Measure the actual demonstrated IDs,
+# including spurious attributions, independently of mentions or model ranking.
+DUTY_PAIRS = [
+    (
+        "Implement background work",
+        ["Built two background workers for receipt processing", "Created background jobs"],
+        [
+            "Maintained background workers",
+            "Built background worker dashboards",
+            "Built a monitor for background workers",
+            "Planned to build background workers",
+            "The operations team built two background workers",
+            "Built scripts and the operations team created background workers",
+            "Built background workers?",
+        ],
+    ),
+    (
+        "Design distributed queue architecture",
+        ["Designed distributed queue architecture for dispatch"],
+        ["Built two background workers", "Reviewed distributed queue architecture"],
+    ),
+    (
+        "Add automated tests",
+        [
+            "Wrote automated unit tests",
+            "Wrote 12 automated tests",
+            "Created contract tests using pytest",
+            "Implemented pytest integration tests",
+            "First protected billing endpoints with xUnit contract tests and fixture data",
+            "First protected lookup controllers with xUnit contract tests and snapshots so "
+            "adding an endpoint would not change the responses existing clients expect.",
+            "First protected invoice routes with xUnit contract tests and snapshots so "
+            "changes would not break clients.",
+            "First protected billing endpoints with xUnit contract tests and snapshots so "
+            "changes would not break clients.",
+        ],
+        [
+            "Used existing xUnit contract tests",
+            "Covered billing with inherited xUnit contract tests",
+            "Never protected invoice routes with xUnit tests so changes would not break clients.",
+            "Protected invoices with xUnit tests so changes would not break clients?",
+            "Protected invoices with existing xUnit tests so changes would not break clients.",
+            "Protected endpoints with tests",
+            "Protected APIs with QA’s xUnit tests",
+            "Protected APIs with existing xUnit tests so edits would not break existing clients.",
+            "Protected APIs with xUnit tests so edits would not break clients, but QA wrote them.",
+            "Added QA's xUnit tests",
+            "Added existing xUnit tests",
+            "Covered billing with xUnit tests and fixtures already in place",
+            "Covered billing with xUnit tests and fixtures QA wrote",
+            "Protected billing with xUnit tests and fixtures so changes would not break "
+            "clients, but did not write the tests.",
+            "Wrote manual tests using reports from Jest",
+            "Wrote tests using reports from Jest",
+            "Wrote manual tests with pytest",
+            "Wrote manual contract tests",
+            "Added documentation for automated tests",
+            "Built a dashboard and QA wrote automated tests",
+            "Reviewed mockups, the test team wrote automated tests",
+            "Proposed adding automated tests",
+            "Added automated tests or fixtures",
+            "Ran automated tests",
+        ],
+    ),
+    (
+        "Run contract tests in CI",
+        [
+            "Executed contract tests in CI",
+            "Ran contract tests in CI for each release",
+            "Ran contract tests with pytest in CI",
+        ],
+        [
+            "Wrote contract tests in CI",
+            "Ran contract tests before CI",
+            "Ran contract tests in staging before CI",
+            "Ran contract tests with pytest before CI",
+            "Ran contract tests with pytest and deployed services in CI",
+            "Ran contract tests with pytest while QA ran integration tests in CI",
+            "Ran contract tests. Deployed services in CI.",
+            "Ran contract tests and deployed services in CI",
+            "Ran integration tests in CI",
+            "Never ran contract tests in CI",
+        ],
+    ),
+    (
+        "Write tests for APIs",
+        ["Wrote tests for billing APIs", "Wrote integration tests for public APIs"],
+        [
+            "Wrote tests for API documentation",
+            "Wrote tests for documenting APIs",
+            "Wrote tests for reports about APIs",
+            "Wrote tests for billing while QA wrote tests for APIs",
+            "Might write tests for billing APIs",
+            "Wrote notes and QA wrote tests for billing APIs",
+        ],
+    ),
+    (
+        "Write documentation for APIs",
+        ["Wrote API documentation"],
+        ["Wrote documentation about API tests", "Wrote API documentation templates"],
+    ),
+    (
+        "Build APIs in Ruby",
+        ["Built Ruby APIs", "Built APIs in Ruby", "Built APIs using Ruby"],
+        ["Built Ruby dashboards and Go APIs", "Built APIs for Ruby developers"],
+    ),
+    (
+        "Build APIs with Ruby",
+        ["Built Ruby APIs", "Built APIs in Ruby"],
+        ["Built APIs with reports from Ruby", "Built APIs with Ruby documentation"],
+    ),
+    (
+        "Monitor services in production",
+        ["Monitored production services", "Monitored services in production"],
+        [
+            "Monitored services before production",
+            "Monitored production services in staging",
+            "Monitored production service dashboards",
+        ],
+    ),
+    (
+        "Debug issues in production",
+        ["Debugged production issues"],
+        ["Debugged issues in staging before production", "QA debugged production issues"],
+    ),
+    (
+        "Design APIs for partners",
+        ["Designed partner APIs", "Designed APIs for external partners"],
+        ["Designed APIs for partner onboarding", "Designed partner guides for APIs"],
+    ),
+    (
+        "Build dashboards using Grafana",
+        ["Built Grafana dashboards", "Built dashboards in Grafana"],
+        ["Built dashboards using exports from Grafana", "Built Grafana dashboard templates"],
+    ),
+    (
+        "Optimize queries for performance",
+        ["Optimized queries for better performance", "Optimized queries to improve performance"],
+        ["Optimized queries for naming consistency", "Optimized queries to measure performance"],
+    ),
+    (
+        "Review indexes for performance",
+        ["Reviewed an index for performance", "Reviewed database indices for performance"],
+        [
+            "Reviewed indexes for naming consistency",
+            "Reviewed reports about indexes for performance",
+            "Added indexes for performance",
+            "Reviewed query plans and documented indexes for performance",
+        ],
+    ),
+    (
+        "Reconcile vendor invoices",
+        ["Reconciled vendor invoices against purchase orders"],
+        [
+            "Prepared vendor invoices",
+            "Reconciled receipts for vendor invoices",
+            "Helped reconcile vendor invoices",
+            "Reconciled vendor invoices or credit notes",
+            "I would reconcile vendor invoices",
+        ],
+    ),
+]
+
+
+def test_labeled_evidence_precision_and_recall():
+    false_positives, misses = [], []
+    for duty, positives, negatives in DUTY_PAIRS:
+        expected = set(positives)
+        rows = {
+            label: row(label, label, role="Harbor" if i % 2 else "Lake")
+            for i, label in enumerate(positives + negatives)
+        }
+        plan = responsibilities.plan(duty, {}, rows, {})
+        (item,) = responsibilities.report(plan, rows, list(rows.values()), None)["items"]
+        actual = set(item["evidence_ids"]) if item["available"] == "demonstrated" else set()
+        assert actual == {key for key, evidence in rows.items() if evidence["demonstrations"]}
+        false_positives.extend((duty, extra) for extra in actual - expected)
+        misses.extend((duty, missing) for missing in expected - actual)
+    assert (false_positives, misses) == ([], [])
+
+
+def test_qualified_proof_outranks_mentions_before_candidate_limit():
+    duty = "Run contract tests in CI"
+    rows = {
+        str(i): row(str(i), f"Ran contract tests in staging before CI for release {i}")
+        for i in range(100)
+    }
+    rows["proof"] = row("proof", "Ran contract tests with pytest in CI")
+    assert "proof" not in {item["id"] for item in assembly.candidates(rows, {}, duty)}
+    responsibilities.plan(duty, {}, rows, {})
+    assert assembly.strongest(rows) == ["proof"]
+    pool = assembly.candidates(rows, {}, duty)
+    assert len(pool) == 90 and pool[0]["id"] == "proof"
+
+
+def test_no_cross_role_qualifier_or_unattributed_demonstration_after_rewrite():
+    from app.resume.composition import rewritten
+
+    rows = {
+        "local": row("local", "Ran contract tests", role="Harbor"),
+        "other": row("other", "Ran integration tests in CI"),
+        "tool": row("tool", "CI/CD", skill=True),
+        "stack": row("stack", "Ran contract tests in CI", project="Core"),
+        "tentative": row("tentative", "Might run contract tests in CI"),
+    }
+    rows["stack"]["originals"][0]["kind"] = "stack"
+    plan = responsibilities.plan("Run contract tests in CI.", {}, rows, {})
+    assert not any(evidence.get("demonstrations") for evidence in rows.values())
+    (item,) = responsibilities.report(plan, rows, list(rows.values()), "Ran contract tests in CI")[
+        "items"
+    ]
+    assert item["available"] == item["displayed"] == "unresolved"
+    assert item["evidence_ids"] == ["tentative"]
+
+    source = {"proof": row("proof", "Built two background workers")}
+    plan = responsibilities.plan("Implement background jobs.", {}, source, {})
+    changed = {"proof": rewritten(source["proof"], "Maintained two background workers.")}
+    responsibilities.refresh(changed)
+    assert not changed["proof"]["demonstrations"]
+    (item,) = responsibilities.report(plan, source, list(changed.values()), None)["items"]
+    assert item["available"] == "demonstrated"
+    assert item["displayed"] != "demonstrated" and item["omission_reason"] == "wording"
+
+
+def test_shared_objects_preserve_conditions_and_references():
+    text = (
+        "Review indexes and queries for performance. "
+        "Add unit, integration and contract tests. Build APIs and background jobs."
+    )
+    rows = {
+        "index": row("index", "Reviewed indexes and queries for performance"),
+        "tests": row("tests", "Wrote integration and contract tests"),
+        "job": row("job", "Built two background workers"),
+        "other": row("other", "Reviewed indexes"),
+    }
+    plan = responsibilities.plan(text, {}, rows, {})
+    items = responsibilities.report(plan, rows, list(rows.values()), None)["items"]
+    assert {i["label"]: i["evidence_ids"] for i in items} == {
+        "Review indexes for performance": ["index"],
+        "Review queries for performance": ["index"],
+        "Add unit tests": [],
+        "Add integration tests": ["tests"],
+        "Add contract tests": ["tests"],
+        "Build APIs": [],
+        "Build background jobs": ["job"],
+    }
+    for item in items[:2]:
+        start, end = item["reference"]
+        assert text[start:end] == "Review indexes and queries for performance"
+
+
+def test_structured_duty_extraction_against_labeled_postings(record_property):
+    # Synthetic provider replies include mistakes and omissions. Each expected
+    # set is labeled separately from the reply and the local fallback.
+    cases = [
+        (
+            "Responsibilities: Build APIs Add contract tests. Review indexes.",
+            ["Add contract tests", "Build APIs", "Design a queue"],
+            {"Build APIs", "Add contract tests", "Review indexes"},
+        ),
+        (
+            "Duties: Reconcile invoices Prepare reports. Benefits: Use our gym.",
+            ["Use our gym", "Reconcile invoices", "Prepare reports"],
+            {"Reconcile invoices", "Prepare reports"},
+        ),
+        (
+            "Our team will Review contracts. Do not Audit accounts. Monitor deliveries.",
+            ["Review contracts", "Audit accounts", "Monitor deliveries"],
+            {"Monitor deliveries"},
+        ),
+        (
+            "Preferred: Document migrations Run tests in CI.",
+            ["Document migrations", "Run tests in CI"],
+            {"Document migrations", "Run tests in CI"},
+        ),
+        (
+            "Build secure services for staff. Maintain client portals.",
+            ["Build secure services", "Maintain", "Invented duty"],
+            {"Build secure services for staff", "Maintain client portals"},
+        ),
+    ]
+    errors = {}
+    for mode in ("local", "structured"):
+        extras, misses = [], []
+        for description, reply, labeled in cases:
+            hints = [{"quote": q, "priority": "required"} for q in reply]
+            requirements = {"duties": hints} if mode == "structured" else {}
+            plan = responsibilities.plan(description, requirements, {}, {})
+            actual = {item["label"] for item in plan}
+            extras.extend(actual - labeled)
+            misses.extend(labeled - actual)
+            for item in plan:
+                start, end = item["reference"]
+                assert description[start:end] == item["label"]
+                assert item["priority"] == (
+                    "preferred" if description.startswith("Preferred") else "required"
+                )
+        errors[mode] = (len(extras), len(misses))
+        record_property(mode + "_false_positives", len(extras))
+        record_property(mode + "_false_negatives", len(misses))
+    assert errors["structured"] == (0, 0)
+    # Let the local parser improve without pinning its current mistakes.
+    assert errors["local"][0] <= 3 and errors["local"][1] <= 6
+
+
+def test_partial_untrusted_or_unusable_duties_leave_local_evidence_intact():
+    description = "Run contract tests in CI. Do not deploy services."
+    rows = {"local": row("local", "Ran contract tests")}
+    for duties in [
+        None,
+        "bad shape",
+        [{"quote": 0}, None, {}],
+        [{"quote": "Run contract tests", "priority": "required"}],
+        [{"quote": "deploy services", "priority": "preferred"}],
+    ]:
+        plan = responsibilities.plan(description, {"duties": duties}, rows, {})
+        (item,) = responsibilities.report(plan, rows, list(rows.values()), None)["items"]
+        assert item["label"] == "Run contract tests in CI"
+        assert item["available"] == "mentioned" and not rows["local"]["demonstrations"]

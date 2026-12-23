@@ -73,6 +73,10 @@ def status(variant, rows, contacts, memory, banned, scrub_text):
     # A newly prohibited phrase may only appear in the edited version.
     for i in [*report.get("automatic_suggestions", []), *report.get("approved_suggestions", [])]:
         item = report["suggestions"][i]
+        if item["kind"] == "summary" and any(
+            not rows.get(k, {}).get("summary_eligible", True) for k in item["source_ids"]
+        ):
+            return "stale"
         rules = banned + [
             rule
             for key in item["source_ids"]

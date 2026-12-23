@@ -7,9 +7,9 @@ from pydantic import Field, StrictBool
 from sqlalchemy import select
 
 from app.db.models import ProfileClaim
-from app.resume.support import independent
+from app.resume.support import independent, supporting_citations
 from app.resume.tailoring import Contract
-from app.resume.validator import prohibited
+from app.resume.validator import PhraseDigest, prohibited
 
 Topic = Literal[
     "scale",
@@ -45,7 +45,7 @@ class Permissions(Decision):
 def has_support(claim):
     """An orphaned excerpt cannot be revived by bulk verification."""
     data = claim.experience or {}
-    if not data.get("support_only") or data.get("sources"):
+    if not data.get("support_only") or supporting_citations(claim):
         return True
     return independent(claim)
 
@@ -77,6 +77,11 @@ def limits(claim):
     return [
         *memory.get("excluded", []),
         *(a["phrase"] for a in memory.get("answers", {}).values() if a.get("phrase")),
+        *(
+            PhraseDigest(*rule)
+            for source in memory.get("sources", {}).values()
+            for rule in source.get("restrictions", [])
+        ),
     ]
 
 

@@ -189,7 +189,7 @@ async def test_ontario_rankings(test_env):
         async with factory() as db:
             runs = (await db.scalars(select(LlmRun))).all()
             assert len(runs) == 3
-            assert all(r.prompt_hash == load_prompt("extract_jd", "v3").prompt_hash for r in runs)
+            assert all(r.prompt_hash == load_prompt("extract_jd", "v4").prompt_hash for r in runs)
 
 
 async def test_filters_duplicates_and_unknowns(test_env):
@@ -409,3 +409,40 @@ async def test_application_archive_and_reversible_feedback(test_env):
         ] == feedback
         assert (await other.get("/api/sources/listings?view=dismissed")).json()["total"] == 0
         assert probe.call_count == 1
+
+
+async def test_optional_duties_are_grounded_in_one_call_without_changing_score(test_env):
+    factory, user, _, settings = test_env
+    good = [
+        {"quote": "Build data services", "priority": "required"},
+        {"quote": "Review indexes", "priority": "required"},
+    ]
+    bad = [
+        {"quote": "Invented private text", "priority": "required"},
+        {"quote": "Review indexes", "priority": "unknown"},
+        {"quote": "Build data services", "priority": "required", "claim": "irrelevant"},
+        {"quote": "x" * 241, "priority": "required"},
+        None,
+    ]
+    async with _make_client_for_user(factory, user, settings) as client, respx.mock() as router:
+        route = router.post(f"{settings.llm_base_url}/chat/completions").mock(
+            side_effect=[
+                completion(required_skills=["SQL"], duties=bad + good),
+                completion(required_skills=["SQL"]),
+                completion(required_skills=["SQL"], duties="bad shape"),
+            ]
+        )
+        results = []
+        for title in ["Analyst A", "Analyst B", "Analyst C"]:
+            body = dict(BASE, title=title, description="Build data services Review indexes. SQL.")
+            response = await client.post(POST, json=body)
+            assert response.status_code == 201, response.text
+            results.append(response.json())
+        assert route.call_count == 3
+        assert [r["extracted_json"]["duties"] for r in results] == [good, [], []]
+        assert all(
+            r["score"]["breakdown_json"] == results[0]["score"]["breakdown_json"] for r in results
+        )
+        payload = json.loads(route.calls[0].request.content)
+        assert "duties" in payload["messages"][0]["content"]
+        assert "Build data services" in payload["messages"][1]["content"]

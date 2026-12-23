@@ -124,6 +124,41 @@ it("keeps previous postings during filtering and distinguishes failure from no m
   expect(screen.queryByText("Designer")).toBeNull();
 });
 
+it("shows digest filters without covering results and removes them independently", async () => {
+  const user = userEvent.setup();
+  const fetch = vi.fn(async (_url: string) =>
+    Response.json({ items: [], total: 0 }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  render(<Inbox initialDecision="match" initialMinFit={75} />);
+  const toggle = screen.getByRole("button", {
+    name: "Filters & sorting",
+    expanded: false,
+  });
+  expect(screen.queryByRole("spinbutton", { name: "Minimum fit" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Remove Fit 75+" }));
+  expect(document.activeElement).toBe(toggle);
+  await screen.findByText(/No jobs match/);
+  const url = new URL(fetch.mock.calls.at(-1)![0], "https://example.com");
+  expect(url.searchParams.has("min_fit")).toBe(false);
+  expect(url.searchParams.get("decision")).toBe("match");
+  await user.click(toggle);
+  await user.keyboard("{Escape}");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await user.click(toggle);
+  await user.selectOptions(screen.getByLabelText("Work mode"), "remote");
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  await user.click(toggle);
+  await user.click(screen.getByRole("button", { name: "Show results" }));
+  expect(document.activeElement).toBe(toggle);
+  await user.click(screen.getByRole("button", { name: "Clear filters" }));
+  expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  await screen.findByText("Show all jobs");
+  expect(fetch.mock.calls.at(-1)![0]).toContain("fit=eligible");
+});
+
 it("discards filter counts when leaving the Inbox to edit preferences", async () => {
   const user = userEvent.setup();
   vi.stubGlobal("fetch", async (url: string) =>
@@ -133,6 +168,7 @@ it("discards filter counts when leaving the Inbox to edit preferences", async ()
   );
   const score = vi.fn();
   const { rerender } = render(<Inbox score={score} />);
+  await user.click(screen.getByRole("button", { name: "Filters & sorting" }));
   await user.click(screen.getByText("Why jobs are filtered"));
   await user.click(screen.getByText("Preview filter impact"));
   await screen.findByText("0 distinct postings checked");
@@ -424,13 +460,14 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
   render(<Inbox score={score} />);
   const click = async (name: string) =>
     user.click(await screen.findByRole("button", { name }));
+  await click("Filters & sorting");
   await user.selectOptions(
     screen.getByLabelText("Discovery decision"),
     "watch",
   );
   const decision = screen.getByLabelText("Discovery decision");
   await user.selectOptions(decision, "");
-  expect(decision.closest("details")?.open).toBe(true);
+  screen.getByRole("button", { name: "Filters & sorting", expanded: true });
   await user.selectOptions(decision, "watch");
   await user.selectOptions(screen.getByLabelText("Work mode"), "remote");
   await user.selectOptions(screen.getByLabelText("Source"), "Lever");
@@ -491,6 +528,7 @@ it("filters Dayforce and keeps provider evidence outside manual scoring", async 
     }),
   );
   render(<Inbox score={score} />);
+  await user.click(screen.getByRole("button", { name: "Filters & sorting" }));
   await user.selectOptions(screen.getByLabelText("Source"), "Dayforce");
   await user.click(await screen.findByRole("button", { name: posting.title }));
   await user.click(screen.getByText("Match evidence and scoring details"));

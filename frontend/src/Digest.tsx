@@ -2,7 +2,7 @@ import { SettingToggle } from "./SettingToggle";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { Trail } from "./Trail";
-import { ArrowRight, ChevronDown } from "lucide-react";
+import { ArrowRight, ArrowUpRight, ChevronDown, RefreshCw } from "lucide-react";
 import { api, cost, date, readable, Run } from "./api";
 
 type Recommendation = {
@@ -105,10 +105,25 @@ function useDigest<T>(path: string) {
         )}
         <button
           type="button"
-          className="secondary"
+          className={
+            path === "" && state === "ready"
+              ? "secondary refresh-button"
+              : "secondary"
+          }
+          title={state === "ready" ? `Refresh ${name}` : undefined}
+          aria-label={state === "ready" ? `Refresh ${name}` : undefined}
           onClick={() => refresh((x) => x + 1)}
         >
-          {state === "failed" ? "Retry" : `Refresh ${name}`}
+          {state === "failed" ? (
+            "Retry"
+          ) : path === "" ? (
+            <>
+              <RefreshCw size={16} aria-hidden="true" />
+              <span>Refresh digest</span>
+            </>
+          ) : (
+            `Refresh ${name}`
+          )}
         </button>
       </>
     );
@@ -140,7 +155,7 @@ function Recommendations({ items }: { items: Recommendation[] }) {
       <p>
         {item.company} ·{" "}
         <a href={item.url} target="_blank" rel="noopener noreferrer">
-          {item.source} ↗
+          {item.source} <ArrowUpRight aria-hidden="true" size={15} />
         </a>
       </p>
       {item.reason && <small>{readable(item.reason)}</small>}
@@ -159,10 +174,10 @@ function Recommendations({ items }: { items: Recommendation[] }) {
 
 export function MorningDigest({
   browse,
-  readOnly,
+  configure,
 }: {
   browse: (decision?: "watch", minFit?: number) => void;
-  readOnly?: boolean;
+  configure?: () => void;
 }) {
   const { data, reload } = useDigest<{
     latest: Report | null;
@@ -173,7 +188,7 @@ export function MorningDigest({
   if (!data) return <div className="end">{reload}</div>;
   const report = live || !data.latest ? data.preview : data.latest;
   return (
-    <section className="card stack">
+    <section className="card stack digest">
       <div className="scenic-header">
         <Trail scene="lake" />
         <h2>Morning digest</h2>
@@ -182,44 +197,51 @@ export function MorningDigest({
           {date(report.start)} – {date(report.end)}
         </small>
       </div>
-      <div className="end">
-        {data.latest && (
-          <button className="secondary" onClick={() => preview(!live)}>
-            {live ? "Show morning report" : "Preview last 24 hours"}
-          </button>
-        )}
-        {reload}
+      <div className="spread digest-actions">
+        <small>{report.fetched.toLocaleString()} listings checked</small>
+        <div className="end">
+          {data.latest && (
+            <button className="secondary" onClick={() => preview(!live)}>
+              {live ? "Show morning report" : "Preview last 24 hours"}
+            </button>
+          )}
+          {reload}
+        </div>
       </div>
       <div className="digest-totals">
         <button onClick={() => browse()}>
-          <strong>{report.new}</strong>New jobs
+          <strong>{report.new}</strong>
+          <span>New jobs</span>
           <ArrowRight size={18} aria-hidden="true" />
         </button>
         <button onClick={() => browse(undefined, report.min_fit)}>
-          <strong>{report.matches}</strong>Matches scoring {report.min_fit}+
+          <strong>{report.matches}</strong>
+          <span>
+            Matches <span className="digest-qualifier">scoring </span>
+            {report.min_fit}+
+          </span>
           <ArrowRight size={18} aria-hidden="true" />
         </button>
         {report.watch_count !== undefined && (
           <button onClick={() => browse("watch")}>
             <strong>{report.watch_count}</strong>
-            <span>Watch for review</span>
+            <span>
+              Watch<span className="digest-qualifier"> for review</span>
+            </span>
             <ArrowRight size={18} aria-hidden="true" />
           </button>
         )}
       </div>
       <small>
-        Counts reflect this report. Open a total to browse the current inbox,
-        not just this time period.
+        Totals reflect this report. Select one to open the current inbox.
       </small>
-      <small>
-        {report.fetched} listings checked · Workspace usage{" "}
-        {report.tokens.toLocaleString()} tokens · {cost(String(report.usd))} USD
-      </small>
-      {!!report.gaps?.length && (
-        <p>
-          New skill gaps ·{" "}
-          {report.gaps.map((g) => g.skill + " (" + g.count + ")").join(", ")}
-        </p>
+      {!report.top.length && !report.watch?.length && (
+        <div className="empty-state">
+          <p>No recommendations in this report.</p>
+          <button className="secondary mx-auto mt-3" onClick={() => browse()}>
+            Browse current inbox <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        </div>
       )}
       {!!report.top.length && (
         <details open>
@@ -251,10 +273,26 @@ export function MorningDigest({
           </div>
         </details>
       )}
-      <small>
-        Next report {date(data.next_at)}
-        {!readOnly && " · Configure in Settings → Digest & email"}
-      </small>
+      {!!report.gaps?.length && (
+        <p>
+          New skill gaps ·{" "}
+          {report.gaps.map((g) => g.skill + " (" + g.count + ")").join(", ")}
+        </p>
+      )}
+      <div className="spread digest-footer">
+        <div>
+          <small>Next report {date(data.next_at)}</small>
+          <small>
+            Workspace usage · {report.tokens.toLocaleString()} tokens ·{" "}
+            {cost(String(report.usd))} USD
+          </small>
+        </div>
+        {configure && (
+          <button className="secondary" onClick={configure}>
+            Digest settings <ArrowRight size={16} aria-hidden="true" />
+          </button>
+        )}
+      </div>
     </section>
   );
 }

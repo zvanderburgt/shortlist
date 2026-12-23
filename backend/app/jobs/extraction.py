@@ -42,11 +42,11 @@ def preferences(raw):
     return DiscoveryScoring(mode="off")
 
 
-JD_VERSION = "v3"
+JD_VERSION = "v4"
 
 
-def input_hash(posting, model):
-    prompt = load_prompt("extract_jd", JD_VERSION)
+def input_hash(posting, model, *, version=JD_VERSION):
+    prompt = load_prompt("extract_jd", version)
     fields = [
         prompt.prompt_hash,
         model,
@@ -100,9 +100,13 @@ def merge(facts, posting):
 
 
 async def cached(db, owner, body, model):
-    key = input_hash(body.model_dump(), model)
-    record = await db.get(DiscoveryExtraction, (owner, key))
-    return ExtractedJob.model_validate(record.facts) if record else None
+    # The only new field is optional. Older facts still use local duty parsing.
+    for version in (JD_VERSION, "v3"):
+        key = input_hash(body.model_dump(), model, version=version)
+        record = await db.get(DiscoveryExtraction, (owner, key))
+        if record:
+            return ExtractedJob.model_validate(record.facts)
+    return None
 
 
 async def extract(
@@ -122,4 +126,7 @@ async def extract(
         prompt_hash=prompt.prompt_hash,
         timeout_seconds=timeout,
     )
-    return result.parsed
+    facts = result.parsed
+    # Keep only literal posting text, including for discovery cache entries.
+    facts.duties = [duty for duty in facts.duties if duty.quote in body.description]
+    return facts

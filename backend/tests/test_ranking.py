@@ -619,3 +619,36 @@ async def test_related_budget_fallback_and_revocation(test_env):
         assert len(route.calls) == 4
         async with factory() as db:
             assert await db.scalar(select(Listing.fit).where(Listing.fit >= 0)) == 33
+
+
+async def test_fast_v3_cache_survives_optional_duties_upgrade(test_env):
+    factory, owner, _, settings = test_env
+    await seed(factory, owner)
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        await profile(client)
+        assert (await client.put(URL, json={"mode": "fast"})).is_success
+        async with factory.begin() as db:
+            postings = list(
+                await db.scalars(select(Listing.posting).where(Listing.user_id == owner.id))
+            )
+            for posting in postings:
+                key = ranking.extraction.input_hash(posting, settings.llm_fast_model, version="v3")
+                db.add(
+                    DiscoveryExtraction(
+                        user_id=owner.id,
+                        input_hash=key,
+                        facts=ExtractedJob(
+                            required_skills=["Java"],
+                            preferred_skills=[],
+                            role_family="Warehouse Supervisor",
+                        ).model_dump(exclude={"duties"}),
+                    )
+                )
+        report = await ranking.rank(factory, owner.id, settings)
+        assert report["cached"] == 3 and report["computed"] == 0
+        async with factory() as db:
+            body = ManualJob.model_validate(postings[0])
+            cached = await ranking.extraction.cached(db, owner.id, body, settings.llm_fast_model)
+            assert cached.required_skills == ["Java"] and not cached.duties
+            assert await ranking.extraction.cached(db, owner.id, body, "another-model") is None
+        assert not mock.calls

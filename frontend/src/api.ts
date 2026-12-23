@@ -266,7 +266,29 @@ export interface Variant extends Summary {
     reviewed_indices?: number[];
     rejected_suggestions?: number;
     editorial?: string[];
+    summary_source?: string | null;
+    question_focus?: Record<string, string>;
     generation?: {
+      unapproved?: number;
+      restricted?: number;
+      outcomes?: Record<string, number>;
+      omitted_promotions?: number;
+      pages?: { page_options: number };
+      paper_points?: { Letter: number; A4: number };
+      elapsed_ms?: number;
+      passes?: Record<
+        string,
+        {
+          model: string;
+          prompt_version: string;
+          attempts: number;
+          repair: boolean;
+          input_tokens: number;
+          output_tokens: number;
+          cost_usd: string;
+          latency_ms: number;
+        }
+      >;
       sent: number;
       ranked: number;
       proposed: number;
@@ -291,6 +313,9 @@ export interface Variant extends Summary {
       promoted?: boolean;
       reason?: string;
       omission?: string;
+      summary_eligible?: boolean;
+      wording_events?: string[];
+      outcome?: string;
       group: string;
       supports: string[];
     }[];

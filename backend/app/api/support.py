@@ -19,9 +19,20 @@ from app.resume.experience import Use, ancestry, evidence, has_support
 from app.resume.grouping import claim_reviews, clean, key
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import ClaimResponse
-from app.resume.support import excluded, identity, independent, relationship, split_material
+from app.resume.support import (
+    LEAD,
+    QUANTITY,
+    batch_material,
+    excluded,
+    fact_key,
+    identity,
+    independent,
+    relationship,
+    split_material,
+    supporting_citations,
+)
 from app.resume.tailoring import ClaimId, Contract
-from app.resume.validator import prohibited
+from app.resume.validator import PhraseDigest, prohibited
 
 router = APIRouter(prefix="/api/support", tags=["experience"])
 
@@ -90,16 +101,39 @@ def redact(text):
 
 @router.post("/preview")
 async def preview(body: Material, user: User = Depends(get_current_user)):
-    public, hints, blocked = split_material(body.text)
-    if excluded(body.filename):
+    limits = {"banned_facts": [], "open_questions": []}
+    public, hints, blocked = split_material(body.text, limits=limits)
+    if blocked or excluded(body.filename):
         public, hints, blocked = "", [], True
+        limits = {"banned_facts": [], "open_questions": []}
     text = redact(public)
-    limits = separate_notes(public)[1]
     mappings = [{k: mask(v) for k, v in hint.items()} for hint in hints]
+    facts, details = batch_material(public, text)
+    # Keep single-file mapping suggestions unchanged. Only attach typed metadata
+    # to explicit references, never all files sharing the same employer.
+    links = []
+    for hint in mappings:
+        if "[REDACTED_" in hint.get("date_range", ""):
+            del hint["date_range"]
+        metadata = {k: hint.pop(k) for k in ("date_range", "ownership") if k in hint}
+        reference = hint.get("reference") or hint.get("project", "")
+        if metadata and "[[" in reference:
+            links.append({"reference": reference, **metadata})
     return {
+        "batch": {
+            "facts": [
+                line
+                for line in facts
+                if len(line) <= 4000
+                and reviewed(line)
+                and not prohibited(line, limits["banned_facts"])
+            ],
+            "hints": details,
+            "links": links,
+        },
         "text": text,
         "masked": text.count("[REDACTED_"),
-        "mappings": mappings,
+        "mappings": [hint for hint in mappings if hint],
         "source_hash": sha256_text(body.text),
         "blocked": blocked,
         "restrictions": [mask(x) for x in limits["banned_facts"]],
@@ -124,33 +158,38 @@ def terms(text):
     }
 
 
-QUANTITY = re.compile(r"\d+(?:[.,]\d+)*[+%]?")
-
-
 def classify(text, known, digest):
-    exact = [c for c in known if key(c.claim_text) == key(text)]
-    if len(exact) == 1 and exact[0].verified_by_user:
+    wording, numbers = fact_key(text)
+    exact = [c for c in known if fact_key(c.claim_text) == (wording, numbers)]
+    if len(exact) == 1:
         c = exact[0]
         linked = (c.experience or {}).get("sources", {})
-        return ("duplicate" if digest in linked else "corroborating"), c
-    if len(exact) == 1 and withdrawn(exact[0]):
-        return "restore", exact[0]
+        # A legacy citation with different units cannot restore the claim
+        # by reusing its document fingerprint and changing the submitted text.
+        if digest in linked and numbers and numbers != fact_key(linked[digest]["quote"])[1]:
+            return "conflict", c
+        if withdrawn(c):
+            return "restore", c
+        if c.verified_by_user:
+            return ("duplicate" if digest in linked else "corroborating"), c
     if exact:
         return "clarify", exact[0]
+    shape = QUANTITY.sub("#", wording)
     words = terms(text)
-    numbers = QUANTITY.findall(text)
-    shape = QUANTITY.sub("#", key(text))
+    similar = None
     for c in known:
         # Compare complete wording, including short verbs like “led”, before blocking metrics.
-        prior = QUANTITY.findall(c.claim_text)
+        prior = fact_key(c.claim_text)[1]
         if numbers and prior:
             if shape == QUANTITY.sub("#", key(c.claim_text)) and numbers != prior:
                 return "conflict", c
             continue
         other = terms(c.claim_text)
         overlap = words & other
-        if overlap and len(overlap) >= 0.65 * len(words | other):
-            return "clarify", c
+        if not similar and overlap and len(overlap) >= 0.65 * len(words | other):
+            similar = c
+    if similar:
+        return "clarify", similar
     if re.search(
         r"(?i)\b(?:we|maybe|likely|todo|planned|possibly|should|not|never)\b|^team\b|\?", text
     ):
@@ -174,8 +213,7 @@ def reviewed(value):
 
 
 def withdrawn(claim):
-    memory = claim.experience or {}
-    return memory.get("support_only") and not memory.get("sources") and not independent(claim)
+    return not has_support(claim)
 
 
 def project_scope(scope, rows, project):
@@ -233,9 +271,9 @@ def compare(text, scope, rows, citation, restrictions, project):
     seen = set()
     for raw in text.splitlines():
         line = clean(raw)
-        if not line or len(line) > 4000 or not reviewed(line) or key(line) in seen:
+        if not line or len(line) > 4000 or not reviewed(line) or fact_key(line) in seen:
             continue
-        seen.add(key(line))
+        seen.add(fact_key(line))
         relation, match = classify(line, known, citation)
         if prohibited(line, restrictions):
             relation = "restricted"
@@ -261,8 +299,7 @@ def compare(text, scope, rows, citation, restrictions, project):
     return candidates
 
 
-async def plan(db, uid, body, lock=False):
-    rows = await owned_rows(db, uid, lock)
+def plan(rows, body):
     scope = rows.get(body.scope_id)
     if not scope:
         raise HTTPException(404, "Experience not found.")
@@ -358,12 +395,13 @@ async def plan(db, uid, body, lock=False):
 async def review(
     body: Review, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
-    return (await plan(db, user.id, body))[-1]
+    return plan(await owned_rows(db, user.id, False), body)[-1]
 
 
-def update_freshness(claim, sources):
+def update_freshness(claim):
     if (claim.experience or {}).get("support_only") and not independent(claim):
-        dates = [date.fromisoformat(c["as_of"]) for c in sources.values() if c.get("as_of")]
+        sources = supporting_citations(claim)
+        dates = [date.fromisoformat(c["as_of"]) for c in sources if c.get("as_of")]
         claim.as_of = max(dates, default=None)
         if not sources:
             claim.verified_by_user = False
@@ -376,12 +414,12 @@ def remove_source(claim, digest):
     if not sources.pop(digest, None):
         return False
     claim.experience = {**memory, "sources": sources}
-    update_freshness(claim, sources)
+    update_freshness(claim)
     claim.updated_at = datetime.now(UTC)
     return True
 
 
-def link(claim, scope, quote, body, citation, document):
+def link(claim, scope, quote, body, citation, document, ownership=None, *, corrected=False):
     memory = dict(claim.experience or {})
     sources = dict(memory.get("sources", {}))
     if citation not in sources:
@@ -389,15 +427,24 @@ def link(claim, scope, quote, body, citation, document):
             document=document,
             filename=body.filename,
             quote=quote,
-            source_kind=body.source_kind,
+            source_kind="owner_correction" if corrected else body.source_kind,
             as_of=str(body.as_of) if body.as_of else None,
             linked_at=datetime.now(UTC).isoformat(),
             scope_id=scope.id,
         )
+        if ownership:
+            sources[citation]["ownership"] = ownership
+    if body.restrictions:
+        # Several facts can link the same project to the same source. A later
+        # selection must not loosen the rules already approved for that link.
+        source = sources[citation]
+        rules = {PhraseDigest(*rule) for rule in source.get("restrictions", [])}
+        rules.update(PhraseDigest.from_phrase(text) for text in body.restrictions)
+        sources[citation] = {**source, "restrictions": sorted(rules)}
     if body.independent and memory.get("support_only"):
         memory["independent"] = identity(claim)
     claim.experience = {**memory, "sources": sources}
-    update_freshness(claim, sources)
+    update_freshness(claim)
     claim.updated_at = datetime.now(UTC)
 
 
@@ -405,7 +452,14 @@ def link(claim, scope, quote, body, citation, document):
 async def accept(
     body: Approval, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
-    scope, rows, citation, document, report = await plan(db, user.id, body, lock=True)
+    rows = await owned_rows(db, user.id, True)
+    changed = await apply_approval(db, user, body, plan(rows, body))
+    await db.commit()
+    return await claim_reviews(db, user.id, list(changed.values()))
+
+
+async def apply_approval(db, user, body, prepared, ownership=None):
+    scope, rows, citation, document, report = prepared
     if not body.confirmed or body.digest != report["digest"]:
         raise HTTPException(409, "Source or experience changed. Compare again.")
     changed = {}
@@ -497,7 +551,9 @@ async def accept(
             role = rows[target.parent_id]
             link(target, role, target.claim_text, body, citation, document)
             changed[target.id] = target
-        link(claim, target, text, body, citation, document)
+        link(
+            claim, target, text, body, citation, document, ownership, corrected=i in body.corrected
+        )
         changed[claim.id] = claim
     if body.supersedes:
         for claim in rows.values():
@@ -515,8 +571,7 @@ async def accept(
                 "Nothing saved. Check inherited permissions, exclusions, personal details "
                 "and source selection for the role and project, or save privately.",
             )
-    await db.commit()
-    return await claim_reviews(db, user.id, list(changed.values()))
+    return changed
 
 
 @router.delete("/versions/{digest}", response_model=list[ClaimResponse])
@@ -547,3 +602,224 @@ async def unlink(
         raise HTTPException(404, "Supporting excerpt not found.")
     await db.commit()
     return (await claim_reviews(db, user.id, [claim]))[0]
+
+
+class BatchFact(Contract):
+    text: str = Field(min_length=1, max_length=4000)
+    edited: StrictBool = False
+    contribution_confirmed: StrictBool = False
+
+
+class BatchSource(Contract):
+    scope_id: ClaimId
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    date_range: str | None = Field(default=None, min_length=1, max_length=100)
+    source_hash: Digest
+    as_of: date | None = None
+    restrictions: list[str] = Field(default_factory=list, max_length=300)
+    ownership: Literal["individual", "shared"]
+    use: Use = "private"
+    facts: list[BatchFact] = Field(min_length=1, max_length=100)
+
+    def review(self):
+        text = "\n".join(f.text for f in self.facts)
+        if any(not reviewed(f.text) or LEAD.search(f.text) for f in self.facts):
+            raise HTTPException(422, "Check for private details, instructions or unresolved leads.")
+        # Never use a note's path, title or private mapping as a citation label.
+        return Review(
+            scope_id=self.scope_id,
+            filename="Supporting notes",
+            source_hash=self.source_hash,
+            as_of=self.as_of,
+            restrictions=self.restrictions,
+            projects=[Project(title=self.title, date_range=self.date_range, text=text)]
+            if self.title
+            else [],
+            text="" if self.title else text,
+        )
+
+
+class Batch(Contract):
+    sources: list[BatchSource] = Field(min_length=1, max_length=20)
+
+
+class BatchApproval(Batch):
+    digest: Digest
+    confirmed: StrictBool
+
+
+SOLE_WORK = re.compile(
+    r"(?i)\b(?:sole(?:ly)?|solo|single[- ]?handed(?:ly)?|alone|independently|"
+    r"by myself|on my own|unassisted|(?:exclusive|full|100%) ownership|"
+    r"only (?:author|developer|contributor|designer|owner|engineer))\b"
+)
+SHARED_WORK = re.compile(
+    r"(?i)\b(?:co[- ](?:designed|authored|developed|led|created|built|wrote|owned)|"
+    r"collaborated|partnered|contributed to|helped|assisted|jointly|alongside|as part of)\b"
+)
+
+
+def batch_reviews(rows, sources):
+    """Resolve project aliases before applying restrictions down the role tree."""
+    headings, restrictions, entries = {}, {}, []
+    for source in sources:
+        review = source.review()
+        scope = rows.get(source.scope_id)
+        if not scope:
+            raise HTTPException(404, "Experience not found.")
+        target = project_scope(scope, rows, review.projects[0]) if source.title else scope
+        if not target:
+            path = (scope.id, ("new", key(source.title)))
+            heading = (source.title, source.date_range, source.use)
+            if headings.setdefault(path, heading) != heading:
+                raise HTTPException(
+                    422, "Match the project title, capitalization, dates and permission."
+                )
+        else:
+            if source.date_range and source.date_range != target.date_range:
+                raise HTTPException(
+                    422, "Dates differ from the saved heading. Check or update the heading first."
+                )
+            if target.kind != "heading":
+                # Unheaded claims share a comparison scope in compare().
+                path = ((target.category, target.employer_or_context, target.date_range),)
+            else:
+                path = (target.parent_id, target.id) if target.parent_id else (target.id,)
+        restrictions.setdefault(path, set()).update(source.restrictions)
+        entries.append((path, review))
+
+    for path, review in entries:
+        rules = restrictions[path].union(restrictions.get(path[:1], ()))
+        if len(rules) > 300:
+            raise HTTPException(422, "Limit each role or project to 300 distinct restrictions.")
+        review.restrictions = sorted(rules)
+    return entries
+
+
+def compare_peers(entries, sources, reports):
+    # Compare every applicable pair against the same snapshot, including a role
+    # and its children. A sibling's work is independent even under the same role.
+    peers = []
+    priority = {"clarify": 1, "duplicate": 2, "conflict": 3, "ownership": 4, "restricted": 5}
+    for i, ((path, _), source, report) in enumerate(zip(entries, sources, reports, strict=True)):
+        for item in report["candidates"]:
+            text = item["text"]
+            for j, other_path, other, peer in peers:
+                if path != other_path and path != other_path[:1] and other_path != path[:1]:
+                    continue
+                # Reuse the single-file quantity shape, case-sensitive measurement
+                # key and wording overlap checks, including for a future project.
+                relation, match = classify(text, [peer], "")
+                if not match:
+                    continue
+                if relation == "corroborating":
+                    prior = sources[j]
+                    if source.ownership != prior.ownership:
+                        raise HTTPException(422, "Resolve conflicting ownership for the same fact.")
+                    if source.use != prior.use:
+                        raise HTTPException(422, "Choose the same permission for the same fact.")
+                    if source.source_hash == prior.source_hash and source.as_of == prior.as_of:
+                        relation = "duplicate"
+                    elif path != other_path or text != other["text"]:
+                        relation = "clarify"
+                    else:
+                        continue  # Distinct citations for one unambiguous fact.
+                for candidate, index in ((item, j), (other, i)):
+                    if priority.get(candidate["relation"], 0) < priority[relation]:
+                        candidate.update(relation=relation, peer=index)
+            peer = ProfileClaim(claim_text=text, verified_by_user=True)
+            peers.append((i, path, item, peer))
+
+
+def batch_plan(rows, body):
+    if sum(len(s.facts) for s in body.sources) > 100:
+        raise HTTPException(422, "Select up to 100 public facts per batch.")
+    if sum(len("\n".join(f.text for f in s.facts)) for s in body.sources) > 200_000:
+        raise HTTPException(422, "Limit the batch to 200,000 characters.")
+    entries = batch_reviews(rows, body.sources)
+    reports = []
+    for source, (_, review) in zip(body.sources, entries, strict=True):
+        report = plan(rows, review)[-1]
+        candidates = report["candidates"]
+        if len(candidates) != len(source.facts):
+            raise HTTPException(422, "Choose distinct public facts, one per line.")
+        for item, fact in zip(candidates, source.facts, strict=True):
+            if item["relation"] == "corroborating":
+                citations = (rows[item["related"]].experience or {}).get("sources", {})
+                if any(
+                    c.get("ownership", source.ownership) != source.ownership
+                    for c in citations.values()
+                ):
+                    raise HTTPException(422, "Resolve conflicting ownership for the same fact.")
+            if source.ownership == "shared" and item["relation"] != "restricted":
+                if SOLE_WORK.search(item["text"]) or SOLE_WORK.search(source.title or ""):
+                    item["relation"] = "ownership"
+                elif (
+                    item["relation"] in {"new", "restore", "corroborating"}
+                    and not fact.contribution_confirmed
+                    and not SHARED_WORK.search(item["text"])
+                ):
+                    item["relation"] = "contribution"
+        reports.append(report)
+    compare_peers(entries, body.sources, reports)
+    digest = sha256_text(
+        json.dumps([body.model_dump(mode="json", include={"sources"}), reports], sort_keys=True)
+    )
+    return dict(digest=digest, reports=reports), [review for _, review in entries]
+
+
+@router.post("/batch/review")
+async def review_batch(
+    body: Batch, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    return batch_plan(await owned_rows(db, user.id, False), body)[0]
+
+
+@router.post("/batch/accept", response_model=list[ClaimResponse])
+async def accept_batch(
+    body: BatchApproval, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    rows = await owned_rows(db, user.id, True)
+    batch, reviews = batch_plan(rows, body)
+    if not body.confirmed or body.digest != batch["digest"]:
+        raise HTTPException(409, "Selections or experience changed. Compare the batch again.")
+    if any(
+        c["relation"] not in {"new", "restore", "corroborating"}
+        for report in batch["reports"]
+        for c in report["candidates"]
+    ):
+        raise HTTPException(422, "Resolve or deselect conflicting or ineligible facts.")
+    changed = {}
+    for source, report, review in zip(body.sources, batch["reports"], reviews, strict=True):
+        # Earlier files may have created the project or already supported this fact.
+        prepared = plan(rows, review)
+        current = prepared[-1]
+        for fact, item, original in zip(
+            source.facts, current["candidates"], report["candidates"], strict=True
+        ):
+            if item == original:
+                continue
+            if not (
+                item["relation"] == "corroborating"
+                and item["related"] in changed
+                and changed[item["related"]].experience.get("use") == source.use
+            ):
+                raise HTTPException(422, "Check overlapping facts and permissions across files.")
+            # A newly created fact may also have an edited citation later in
+            # the batch. Its provenance must not depend on which note came first.
+            if original["relation"] == "new" and fact.edited:
+                changed[item["related"]].provenance = "owner_correction"
+        approval = Approval(
+            **review.model_dump(),
+            digest=current["digest"],
+            selected=list(range(len(source.facts))),
+            confirmed=True,
+            confirm_projects=True,
+            use=source.use,
+            corrected=[i for i, fact in enumerate(source.facts) if fact.edited],
+        )
+        saved = await apply_approval(db, user, approval, prepared, source.ownership)
+        changed.update(saved)
+        rows.update(saved)
+    await db.commit()
+    return await claim_reviews(db, user.id, list(changed.values()))

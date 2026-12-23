@@ -58,7 +58,8 @@ Use `.workspace` (1100px maximum) rather than a second page-width wrapper. Avoid
 
 - **≤1040px:** the sidebar narrows; let controls wrap. Nested columns collapse at 900px.
 - **≤820px:** navigation moves to the bottom. Preserve the workspace’s 115px bottom clearance. Stacks use 16px gaps and cards use 20px padding.
-- **≤660px:** columns stack, cards use 18px padding and text inputs use 16px type. Keep actions reachable without horizontal scrolling. At ≤385px cards use 15px padding.
+- **≤660px:** columns stack, cards use 18px padding and text inputs use 16px type. Keep actions reachable without horizontal scrolling. At ≤385px cards use 15px padding. Settings uses a two-column switcher on phones so labels wrap at word boundaries. Digest totals stay in a single row and usage metrics in two columns.
+- Keep job results close to the search field. Put advanced options in **Filters & sorting** and show applied filters as removable buttons even when the panel is closed. Return focus to the filter button on Escape or **Show results**.
 - Test long job titles, employer names and URLs. Let content wrap before hiding information or shrinking text. Keep DOM order meaningful when columns stack.
 
 ## Navigation and drafts

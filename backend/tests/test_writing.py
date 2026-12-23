@@ -166,8 +166,8 @@ def test_legacy_profile_and_partial_polish_still_replay():
 @pytest.mark.parametrize(
     "task,old,new,fields",
     [
-        ("tailor_resume", "v7", "v8", ["job", "claims", "budget"]),
-        ("review_resume", "v1", "v2", ["job", "claims", "draft", "page"]),
+        ("tailor_resume", "v8", "v9", ["job", "claims", "budget"]),
+        ("review_resume", "v2", "v3", ["job", "claims", "draft", "page"]),
     ],
 )
 def test_new_prompt_preserves_provider_boundary(task, old, new, fields):
@@ -206,13 +206,16 @@ async def test_local_first_download_and_reversible_replay(setup, test_env):
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
     report = draft["validation_report_json"]
     applied = report["automatic_suggestions"]
-    assert len(applied) == 2 and not report["approved_suggestions"]
+    assert len(applied) == 1 and not report["approved_suggestions"]
     summary = "Engineer with experience reviewing payment APIs weekly."
     for field in ("rendered_markdown", "rendered_html"):
-        assert summary in draft[field] and "Reviewed payment APIs weekly." in draft[field]
+        assert summary not in draft[field] and "Reviewed payment APIs weekly." in draft[field]
         assert "Engineer with skills" not in draft[field] and original not in draft[field]
     path = "/api/variants/" + draft["id"] + "/render"
-    body = dict(selected_claim_ids=draft["tailoring_plan_json"]["selected_claim_ids"])
+    body = dict(
+        selected_claim_ids=draft["tailoring_plan_json"]["selected_claim_ids"],
+        contact_source_doc_id=report["contact_source_doc_id"],
+    )
     reverted = (await client.post(path, json=body)).raise_for_status().json()
     assert (
         summary not in reverted["rendered_markdown"] and original in reverted["rendered_markdown"]
@@ -222,7 +225,17 @@ async def test_local_first_download_and_reversible_replay(setup, test_env):
         .raise_for_status()
         .json()
     )
-    assert summary in restored["rendered_markdown"] and route.call_count == 2
+    assert restored["rendered_markdown"] == draft["rendered_markdown"] and route.call_count == 2
+    # Approving the optional intro alone cannot detach the only project bullet.
+    intro = next(i for i, s in enumerate(report["suggestions"]) if s["kind"] == "summary")
+    edited = (
+        (await client.post(path, json=dict(body, approved_suggestions=[intro])))
+        .raise_for_status()
+        .json()
+    )
+    assert "## Summary" not in edited["rendered_markdown"]
+    assert original in edited["rendered_markdown"]
+    assert not edited["validation_report_json"]["approved_suggestions"]
 
 
 def test_summary_cannot_turn_earlier_internship_into_current_identity():

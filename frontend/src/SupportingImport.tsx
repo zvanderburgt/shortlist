@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+import { BatchReview } from "./BatchReview";
+import { BatchPreview, stem, wikiTargets } from "./supportBatch";
 import {
   api,
   ApiError,
@@ -12,8 +14,7 @@ import { useUnsaved } from "./hooks/useUnsaved";
 import { topics, Usage } from "./EvidenceQuestion";
 
 type Project = { title: string; date_range: string; text: string };
-type FilePreview = SupportPreview & {
-  name: string;
+type FilePreview = BatchPreview & {
   filename: string;
   source_kind: SupportKind | "excluded";
   projects: Project[];
@@ -52,19 +53,9 @@ const labels: Record<Relation, string> = {
   restore: "Reconfirm withdrawn fact",
 };
 const max = 200000;
-const stem = (name: string) =>
-  name
-    .trim()
-    .replace(/\.(md|txt|pdf|docx)$/i, "")
-    .toLowerCase();
-
 // A reference is only a name in this batch. No paths, recursive expansion or fetch.
 export function references(text: string, names: string[]) {
-  const targets = new Set(
-    Array.from(text.matchAll(/\[\[([^\]\n]+)\]\]/g), (m) =>
-      m[1].split(/[|#]/)[0].trim(),
-    ).filter(Boolean),
-  );
+  const targets = new Set(wikiTargets(text));
   return [...targets].map((target) => {
     const matches = names.filter((name) => stem(name) === stem(target));
     return `${target} · ${matches.length === 1 ? "selected" : matches.length ? "ambiguous" : "not supplied"}`;
@@ -110,6 +101,7 @@ export function SupportingImport({
   const [paste, write] = useState("");
   const files = useRef<HTMLInputElement>(null);
   const [queue, setQueue] = useState<FilePreview[]>([]);
+  const [grouped, setGrouped] = useState(false);
   const [report, review] = useState<Report>();
   const [choices, choose] = useState<number[]>([]);
   const [consent, confirm] = useState(false);
@@ -219,9 +211,12 @@ export function SupportingImport({
       }
       batch.current = names;
       setQueue(previews);
+      setGrouped(previews.length > 1);
       write("");
       announce(
-        "Review each file separately. Linked files are never merged automatically.",
+        previews.length > 1
+          ? "Nothing is saved until you approve."
+          : "Review the file before saving.",
       );
     });
   }
@@ -279,6 +274,26 @@ export function SupportingImport({
           </label>
           <button onClick={load}>Check for sensitive details</button>
         </>
+      ) : grouped ? (
+        <BatchReview
+          files={queue}
+          scopes={scopes}
+          claims={claims}
+          initial={scopeId}
+          run={runOnce}
+          individual={() => {
+            setGrouped(false);
+            announce("Review each file separately.");
+          }}
+          saved={(items, count) => {
+            update(items);
+            lastSaved.current = `Saved ${count} approved facts.`;
+            setQueue([]);
+            announce(lastSaved.current);
+            setGrouped(false);
+            attach("");
+          }}
+        />
       ) : (
         <>
           <strong>
@@ -778,8 +793,15 @@ export function Citations({ claim, run, update }: Actions & { claim: Claim }) {
             {source.filename} · {source.as_of ?? "Source date unknown"}
           </strong>
           <small>
+            {"document" in source &&
+              typeof source.document === "string" &&
+              `File ${source.document.slice(0, 8)} · `}
             Version {digest.slice(0, 8)} ·{" "}
             {source.source_kind?.replaceAll("_", " ") ?? "supporting evidence"}
+            {"ownership" in source &&
+              (source.ownership === "shared"
+                ? " · Shared work"
+                : " · Individual work")}
             {claim.experience?.independent && " · Independently confirmed"}
           </small>
           <small>

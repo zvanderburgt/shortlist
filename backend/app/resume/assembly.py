@@ -64,7 +64,7 @@ class Selection(Contract):
 class Revision(Contract):
     selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=50)
     contact_source_doc_id: uuid.UUID | None = None
-    approved_suggestions: list[StrictInt] = Field(default_factory=list, max_length=21)
+    approved_suggestions: list[StrictInt] = Field(default_factory=list, max_length=51)
 
 
 def scrub(text, names):
@@ -608,17 +608,7 @@ def _improve_projects(selected, experience, rows, header, intro, protected, omis
                 omissions.setdefault(key, "Page limit")
 
 
-def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
-    """Balance coverage, model priority and incremental height. Stacks use remaining space."""
-    validate(ids, rows)
-    omissions = {} if omissions is None else omissions
-    header = header or ContactHeaderSchema()
-    first = next(k for k in ids if section(rows[k]) == "experience")
-    education = sorted(
-        (k for k, r in rows.items() if section(r) == "education"),
-        key=lambda k: (-rows[k].get("rank", 4), chronology(rows[k]["originals"][0])),
-        reverse=True,
-    )
+def ranked_skills(ids, rows):
     # Skills keep their own section and their existing qualification ranking.
     skills = [k for k in ids if section(rows[k]) == "skill"]
     skills.extend(
@@ -633,6 +623,27 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
             rows[k].get("rank", 4),
         )
     )
+    return skills
+
+
+def single_skill_line(text):
+    """Use the narrower sheet and the same bullet indent as print_height."""
+    width = min(w for w, _ in _PRINT_AREA.values()) - 15
+    return wrapped(text, width, 10.5) == 1
+
+
+def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
+    """Balance coverage, model priority and incremental height. Stacks use remaining space."""
+    validate(ids, rows)
+    omissions = {} if omissions is None else omissions
+    header = header or ContactHeaderSchema()
+    first = next(k for k in ids if section(rows[k]) == "experience")
+    education = sorted(
+        (k for k, r in rows.items() if section(r) == "education"),
+        key=lambda k: (-rows[k].get("rank", 4), chronology(rows[k]["originals"][0])),
+        reverse=True,
+    )
+    skills = ranked_skills(ids, rows)
     selected = []
     summary_text = None
 

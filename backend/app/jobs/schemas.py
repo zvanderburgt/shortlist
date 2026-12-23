@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    OnErrorOmit,
     ValidationInfo,
     field_validator,
     model_validator,
@@ -159,10 +160,23 @@ class SourcePosting(ManualJob):
 Skill = Annotated[str, Field(min_length=1, max_length=100)]
 
 
+class Duty(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    quote: str = Field(min_length=1, max_length=240)
+    priority: Literal["required", "preferred"]
+
+
 class ExtractedJob(Facts):
     required_skills: list[Skill] = Field(max_length=100)
     preferred_skills: list[Skill] = Field(max_length=100)
     role_family: str | None = Field(max_length=150)
+    duties: list[OnErrorOmit[Duty]] = Field(default_factory=list, max_length=16)
+
+    @field_validator("duties", mode="before")
+    @classmethod
+    def optional_hints(cls, value):
+        # Bad optional hints must never trigger a repair call or lose scored facts.
+        return value[:16] if isinstance(value, list) else []
 
     @model_validator(mode="after")
     def validate_facts(self):

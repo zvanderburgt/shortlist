@@ -51,6 +51,7 @@ it("applies custom priorities locally, shows missing factors and keeps required 
     }),
   );
   render(<Inbox navigate={navigate} score={vi.fn()} />);
+  await user.click(screen.getByRole("button", { name: "Filters & sorting" }));
   await user.click(await screen.findByText(/Ranking priorities · Original/));
   await user.selectOptions(screen.getByLabelText("Ranking preset"), "remote");
   const fit = screen.getByRole("spinbutton", { name: /Discovery fit/ });

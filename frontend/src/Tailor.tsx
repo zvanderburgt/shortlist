@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { GenerationDetails, wordingEvent } from "./GenerationDetails";
 import { answered, EvidenceQuestion } from "./EvidenceQuestion";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { ArrowRight, Download, Printer } from "lucide-react";
@@ -174,11 +175,50 @@ export function Tailor({
     ? report.automatic_suggestions
     : report?.approved_suggestions;
   const suggestions = report?.suggestions ?? [];
-  const applicable = approved
-    .filter((i) => suggestions[i]?.source_ids.every((id) => ids.includes(id)))
-    .sort((a, b) => a - b);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
   const choices = report?.choices ?? [];
+  const byId = new Map(choices.map((c) => [c.id, c]));
+  const selectedEdits = approved.filter((i) =>
+    suggestions[i]?.source_ids.every((id) => ids.includes(id)),
+  );
+  const combined = new Map<string, string[]>();
+  const folded = new Set<string>();
+  for (const index of selectedEdits) {
+    const s = suggestions[index];
+    if (s.kind !== "bullet" || s.source_ids.length === 1) continue;
+    combined.set(s.source_ids[0], s.source_ids);
+    s.source_ids.slice(1).forEach((id) => folded.add(id));
+  }
+  const selected = ids.map((id) => byId.get(id)!);
+  const source = report?.summary_source;
+  const canMove =
+    source &&
+    !folded.has(source) &&
+    !combined.has(source) &&
+    selected.some(
+      (row) =>
+        row.id !== source &&
+        !folded.has(row.id) &&
+        row.originals[0].kind !== "stack" &&
+        row.group === byId.get(source)?.group &&
+        row.supports.join() === byId.get(source)?.supports.join(),
+    );
+  const needsContext = (s: (typeof suggestions)[number]) =>
+    s.kind === "summary" &&
+    (s.source_ids.some((id) => byId.get(id)?.summary_eligible === false) ||
+      (s.source_ids[0] === source && !canMove));
+  const applicable = selectedEdits
+    .filter((i) => !needsContext(suggestions[i]))
+    .sort((a, b) => a - b);
+  const moved =
+    canMove &&
+    applicable.some(
+      (i) =>
+        suggestions[i].kind === "summary" &&
+        suggestions[i].source_ids[0] === source,
+    )
+      ? source
+      : null;
+  const [answers, setAnswers] = useState<Record<string, string>>({});
   const saved = variant?.tailoring_plan_json?.selected_claim_ids ?? [];
   const contacts = data.docs.filter((d) => d.confirmed_at && d.has_contact);
   const availableContact = (id?: string | null) =>
@@ -192,7 +232,6 @@ export function Tailor({
     applicable.join() !== (savedEdits ?? []).join() ||
     ids.join() !== saved.join() ||
     activeContact !== availableContact(report?.contact_source_doc_id);
-  const byId = new Map(choices.map((c) => [c.id, c]));
   const [notice, setNotice] = useState("");
   function questionScope(id: string) {
     const originals = byId.get(id)?.originals;
@@ -226,15 +265,6 @@ export function Tailor({
   const pending = questions.some(({ source_id, topic }) =>
     Boolean(answers[source_id + ":" + topic]),
   );
-  const combined = new Map<string, string[]>();
-  const folded = new Set<string>();
-  for (const index of applicable) {
-    const s = suggestions[index];
-    if (s.kind !== "bullet" || s.source_ids.length === 1) continue;
-    combined.set(s.source_ids[0], s.source_ids);
-    s.source_ids.slice(1).forEach((id) => folded.add(id));
-  }
-  const selected = ids.map((id) => byId.get(id)!);
   const supported = new Set(selected.flatMap((c) => c.supports));
   const ordered = [...selected, ...choices.filter((c) => !ids.includes(c.id))];
   function toggle(id: string, checked: boolean) {
@@ -511,6 +541,7 @@ export function Tailor({
                 {generation.limit_points} pt. Confirm pagination in print
                 preview.
               </p>
+              <GenerationDetails generation={generation} />
             </details>
           )}
           {report && <Coverage report={report} />}
@@ -593,6 +624,7 @@ export function Tailor({
                               key={source_id + topic}
                               source={source}
                               topic={topic}
+                              focus={report?.question_focus?.[topic]}
                               scope={questionScope(source_id)!}
                               update={updateClaims}
                               done={(state, use) =>
@@ -640,9 +672,12 @@ export function Tailor({
                               <strong>
                                 {s.kind === "summary"
                                   ? "Professional summary"
-                                  : s.source_ids.length > 1
-                                    ? "Combined bullet"
-                                    : "Condensed bullet"}
+                                  : byId.get(s.source_ids[0])?.originals[0]
+                                        .category === "skill"
+                                    ? "Compact skills"
+                                    : s.source_ids.length > 1
+                                      ? "Combined bullet"
+                                      : "Condensed bullet"}
                               </strong>
                               {report.reviewed_indices?.includes(i) && (
                                 <small>
@@ -659,6 +694,12 @@ export function Tailor({
                                 );
                               })}
                               <p>{s.text}</p>
+                              {needsContext(s) && (
+                                <small>
+                                  Keep this result under its original heading to
+                                  preserve its scope and ownership.
+                                </small>
+                              )}
                               {!s.source_ids.every((id) =>
                                 ids.includes(id),
                               ) && (
@@ -672,6 +713,7 @@ export function Tailor({
                                   type="checkbox"
                                   checked={applicable.includes(i)}
                                   disabled={
+                                    needsContext(s) ||
                                     !s.source_ids.every((id) =>
                                       ids.includes(id),
                                     )
@@ -725,6 +767,7 @@ export function Tailor({
                             originals,
                             reason,
                             omission,
+                            wording_events,
                             group,
                             promoted,
                             ranked,
@@ -739,6 +782,7 @@ export function Tailor({
                           const checked = i < ids.length;
                           const stack = c.kind === "stack";
                           const siblings = selected.flatMap((row, index) =>
+                            row.id !== moved &&
                             !folded.has(row.id) &&
                             row.group === group &&
                             row.originals[0].kind !== "stack"
@@ -763,12 +807,16 @@ export function Tailor({
                                   ...parents.map((p) => p.claim_text),
                                   c.date_range,
                                   doc ? docName(doc) : "Verified entry",
-                                  folded.has(id)
-                                    ? "Combined with another bullet"
-                                    : reason === "Combined with another bullet"
-                                      ? null
-                                      : reason,
+                                  moved === id
+                                    ? "Shown in the summary"
+                                    : folded.has(id)
+                                      ? "Combined with another bullet"
+                                      : reason ===
+                                          "Combined with another bullet"
+                                        ? null
+                                        : reason,
                                   !checked && omission,
+                                  ...(wording_events ?? []).map(wordingEvent),
                                   promoted
                                     ? "Prioritized during review"
                                     : ranked

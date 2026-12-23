@@ -345,7 +345,7 @@ export function Jobs({
         </div>
       )}
       <div className="stack" hidden={isDetail}>
-        <div className="spread">
+        <div className="spread job-navigation">
           <div className="section-switch" role="group" aria-label="Job lists">
             {(["discovered", "in_progress", "archive"] as const).map(
               (key, i) => (

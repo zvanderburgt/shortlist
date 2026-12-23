@@ -33,6 +33,30 @@ QUALIFIED = re.compile(
 )
 
 
+# An introduction retains only the job title. Keep results whose meaning
+# depends on a qualification under their original project and role headings.
+CONTEXT_LIMIT = re.compile(
+    r"\b(?:unreleased|unshipped|internal only|pre release|non ?prod(?:uction)?|"
+    r"prototypes?|proof of concept|poc|demo|sandbox|hackathon|pilot|staging|"
+    r"experimental|experiment|beta|alpha release|in development|in progress|"
+    r"dev(?:elopment)? only|work in progress|wip|pending|draft|concept|"
+    r"collaborative|collaboration|joint|jointly|team effort|supporting|partial)\b",
+    re.I,
+)
+
+
+def qualified_context(text):
+    return bool(QUALIFIED.search(text) or CONTEXT_LIMIT.search(re.sub(r"[-–—_]+", " ", text)))
+
+
+def summary_safe(row):
+    return row.get("summary_eligible", True) and not any(
+        qualified_context(parent.get(field) or "")
+        for parent in row["originals"][1:]
+        for field in ("claim_text", "employer_or_context", "date_range")
+    )
+
+
 def grounded_sentence(sentence, evidence):
     words = WORD.findall(normalize(sentence))
     if not words or not set(words) - CONNECTORS:
@@ -57,6 +81,10 @@ def supported(suggestion, rows, banned):
     if prohibited(text, banned) or not text.isprintable() or any(c in text for c in "<>@[]"):
         return False
     if len(set(suggestion.source_ids)) != len(suggestion.source_ids):
+        return False
+    if suggestion.kind == "summary" and not all(
+        summary_safe(rows[k]) for k in suggestion.source_ids
+    ):
         return False
     sources = [rows[k]["originals"][0] for k in suggestion.source_ids]
     if any(c.get("kind") == "stack" for c in sources):
@@ -208,6 +236,7 @@ def achievement_line(row) -> str | None:
     source, *parents = row["originals"]
     if (
         not parents
+        or not summary_safe(row)
         or source.get("kind") != "bullet"
         or parents[-1].get("kind") != "heading"
         or parents[-1].get("category") != "role"
@@ -221,7 +250,11 @@ def achievement_line(row) -> str | None:
         not re.fullmatch(r"[A-Za-z][\w .+#/&()-]{1,69}", title)
         or re.search(r"\b(?:years?|yrs?|months?|tenure)\b", title, re.I)
         or not 2 <= len(obj.split()) <= 22
-        or re.search(r"[;:!?]|\.(?:\s|$)|\b(?:years?|yrs?)\b", action, re.I)
+        or (
+            ":" in action
+            and not (verb in OUTCOMES and action.count(": ") == 1 and action.count(":") == 1)
+        )
+        or re.search(r"[;!?]|\.(?:\s|$)|\b(?:years?|yrs?)\b", action, re.I)
         or re.match(r"(?:by|on|as|with|for|to|in|using|under)\b", obj, re.I)
         # Reject ambiguous passive leads such as "Designed jointly by ...".
         or re.match(r"(?:\w+ly |and \w+ )by\b", obj, re.I)

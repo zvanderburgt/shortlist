@@ -553,9 +553,9 @@ async def test_first_download_recovers_earlier_role_and_specialty_and_reverts(se
     assert report["generation"]["sent"] > 2
     assert any("project start" in w for w in report["editorial"])
     assert any("count of departments" in w for w in report["editorial"])
-    assert report["automatic_suggestions"] == [0, 1]
+    assert report["automatic_suggestions"] == [0]
     assert report["approved_suggestions"] == []
-    assert "Engineer with skills in Python, Flask and Redis." in draft["rendered_markdown"]
+    assert "Engineer with skills in Python, Flask and Redis." not in draft["rendered_markdown"]
     for key in ("rendered_markdown", "rendered_html"):
         assert "and led development" in draft[key]
         assert "and lead development" not in draft[key]
@@ -566,7 +566,7 @@ async def test_first_download_recovers_earlier_role_and_specialty_and_reverts(se
     assert route.call_count == 1
 
 
-async def test_auto_summary_and_unsafe_paraphrase_are_separate(setup, test_env):
+async def test_generic_summary_and_unsafe_paraphrase_are_omitted(setup, test_env):
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
     records = record("a", "Acme", "2022 – Present")
@@ -592,7 +592,7 @@ async def test_auto_summary_and_unsafe_paraphrase_are_separate(setup, test_env):
         )
     )
     draft = (await client.post(job + "/tailor")).json()
-    assert "Engineer with skills in Flask and Redis." in draft["rendered_markdown"]
+    assert "Engineer with skills in Flask and Redis." not in draft["rendered_markdown"]
     assert "Migrated services from Java to Python." in draft["rendered_markdown"]
     assert "400 servers" not in str(draft)
     assert draft["validation_report_json"]["rejected_suggestions"] == 1

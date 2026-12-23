@@ -1891,6 +1891,32 @@ it("opens Digest after setup and starts, archives and reopens a discovered appli
   ).toEqual(["completed", "in_progress"]);
 });
 
+it("identifies reached limits and shows meters only for positive caps", async () => {
+  const user = userEvent.setup();
+  responses["/ops/llm-usage"] = {
+    ...usage,
+    daily_usd_cap: null,
+    max_daily_requests: 0,
+    max_daily_tokens: 500,
+  };
+  render(<App />);
+  await screen.findByText(
+    /Workspace limit reached · Daily tokens, Daily requests/,
+  );
+  await user.click(await button("View usage"));
+  expect(location.pathname).toBe("/usage");
+  const meters = screen.getAllByRole("progressbar");
+  expect(meters).toHaveLength(2);
+  expect(
+    screen
+      .getByRole("progressbar", { name: "Daily tokens" })
+      .getAttribute("value"),
+  ).toBe("500");
+  expect(screen.getAllByText("Limit reached")).toHaveLength(2);
+  expect(screen.getByText("/ Unlimited")).toBeTruthy();
+  expect(screen.queryByText("View usage")).toBeNull();
+});
+
 it("saves unlimited workspace caps without resetting previously unlimited fields", async () => {
   const user = userEvent.setup();
   responses["/connection"] = {

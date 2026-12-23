@@ -679,7 +679,8 @@ does not prove that the employer closed it.
 
 ### Preview filters and personalize ranking
 
-In **Shortlist → Inbox**, expand **Why jobs are filtered** to preview current
+In **Shortlist → Inbox**, open **Filters & sorting** and expand
+**Why jobs are filtered** to preview current
 rules or relax selected restrictions together. The preview checks up to 500
 distinct available jobs for up to three seconds, including saved jobs and
 excluding dismissals and handled groups. It shows the first reason per job
@@ -759,10 +760,11 @@ external package records, past digests, usage records and source settings. Searc
 can rediscover postings and incur new Fast charges. Pause schedules first if you
 want the inbox to stay empty.
 
-Use **Jobs → Discovery** to review the inbox. Filter by source, work mode,
+Use **Shortlist → Discovery** to review the inbox. Filter by source, work mode,
 minimum fit or ranking status. Search matches title, company, location and work
 mode. Sort by fit, newest discovery or company. Filters apply across pages and
-stay in place when you change views. **Clear filters** resets them.
+stay in place when you change views. Use the × on an active filter to remove
+it individually. **Clear filters** resets all filters, search and sort order.
 
 - **Save** moves a group to Saved. It stays there after scoring or expiry.
   **Open ranked job** returns to an existing assessment. **No longer listed**

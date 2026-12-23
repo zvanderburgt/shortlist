@@ -1,4 +1,12 @@
-import { Bookmark, ChevronDown, RotateCcw } from "lucide-react";
+import {
+  Bookmark,
+  ChevronDown,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  X,
+} from "lucide-react";
 import {
   RankingPriorities,
   FactorDetails,
@@ -10,7 +18,7 @@ import { JobDescription, rolePreview } from "./JobDescription";
 import { DiscoveryHistory } from "./DiscoveryHistory";
 import { FilterSimulation } from "./FilterSimulation";
 import { Adzuna } from "./Adzuna";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import {
   ApiError,
@@ -58,6 +66,22 @@ function salary(posting: Posting) {
 
 const views = { inbox: "Inbox", saved: "Saved", dismissed: "Dismissed" };
 type View = keyof typeof views;
+const workModes = new Map([
+  ["remote", "Remote"],
+  ["hybrid", "Hybrid"],
+  ["onsite", "On site"],
+]);
+const fitLabels = new Map([
+  ["location", "Hide location conflicts"],
+  ["all", "All results"],
+  ["eligible", "Passed filters"],
+  ["filtered", "Filtered out"],
+  ["awaiting", "Awaiting review"],
+  ["pending", "Pending score"],
+  ["queued", "Fast queued"],
+  ["deferred", "Deferred"],
+  ["retry", "Retry Fast"],
+]);
 const defaults = {
   q: "",
   source: "",
@@ -255,11 +279,16 @@ export function Inbox({
   const undoButton = useRef<HTMLButtonElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const [pending, wait] = useState(false);
-  const filterPanel = useRef<HTMLDetailsElement>(null);
+  const panelId = useId();
+  const filterButton = useRef<HTMLButtonElement>(null);
+  const [filtersOpen, showFilters] = useState(false);
   useEffect(() => {
-    if (active && filterPanel.current && (filters.decision || filters.min_fit))
-      filterPanel.current.open = true;
-  }, [active, filters.decision, filters.min_fit]);
+    if (!active) showFilters(false);
+  }, [active]);
+  function closeFilters() {
+    showFilters(false);
+    filterButton.current?.focus();
+  }
   const [error, report] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -405,60 +434,75 @@ export function Inbox({
     !Object.entries(data.priorities.weights ?? {}).some(
       ([key, weight]) => key !== "fit" && weight > 0,
     );
-  const filtered =
-    Object.entries(filters).some(
-      ([k, v]) => k !== "fit" && v !== defaults[k as keyof typeof defaults],
-    ) ||
-    (!!filters.fit && filters.fit !== "all");
+  const applied = [
+    {
+      key: "decision",
+      label: filters.decision && `Decision · ${filters.decision}`,
+    },
+    { key: "source", label: filters.source },
+    {
+      key: "work_mode",
+      label: workModes.get(filters.work_mode) ?? filters.work_mode,
+    },
+    { key: "fit", label: fitLabels.get(filters.fit) ?? filters.fit },
+    { key: "min_fit", label: filters.min_fit && `Fit ${filters.min_fit}+` },
+    {
+      key: "sort",
+      label: filters.sort !== "fit" && `Sort by ${readable(filters.sort)}`,
+    },
+  ].filter(({ label }) => label);
+  const filtered = !!(
+    filters.q ||
+    filters.source ||
+    filters.decision ||
+    filters.work_mode ||
+    filters.min_fit ||
+    (filters.fit && filters.fit !== "all")
+  );
   return (
-    <section className="card stack">
-      <div className="spread">
-        <h2>Discovered jobs</h2>
-        {data?.run_active && (
-          <small role="status">
-            Discovery or ranking is in progress. Results refresh automatically.
-          </small>
-        )}
-        <div className="row">
-          <button
-            className="secondary"
-            disabled={pending}
-            onClick={() => {
-              setCleared(false);
-              refresh((v) => v + 1);
-            }}
-          >
-            Refresh
-          </button>
+    <section className="card stack inbox">
+      <h2 className="sr-only">Discovered jobs</h2>
+      <div className="spread inbox-toolbar">
+        <div className="review-views" role="group" aria-label="Review status">
+          {(Object.keys(views) as View[]).map((v) => (
+            <button
+              key={v}
+              disabled={pending}
+              className={view === v ? "" : "secondary"}
+              aria-pressed={view === v}
+              onClick={() => {
+                if (v !== view) {
+                  update(filters, v);
+                  set(undefined);
+                  offer(null);
+                  report("");
+                }
+              }}
+            >
+              {views[v]}
+            </button>
+          ))}
         </div>
+        <button
+          className="secondary refresh-button"
+          aria-label="Refresh"
+          title="Refresh postings"
+          disabled={pending || loading}
+          onClick={() => {
+            setCleared(false);
+            refresh((v) => v + 1);
+          }}
+        >
+          <RefreshCw size={16} aria-hidden="true" />
+          <span>Refresh</span>
+        </button>
       </div>
-      {cleared && <p role="status">Discovered jobs cleared.</p>}
-      {score && (
-        <p>
-          Open a title to review the posting. Building a package starts with a
-          Fast score, then you choose when to generate a draft.
-        </p>
+      {data?.run_active && (
+        <small role="status">
+          Discovery or ranking is in progress. Results refresh automatically.
+        </small>
       )}
-      <div className="review-views" role="group" aria-label="Review status">
-        {(Object.keys(views) as View[]).map((v) => (
-          <button
-            key={v}
-            disabled={pending}
-            className={view === v ? "" : "secondary"}
-            aria-pressed={view === v}
-            onClick={() => {
-              if (v !== view) {
-                update(filters, v);
-                set(undefined);
-                offer(null);
-                report("");
-              }
-            }}
-          >
-            {views[v]}
-          </button>
-        ))}
-      </div>
+      {cleared && <p role="status">Discovered jobs cleared.</p>}
       {score && confirmClear && (
         <div className="stack warning">
           <strong>Clear all discovered jobs? This can’t be undone.</strong>
@@ -492,23 +536,48 @@ export function Inbox({
         </div>
       )}
 
-      <label>
-        Search by title, company, location or work mode
-        <input
-          type="search"
-          maxLength={120}
-          value={filters.q}
-          onChange={(e) => filter({ q: e.target.value })}
-        />
-      </label>
-      {active && score && view === "inbox" && (
-        <FilterSimulation key={`simulation-${clears}`} navigate={navigate} />
-      )}
-      <details ref={filterPanel}>
-        <summary>
-          Filters &amp; sorting {filtered && " · Active"}
-          <ChevronDown size={16} />
-        </summary>
+      <div className="inbox-search">
+        <label>
+          <span>
+            Search jobs <small>by title, company, location or work mode</small>
+          </span>
+          <span>
+            <Search size={17} aria-hidden="true" />
+            <input
+              type="search"
+              placeholder="Keywords"
+              maxLength={120}
+              value={filters.q}
+              onChange={(e) => filter({ q: e.target.value })}
+            />
+          </span>
+        </label>
+        <button
+          ref={filterButton}
+          className="secondary filters-toggle"
+          aria-label="Filters & sorting"
+          aria-controls={panelId}
+          aria-expanded={filtersOpen}
+          onClick={() => showFilters(!filtersOpen)}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") closeFilters();
+          }}
+        >
+          <SlidersHorizontal size={16} aria-hidden="true" />
+          <span>
+            Filters<span className="sorting-label"> &amp; sorting</span>
+          </span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </button>
+      </div>
+      <div
+        className="stack filter-panel"
+        id={panelId}
+        hidden={!filtersOpen}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") closeFilters();
+        }}
+      >
         <div className="review-filters">
           <label>
             Discovery decision
@@ -554,9 +623,11 @@ export function Inbox({
               onChange={(e) => filter({ work_mode: e.target.value })}
             >
               <option value="">All modes</option>
-              <option value="remote">Remote</option>
-              <option value="hybrid">Hybrid</option>
-              <option value="onsite">On site</option>
+              {Array.from(workModes, ([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </select>
           </label>
           <label>
@@ -570,17 +641,11 @@ export function Inbox({
                 })
               }
             >
-              <option value="location">Hide location conflicts</option>
-              <option value="all">All results</option>
-              <option value="eligible">
-                Passed filters except weak opportunities
-              </option>
-              <option value="filtered">Filtered out</option>
-              <option value="awaiting">Awaiting opportunity review</option>
-              <option value="pending">Pending score (all)</option>
-              <option value="queued">Fast queued</option>
-              <option value="deferred">Deferred</option>
-              <option value="retry">Retry Fast</option>
+              {Array.from(fitLabels, ([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </select>
           </label>
           <label>
@@ -631,46 +696,53 @@ export function Inbox({
             </select>
           </label>
         </div>
-      </details>
-      {score && data?.priorities && data.priority_presets && (
-        <RankingPriorities
-          navigate={navigate}
-          saved={data.priorities}
-          presets={data.priority_presets}
-          refresh={() => {
-            filter({ sort: "fit" });
-            refresh((v) => v + 1);
-          }}
-        />
-      )}
-      <div className="spread">
-        <small>
-          {[
-            fitFilter === "eligible"
-              ? "Passed filters"
-              : fitFilter === "location"
-                ? "Location conflicts hidden"
-                : filters.fit && readable(filters.fit),
-            filters.source,
-            filters.decision,
-            filters.work_mode,
-            filters.min_fit && `Fit ${filters.min_fit}+`,
-            filters.sort !== "fit" && readable(filters.sort),
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </small>
-        <small>
-          {state === "ready" &&
-            data?.total != null &&
-            data.total + " " + (data.total === 1 ? "job" : "jobs")}
-        </small>
-        {(filtered || filters.fit) && (
-          <button className="secondary" onClick={() => filter(defaults)}>
+        {fitFilter === "eligible" && (
+          <small>This view excludes jobs rated as weak opportunities.</small>
+        )}
+        {active && score && view === "inbox" && (
+          <FilterSimulation key={`simulation-${clears}`} navigate={navigate} />
+        )}
+        {score && data?.priorities && data.priority_presets && (
+          <RankingPriorities
+            navigate={navigate}
+            saved={data.priorities}
+            presets={data.priority_presets}
+            refresh={() => {
+              filter({ sort: "fit" });
+              refresh((v) => v + 1);
+            }}
+          />
+        )}
+        <div className="end">
+          <button onClick={closeFilters}>Show results</button>
+        </div>
+      </div>
+      {(applied.length > 0 || filters.q) && (
+        <div className="row active-filters">
+          {applied.map(({ key, label }) => (
+            <button
+              key={key}
+              className="secondary"
+              aria-label={`Remove ${label}`}
+              onClick={() => {
+                filter({ [key]: key === "sort" ? defaults.sort : "" });
+                filterButton.current?.focus();
+              }}
+            >
+              {label} <X size={14} aria-hidden="true" />
+            </button>
+          ))}
+          <button
+            className="ghost"
+            onClick={() => {
+              filter(defaults);
+              filterButton.current?.focus();
+            }}
+          >
             Clear filters
           </button>
-        )}
-      </div>
+        </div>
+      )}
       {!!data?.opportunity_pending && (
         <p className="info">
           {data.opportunity_pending} awaiting opportunity review.{" "}
@@ -712,45 +784,61 @@ export function Inbox({
           </button>
         </div>
       )}
-      {selectable && (
-        <div className="row">
-          <label className="check">
-            <input
-              type="checkbox"
-              disabled={pending || state !== "ready"}
-              checked={selected.length === data.items.length}
-              onChange={(event) =>
-                select(
-                  event.target.checked ? data.items.map((item) => item.id) : [],
-                )
-              }
-            />
-            Select all on this page
-          </label>
-          {selected.length > 0 && (
-            <>
-              <small>{selectionTitle}</small>
-              <DismissJob
-                key={selected.join(",")}
-                bulk
-                title={selectionTitle}
-                active={active}
+      <div className="spread inbox-results">
+        <small>
+          {state === "ready" && data?.total != null && (
+            <strong>
+              {data.total} {data.total === 1 ? "job" : "jobs"}
+            </strong>
+          )}
+          {fitFilter === "eligible" && !filters.fit && (
+            <span>Passed filters</span>
+          )}
+        </small>
+        {selectable && (
+          <div className="row">
+            <label className="check">
+              <input
+                type="checkbox"
                 disabled={pending || state !== "ready"}
-                dismiss={(feedback, finish) =>
-                  move(
-                    selected,
-                    selectionTitle,
-                    "dismissed",
-                    false,
-                    feedback,
-                    finish,
+                checked={selected.length === data.items.length}
+                onChange={(event) =>
+                  select(
+                    event.target.checked
+                      ? data.items.map((item) => item.id)
+                      : [],
                   )
                 }
               />
-            </>
-          )}
-        </div>
-      )}
+              <span>
+                Select all<span className="sr-only"> on this page</span>
+              </span>
+            </label>
+            {selected.length > 0 && (
+              <>
+                <small>{selectionTitle}</small>
+                <DismissJob
+                  key={selected.join(",")}
+                  bulk
+                  title={selectionTitle}
+                  active={active}
+                  disabled={pending || state !== "ready"}
+                  dismiss={(feedback, finish) =>
+                    move(
+                      selected,
+                      selectionTitle,
+                      "dismissed",
+                      false,
+                      feedback,
+                      finish,
+                    )
+                  }
+                />
+              </>
+            )}
+          </div>
+        )}
+      </div>
       {state === "failed" ? (
         <p className="warning" role="status">
           Couldn’t load postings.{" "}
@@ -769,7 +857,17 @@ export function Inbox({
             "No dismissed jobs."
           ) : fitFilter === "all" ? (
             score ? (
-              "Your inbox is empty. Run discovery in Settings → Search & schedules to find more jobs."
+              <>
+                Your inbox is empty.
+                {navigate && (
+                  <button
+                    className="secondary mx-auto mt-3"
+                    onClick={() => navigate("/settings/schedules")}
+                  >
+                    Open search &amp; schedules
+                  </button>
+                )}
+              </>
             ) : (
               "Your inbox is empty."
             )
@@ -863,7 +961,11 @@ export function Inbox({
                   </h3>
                 </div>
                 <div className="posting-company">
-                  {[p.company, p.location, p.work_mode]
+                  {[
+                    p.company,
+                    p.location,
+                    p.work_mode && (workModes.get(p.work_mode) ?? p.work_mode),
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </div>
@@ -1303,9 +1405,16 @@ export function Inbox({
                                   : "Score with Fast"}
                               </button>
                               {build && (
-                                <button onClick={() => build(p)}>
-                                  Build resume
-                                </button>
+                                <>
+                                  <button onClick={() => build(p)}>
+                                    Build resume
+                                  </button>
+                                  <small className="w-full">
+                                    Build resume uses Fast for scoring and Deep
+                                    to draft and review your resume. Provider
+                                    charges may apply.
+                                  </small>
+                                </>
                               )}
                             </>
                           )

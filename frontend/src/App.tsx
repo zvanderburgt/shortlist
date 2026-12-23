@@ -117,7 +117,6 @@ function LocalDiscovery({
       ) : (
         <>
           <MorningDigest
-            readOnly
             browse={(decision, minimum) => {
               setMinFit(minimum);
               show(decision ?? "all");
@@ -371,15 +370,37 @@ export function App() {
       </main>
     );
   const { usage, connection } = data;
-  const capped =
-    (usage.max_daily_requests !== null &&
-      usage.daily_requests >= usage.max_daily_requests) ||
-    (usage.max_daily_tokens !== null &&
-      usage.daily_tokens >= usage.max_daily_tokens) ||
-    (usage.daily_usd_cap !== null &&
-      Number(usage.daily_cost_usd) >= Number(usage.daily_usd_cap)) ||
-    (usage.monthly_usd_cap !== null &&
-      Number(usage.monthly_cost_usd) >= Number(usage.monthly_usd_cap));
+  const unconfirmed = data.claims.filter(
+    (claim) => !claim.verified_by_user,
+  ).length;
+  const metrics = [
+    {
+      name: "Daily spend",
+      value: Number(usage.daily_cost_usd),
+      limit: usage.daily_usd_cap === null ? null : Number(usage.daily_usd_cap),
+      currency: true,
+    },
+    {
+      name: "Monthly spend",
+      value: Number(usage.monthly_cost_usd),
+      limit:
+        usage.monthly_usd_cap === null ? null : Number(usage.monthly_usd_cap),
+      currency: true,
+    },
+    {
+      name: "Daily tokens",
+      value: usage.daily_tokens,
+      limit: usage.max_daily_tokens,
+    },
+    {
+      name: "Daily requests",
+      value: usage.daily_requests,
+      limit: usage.max_daily_requests,
+    },
+  ];
+  const reached = metrics.filter(
+    ({ value, limit }) => limit != null && value >= limit,
+  );
   const patch = (part: Partial<Data>) => setData((d) => d && { ...d, ...part });
   const message = error || failures[page];
   const anyPending = !!busy || Object.values(pending).some(Boolean);
@@ -500,10 +521,25 @@ export function App() {
               </button>
             </div>
           )}
-          {capped && !message && (
-            <div className="warning mb-4" role="status">
-              Workspace limit reached. Check limits in Usage. You can still edit
-              profile details and revise saved resumes.
+          {reached.length > 0 && !message && (
+            <div className="warning spread mb-4" role="status">
+              <div>
+                <strong>
+                  Workspace limit reached ·{" "}
+                  {reached.map(({ name }) => name).join(", ")}
+                </strong>
+                <p>
+                  You can still edit profile details and revise saved resumes.
+                </p>
+              </div>
+              {view !== "Usage" && (
+                <button
+                  className="secondary"
+                  onClick={() => navigate("/usage")}
+                >
+                  View usage
+                </button>
+              )}
             </div>
           )}
           <fieldset
@@ -613,14 +649,18 @@ export function App() {
             </div>
             {view === "Digest" && (
               <div className="stack">
-                <MorningDigest browse={browse} />
-                {data.claims.some((c) => !c.verified_by_user) && (
+                <MorningDigest
+                  browse={browse}
+                  configure={() => navigate("/settings/digest")}
+                />
+                {unconfirmed > 0 && (
                   <div className="card spread">
                     <div>
                       <h3>Experience awaiting review</h3>
                       <p>
-                        {data.claims.filter((c) => !c.verified_by_user).length}{" "}
-                        details need confirmation before tailoring.
+                        {unconfirmed}{" "}
+                        {unconfirmed === 1 ? "detail needs" : "details need"}{" "}
+                        confirmation before tailoring.
                       </p>
                     </div>
                     <button
@@ -717,40 +757,36 @@ export function App() {
                       </button>
                     </div>
                   </div>
-                  <div className="columns">
-                    {[
-                      [
-                        "Daily spend",
-                        cost(usage.daily_cost_usd),
-                        usage.daily_usd_cap === null
-                          ? null
-                          : cost(usage.daily_usd_cap),
-                      ],
-                      [
-                        "Monthly spend",
-                        cost(usage.monthly_cost_usd),
-                        usage.monthly_usd_cap === null
-                          ? null
-                          : cost(usage.monthly_usd_cap),
-                      ],
-                      [
-                        "Daily tokens",
-                        usage.daily_tokens.toLocaleString(),
-                        usage.max_daily_tokens?.toLocaleString(),
-                      ],
-                      [
-                        "Daily requests",
-                        usage.daily_requests,
-                        usage.max_daily_requests,
-                      ],
-                    ].map(([name, v, max]) => (
-                      <div key={name} className="card">
-                        <p>{name}</p>
-                        <h2>
-                          {v} <small> / {max ?? "Unlimited"}</small>
-                        </h2>
-                      </div>
-                    ))}
+                  <div className="usage-metrics">
+                    {metrics.map(({ name, value, limit, currency }) => {
+                      const format = (amount: number) =>
+                        currency
+                          ? cost(String(amount))
+                          : amount.toLocaleString();
+                      return (
+                        <div key={name} className="card">
+                          <h3>{name}</h3>
+                          <div>
+                            <strong>{format(value)}</strong>{" "}
+                            <small>
+                              / {limit == null ? "Unlimited" : format(limit)}
+                            </small>
+                          </div>
+                          {limit != null && limit > 0 && (
+                            <progress
+                              aria-label={name}
+                              max={limit}
+                              value={Math.min(value, limit)}
+                            />
+                          )}
+                          {limit != null && value >= limit && (
+                            <span className="status-pill status-pending">
+                              Limit reached
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                   <p>
                     API costs in USD · ChatGPT <ManageUsage />
@@ -762,7 +798,10 @@ export function App() {
                     <p>
                       Access via {readable(auth)} ·{" "}
                       {health.kind === "ok"
-                        ? "Database connected · v" + health.data.version
+                        ? "Database connected" +
+                          (health.data.version
+                            ? " · v" + health.data.version
+                            : "")
                         : "Check API connection"}
                     </p>
                   </div>
