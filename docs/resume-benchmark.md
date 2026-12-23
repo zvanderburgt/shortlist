@@ -9,3 +9,33 @@ For GitLab Intermediate Backend Engineer, judge concrete examples of ownership t
 1. Print Letter and A4 at 100%, no browser headers. Check for missing approved sections, overflow, clipping and selectable text. `cd backend && uv run --with playwright --with pymupdf python -m pytest tests/test_resume_print.py` exercises a synthetic layout with Chromium installed.
 2. Blind the generator names and randomize order. Mark each requirement demonstrated (2), merely named (1) or absent (0). Report unsupported requirements separately from available evidence left out. Compare each claim against the frozen evidence, including ownership, time, amounts, units and scope. Any unsupported claim fails that run.
 3. Have reviewers choose the stronger application and independently score out of 10. Require no unsupported facts, complete approved sections, no layout failures and at least equal demonstrated coverage before calling parity. Record disagreements; never substitute a code-review score for an output score.
+
+## Phase 4 first-download check
+
+Use trial A for the primary comparison. Download the initial v6 export before
+touching the selection, accepting wording or answering follow-ups. Keep the
+private generation report with the run. Record automatic edits separately from
+later approvals. Do not give these diagnostics to the blind reviewers.
+
+For the GitLab regression, check earlier relevant employment, migration and
+integration evidence, backend skills, redundant AI highlights and project dates.
+Use the omission beside each verified entry to distinguish the candidate limit,
+model ranking, repetition and page pressure. Check the actual rendered document
+as well. A selected entry can lose detail when condensed.
+
+Give each of three independent reviewers the same posting and anonymized plain
+text. Score job relevance out of 4, ownership and impact out of 2, credibility
+and communication out of 2, and completeness and readability out of 2. Record
+individual scores, rankings and the mean. The quality target is at least 8.5
+out of 10 on the initial download with no unsupported claims. A historical
+comparison produced using additional evidence must be labeled separately.
+
+For a local regression without a provider, run the following from the backend
+directory. The API tests simulate model rankings and check restoration, wording,
+source restrictions, omissions and reversibility. The print tests also check
+the earlier role when its bullets come last. These tests cannot establish a
+blind quality score.
+
+```bash
+uv run python -m pytest tests/test_variants.py tests/test_experience_variants.py tests/test_resume_print.py
+```

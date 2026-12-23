@@ -1435,10 +1435,24 @@ one-time approval. Editing only the header preserves text confirmation.
 the scrubbed posting and a bounded set of relevant verified experience and skill
 records. Check unusual identifiers before confirming uploads. The model ranks
 records and may propose a short summary, condensed bullets and up to three
-project questions. The first export uses original wording. In **Review selection**,
-compare suggestions with the cited originals, approve accurate changes and save a
-new version. The server checks source availability, vocabulary, numbers and privacy
-again. These checks cannot prove meaning: check units, ownership and qualifiers.
+project questions. The first export applies conservative, reproducible edits
+such as removing filler and correcting common verb forms. A short introduction
+may use a verified role title and a matching skill list when space allows.
+Other wording requires review. Under **Review selection**, compare each edit
+with its sources. Uncheck **Keep automatic edit** to restore the original, or
+approve additional accurate suggestions. Save a new version before downloading
+the changes. The server rechecks source availability, vocabulary, numbers and
+privacy. Always check meaning, units, ownership and qualifiers.
+
+**Generation report** explains the initial selection. The model ranks a bounded
+subset of eligible evidence. Local layout can restore relevant earlier roles
+and specialty skills, attach education and project stacks, and omit repeated
+accomplishments or entries that exceed the estimated page budget. Review
+selection shows the reason beside each omitted entry. **Editorial review**
+flags omitted positions, possible date conflicts and some wording or count
+inconsistencies. These checks are heuristic and stay out of the export.
+Check the final print preview for actual pagination.
+
 Saving an edited version does not call the model. For more detail, open
 **Strengthen your evidence for this job**. Rebuild to use newly confirmed facts.
 
@@ -1481,9 +1495,11 @@ curl -fsS "$api/jobs/$id/variants" | jq .
 curl -fsS "$api/variants/$variant" | jq .validation_report_json.choices
 ~~~
 
-For v5, include `approved_suggestions` as zero-based indices into that version’s
+For v5 and v6, include `approved_suggestions` as zero-based indices into that version’s
 `validation_report_json.suggestions`. Omission restores original wording.
-To revise a v4 or v5 export locally, POST a JSON object containing an ordered
+To retain automatic edits from an initial v6 export, include the desired indices
+from `validation_report_json.automatic_suggestions` in that same array.
+To revise a v4, v5 or v6 export locally, POST a JSON object containing an ordered
 `selected_claim_ids` array and optional `contact_source_doc_id` to
 `/api/variants/{variant_id}/render`. Omitting the header produces a contact-free
 copy. Use the IDs from the saved choices. Include an experience bullet for each

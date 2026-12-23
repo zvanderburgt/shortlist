@@ -1,4 +1,4 @@
-"""Build a bounded resume from verified source records. No model text is rendered."""
+"""Build a bounded resume from verified source records. Keep source records intact."""
 
 import json
 import re
@@ -235,7 +235,7 @@ def gap_flags(requirements, aliases, rows, display, summary):
     return flags
 
 
-def candidates(rows, score, job):
+def candidates(rows, score, job, *, title_text=None):
     priorities = {}
     for index, group in enumerate(("required", "preferred")):
         for level in ("matches", "partial"):
@@ -247,6 +247,11 @@ def candidates(rows, score, job):
                         (2 * index + int(level == "partial"), f"{group.title()} skill · {label}"),
                     )
     words = set(re.findall(r"[\w+#.]+", job.casefold()))
+    title_words = set(re.findall(r"[\w+#.]+", (title_text or job).casefold()))
+    relevant_words = words - set(
+        "with from that this into your will using have work working more across team their "
+        "including other".split()
+    )
     stacks = {}
     for row in rows.values():
         row["rank"], row["reason"] = priorities.get(row["id"], (4, None))
@@ -267,6 +272,20 @@ def candidates(rows, score, job):
         )
         row["reason"] = reason
         overlap = len(words.intersection(re.findall(r"[\w+#.]+", c["claim_text"].casefold())))
+        if section(row) == "skill":
+            label, sep, _ = c["claim_text"].partition(":")
+            row["specialty"] = bool(
+                sep
+                and set(re.findall(r"[\w+#.]+", label.casefold()))
+                & title_words - {"and", "the", "of", "for", "in", "skills", "tools"}
+            )
+        terms = set(re.findall(r"[a-z+#]{4,}", c["claim_text"].casefold()))
+        row["overlap"] = len(terms & relevant_words)
+        row["matches"] = [
+            name
+            for name, matches in score.get("required", {}).get("matches", {}).items()
+            if set(matches).intersection([c["id"], *row["supports"]])
+        ]
         pool.append((rank, -overlap, row))
     pool.sort(key=lambda x: x[:2])
     # Reserve capacity for each section even when the other has many matches.
@@ -348,9 +367,32 @@ def print_height(rows, header, summary=None):
 PRINT_LIMIT = 0.96 * 247.4 * 72 / 25.4
 
 
-def fit(ids, rows, header=None):
-    """Reserve coverage before filling in model order. Stacks use remaining space."""
+def repeated(left, right):
+    """Avoid collapsing work at different employers or with distinct metrics."""
+    if section(left) == "summary" or section(right) not in ("experience", "highlights"):
+        return False
+    if section(left) == "experience" and left["group"] != right["group"]:
+        return False
+    a, b = (r["originals"][0]["claim_text"].casefold() for r in (left, right))
+    if a == b:
+        return True
+    if re.findall(r"\d+", a) != re.findall(r"\d+", b):
+        return False
+    words = [
+        set(re.findall(r"\b\w{4,}\b", t)) - {"with", "that", "from", "using", "into"}
+        for t in (a, b)
+    ]
+    shared = len(words[0] & words[1])
+    same_opening = a.split()[:3] == b.split()[:3]
+    return (shared >= 4 and shared >= 0.75 * min(map(len, words))) or (
+        section(left) == "highlights" and same_opening and shared >= 6
+    )
+
+
+def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
+    """Balance coverage, model priority and incremental height. Stacks use remaining space."""
     validate(ids, rows)
+    omissions = {} if omissions is None else omissions
     header = header or ContactHeaderSchema()
     first = next(k for k in ids if section(rows[k]) == "experience")
     education = sorted(
@@ -361,16 +403,20 @@ def fit(ids, rows, header=None):
     # A keyword in an accomplishment isn't proof of that responsibility.
     skills = [k for k in ids if section(rows[k]) == "skill"]
     skills.extend(
-        k for k, r in rows.items() if section(r) == "skill" and r.get("rank") == 0 and k not in ids
+        k
+        for k, r in rows.items()
+        if section(r) == "skill" and (r.get("rank") == 0 or r.get("specialty")) and k not in ids
     )
-    skills.sort(key=lambda k: rows[k].get("rank", 4) != 0)
+    skills.sort(key=lambda k: (not rows[k].get("specialty"), rows[k].get("rank", 4)))
     selected = []
+    summary_text = None
 
     def add(key, reason=None):
         if key in selected or len(selected) >= 50:
             return False
         trial = [rows[k] for k in [*selected, key]]
-        if selected and print_height(trial, header) > PRINT_LIMIT:
+        if selected and print_height(trial, header, summary_text) > PRINT_LIMIT:
+            omissions[key] = "Page limit"
             return False
         selected.append(key)
         if reason and rows[key].get("reason") in (None, "Role relevance"):
@@ -381,15 +427,73 @@ def fit(ids, rows, header=None):
     for k in education:
         if add(k, "Verified education"):
             break
-    reserved = 0
+    # Protect the best evidence from distinct roles before adding more
+    # detail to one project. Recover directly matched earlier roles too.
+    experience = [k for k in ids if section(rows[k]) == "experience"]
+    roles = {rows[k]["supports"][-1] for k in experience}
+    alternatives = sorted(
+        (
+            k
+            for k, r in rows.items()
+            if section(r) == "experience"
+            and (r.get("matches") or (len(r["originals"]) > 1 and r.get("overlap", 0) >= 2))
+        ),
+        key=lambda k: (len(rows[k].get("matches", [])), rows[k].get("overlap", 0)),
+        reverse=True,
+    )
+    for key in alternatives:
+        role = rows[key]["supports"][-1]
+        if role not in roles and len(roles) < 3:
+            experience.append(key)
+            roles.add(role)
+    represented = {rows[first]["supports"][-1]}
+    if skills:
+        add(skills[0], "Relevant skill")
+    for k in experience:
+        role = rows[k]["supports"][-1]
+        if role not in represented and len(represented) < 3 and add(k, "Career history"):
+            represented.add(role)
     for k in skills:
-        if reserved >= 3:
+        if sum(section(rows[i]) == "skill" for i in selected) >= 3:
             break
-        if add(k, "Relevant skill"):
-            reserved += 1
-    for k in ids:
-        if section(rows[k]) in ("experience", "summary", "highlights"):
+        add(k, "Relevant skill")
+
+    # Recalculate marginal value after each addition. A second bullet in an
+    # existing project costs less space than a whole new project heading.
+    pending = [
+        k
+        for k in experience + [i for i in ids if section(rows[i]) == "summary"]
+        if k not in selected
+    ]
+    while pending:
+        shown = [rows[k] for k in selected]
+        covered = {m for row in shown for m in row.get("matches", [])}
+        height = print_height(shown, header)
+
+        def value(k, shown=shown, covered=covered, height=height):
+            row = rows[k]
+            extra = print_height([*shown, row], header) - height
+            gain = len(set(row.get("matches", [])) - covered)
+            priority = 1 / (1 + (ids.index(k) if k in ids else len(ids)) / 10)
+            return (2 * gain + priority) / (60 + extra)
+
+        k = max(pending, key=value)
+        pending.remove(k)
+        if any(repeated(rows[k], row) for row in shown):
+            omissions[k] = "Similar accomplishment already included"
+        else:
             add(k)
+    # Try the validated introduction before optional highlights and extra tools.
+    if summary_option and set(summary_option["source_ids"]) <= set(selected):
+        intro = summary_option["text"]
+        if print_height([rows[k] for k in selected], header, intro) <= PRINT_LIMIT:
+            summary_text = intro
+    for k in ids:
+        if section(rows[k]) == "highlights":
+            if any(repeated(rows[k], rows[i]) for i in selected):
+                omissions[k] = "Similar accomplishment already included"
+            else:
+                add(k)
     for k in skills:
         add(k, "Relevant skill")
     groups = {g for k in selected for g in rows[k]["supports"]}
@@ -405,5 +509,33 @@ def fit(ids, rows, header=None):
         tools = re.split(r"[,·;]", stack.removeprefix("Stack:"))
         if any(t.strip() and not contains(shown, t) for t in tools):
             add(k, "Supporting project stack")
-    # Retain the original priority within each section, including reserved IDs.
-    return [k for k in ids if k in selected] + [k for k in selected if k not in ids]
+    # Preserve model order within roles while leading skills with the specialization.
+    ordered = [k for k in ids if k in selected] + [k for k in selected if k not in ids]
+    skill_order = iter(k for k in skills if k in selected)
+    return [next(skill_order) if k in skills else k for k in ordered]
+
+
+def editorial_review(rows, output):
+    warnings = []
+    shown = {r["supports"][-1] for r in output if r["supports"]}
+    missing = {}
+    for row in rows.values():
+        if row["supports"] and row["supports"][-1] not in shown:
+            missing[row["supports"][-1]] = title(row["originals"][-1])
+    warnings.extend(f"Role omitted · {label}" for label in missing.values())
+    for row in output:
+        fact, *parents = row["originals"]
+        if len(parents) == 2:
+            project, role = parents
+            dates = [chronology(item)[1:] for item in parents]
+            if all(dates) and dates[0][-1] < dates[1][-1]:
+                warnings.append(f"Check project start against role dates · {title(project)}")
+        text = fact["claim_text"]
+        if re.search(r"\band lead development of\b", text):
+            warnings.append(f"Check verb tense · {title(parents[0] if parents else fact)}")
+        for count, noun, items in re.findall(
+            r"\b(\d+) (departments|teams|locations|vendors) \(([^()]+)\)", text, re.I
+        ):
+            if "," in items and len(re.split(r",\s*(?:and )?| and ", items)) != int(count):
+                warnings.append(f"Check the count of {noun} against the listed names")
+    return list(dict.fromkeys(warnings))

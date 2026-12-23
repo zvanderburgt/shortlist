@@ -95,6 +95,10 @@ export function Tailor({
     [contact, setContact] = useState("");
   const [approved, approve] = useState<number[]>([]);
   const report = variant?.validation_report_json;
+  const generation = report?.generation;
+  const savedEdits = generation
+    ? report.automatic_suggestions
+    : report?.approved_suggestions;
   const suggestions = report?.suggestions ?? [];
   const applicable = approved
     .filter((i) => suggestions[i]?.source_ids.every((id) => ids.includes(id)))
@@ -111,7 +115,7 @@ export function Tailor({
     !availableContact(report.contact_source_doc_id),
   );
   const dirty =
-    applicable.join() !== (report?.approved_suggestions ?? []).join() ||
+    applicable.join() !== (savedEdits ?? []).join() ||
     ids.join() !== saved.join() ||
     activeContact !== availableContact(report?.contact_source_doc_id);
   const byId = new Map(choices.map((c) => [c.id, c]));
@@ -173,7 +177,12 @@ export function Tailor({
   );
   function open(v?: Variant) {
     setNotice("");
-    approve(v?.validation_report_json.approved_suggestions ?? []);
+    const nextReport = v?.validation_report_json;
+    approve(
+      (nextReport?.generation
+        ? nextReport.automatic_suggestions
+        : nextReport?.approved_suggestions) ?? [],
+    );
     setVariant(v);
     select(v?.tailoring_plan_json?.selected_claim_ids ?? []);
     setContact(v?.validation_report_json.contact_source_doc_id ?? "");
@@ -262,7 +271,7 @@ export function Tailor({
           <>
             <p>
               {verified
-                ? "The deep model ranks verified evidence and suggests wording. Only wording you approve replaces your originals. Contact details stay local."
+                ? "The deep model ranks verified evidence and suggests wording. Conservative edits apply automatically. You can undo them or review other suggestions. Contact details stay local."
                 : "Confirm an experience bullet in Experience to build a resume."}
             </p>
             {verified &&
@@ -350,6 +359,43 @@ export function Tailor({
           <p>
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
+          {generation && (
+            <details className="card">
+              <summary>
+                Generation report · {saved.length} entries included
+              </summary>
+              <p>
+                {choices.length} eligible · {generation.sent} sent to the model
+                · {generation.ranked} ranked · {generation.page_excluded}{" "}
+                excluded for space
+              </p>
+              <p>
+                Education and project stacks are attached locally. Shortlist can
+                restore matching roles and skills. See Review selection for
+                individual omissions.
+              </p>
+              <p>
+                {generation.proposed} model suggestions · {generation.local}{" "}
+                local edits · {report?.rejected_suggestions ?? 0} filtered or
+                superseded · {report?.automatic_suggestions?.length ?? 0}{" "}
+                applied automatically
+              </p>
+              <p>
+                Estimated page use · {generation.estimated_points} of{" "}
+                {generation.limit_points} pt
+              </p>
+            </details>
+          )}
+          {!!report?.editorial?.length && (
+            <details className="warning">
+              <summary>
+                Editorial review ({report.editorial.length}) · private
+              </summary>
+              {report.editorial.map((message) => (
+                <p key={message}>{message}</p>
+              ))}
+            </details>
+          )}
           {variant.gap_flags_json.length > 0 && (
             <details className="warning">
               <summary>
@@ -458,8 +504,8 @@ export function Tailor({
                           <h3>Review proposed wording</h3>
                           <p>
                             Check meaning, ownership and numbers against each
-                            source. Only approve accurate wording. Unchecked
-                            items use the original selection.
+                            source. Uncheck an edit to restore the original.
+                            Save a new version to update the download.
                           </p>
                           {suggestions.map((s, i) => (
                             <div className="inset stack" key={i}>
@@ -477,6 +523,14 @@ export function Tailor({
                                 );
                               })}
                               <p>{s.text}</p>
+                              {!s.source_ids.every((id) =>
+                                ids.includes(id),
+                              ) && (
+                                <small>
+                                  Select the cited evidence below to use this
+                                  wording.
+                                </small>
+                              )}
                               <label className="check">
                                 <input
                                   type="checkbox"
@@ -497,7 +551,9 @@ export function Tailor({
                                     )
                                   }
                                 />
-                                Approve this {s.kind}
+                                {report.automatic_suggestions?.includes(i)
+                                  ? "Keep automatic edit"
+                                  : "Approve this " + s.kind}
                               </label>
                             </div>
                           ))}
@@ -526,69 +582,72 @@ export function Tailor({
                           ))}
                         </select>
                       </label>
-                      {ordered.map(({ id, originals, reason, group }, i) => {
-                        const [c, ...parents] = originals;
-                        const doc = data.docs.find(
-                          (d) => d.source_doc_id === c.source_doc_id,
-                        );
-                        const checked = i < ids.length;
-                        const stack = c.kind === "stack";
-                        const siblings = selected.flatMap((row, index) =>
-                          row.group === group &&
-                          row.originals[0].kind !== "stack"
-                            ? [index]
-                            : [],
-                        );
-                        const position = siblings.indexOf(i);
-                        return (
-                          <div key={id} className="stack">
-                            <label className="check">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                disabled={stack && !supported.has(group)}
-                                onChange={(e) => toggle(id, e.target.checked)}
-                              />
-                              {c.claim_text}
-                            </label>
-                            <small>
-                              {[
-                                c.employer_or_context,
-                                ...parents.map((p) => p.claim_text),
-                                c.date_range,
-                                doc ? docName(doc) : "Verified entry",
-                                reason,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </small>
-                            {checked && !stack && siblings.length > 1 && (
-                              <div className="row">
-                                <button
-                                  className="secondary"
-                                  disabled={position === 0}
-                                  aria-label={"Move up " + c.claim_text}
-                                  onClick={() =>
-                                    move(i, siblings[position - 1])
-                                  }
-                                >
-                                  ↑
-                                </button>
-                                <button
-                                  className="secondary"
-                                  disabled={position === siblings.length - 1}
-                                  aria-label={"Move down " + c.claim_text}
-                                  onClick={() =>
-                                    move(i, siblings[position + 1])
-                                  }
-                                >
-                                  ↓
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                      {ordered.map(
+                        ({ id, originals, reason, omission, group }, i) => {
+                          const [c, ...parents] = originals;
+                          const doc = data.docs.find(
+                            (d) => d.source_doc_id === c.source_doc_id,
+                          );
+                          const checked = i < ids.length;
+                          const stack = c.kind === "stack";
+                          const siblings = selected.flatMap((row, index) =>
+                            row.group === group &&
+                            row.originals[0].kind !== "stack"
+                              ? [index]
+                              : [],
+                          );
+                          const position = siblings.indexOf(i);
+                          return (
+                            <div key={id} className="stack">
+                              <label className="check">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  disabled={stack && !supported.has(group)}
+                                  onChange={(e) => toggle(id, e.target.checked)}
+                                />
+                                {c.claim_text}
+                              </label>
+                              <small>
+                                {[
+                                  c.employer_or_context,
+                                  ...parents.map((p) => p.claim_text),
+                                  c.date_range,
+                                  doc ? docName(doc) : "Verified entry",
+                                  reason,
+                                  !checked && omission,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")}
+                              </small>
+                              {checked && !stack && siblings.length > 1 && (
+                                <div className="row">
+                                  <button
+                                    className="secondary"
+                                    disabled={position === 0}
+                                    aria-label={"Move up " + c.claim_text}
+                                    onClick={() =>
+                                      move(i, siblings[position - 1])
+                                    }
+                                  >
+                                    ↑
+                                  </button>
+                                  <button
+                                    className="secondary"
+                                    disabled={position === siblings.length - 1}
+                                    aria-label={"Move down " + c.claim_text}
+                                    onClick={() =>
+                                      move(i, siblings[position + 1])
+                                    }
+                                  >
+                                    ↓
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        },
+                      )}
                       {!supported.size && (
                         <p role="status">
                           Choose at least one experience bullet.

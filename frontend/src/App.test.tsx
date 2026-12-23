@@ -658,6 +658,41 @@ describe("Resume assembly", () => {
     expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(0);
     expect(calls.filter((c) => c.path.endsWith("/variants"))).toHaveLength(1);
   });
+  it("explains the first download and lets the user revert automatic edits", async () => {
+    responses["/jobs/j/tailor"] = {
+      ...resume,
+      validation_report_json: {
+        ...resume.validation_report_json,
+        suggestions: [
+          { kind: "bullet", source_ids: ["C1"], text: "Built APIs." },
+        ],
+        approved_suggestions: [],
+        automatic_suggestions: [0],
+        generation: {
+          sent: 5,
+          ranked: 3,
+          proposed: 1,
+          local: 0,
+          page_excluded: 2,
+          estimated_points: 640,
+          limit_points: 673,
+        },
+        editorial: ["Role omitted · Analyst"],
+      },
+    };
+    const user = await start();
+    await user.click(await screen.findByText(/Generation report/));
+    expect(screen.getByText(/2 excluded for space/)).toBeTruthy();
+    await user.click(screen.getByText(/Editorial review/));
+    expect(screen.getByText(/Role omitted/)).toBeTruthy();
+    const edit = screen.getByLabelText<HTMLInputElement>("Keep automatic edit");
+    expect(edit.checked).toBe(true);
+    await user.click(edit);
+    await user.click(await button("Save new version"));
+    expect(calls.find((c) => c.path.endsWith("/render"))?.body).toMatchObject({
+      approved_suggestions: [],
+    });
+  });
   it("links private evidence prompts and approves saved wording by index only", async () => {
     responses["/jobs/j/tailor"] = {
       ...resume,

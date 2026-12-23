@@ -14,7 +14,7 @@ from app.resume.schemas import ContactHeaderSchema
 from tests.test_experience_variants import record
 
 
-def example(stress):
+def example(stress, earlier_last=False):
     facts = record("a", "Cedar Systems", "2023 – Present") | record(
         "b", "Pine Analytics", "2019 – 2023"
     )
@@ -111,6 +111,8 @@ def example(stress):
             "https://example.test/projects/selected-application-work",
         ],
     )
+    if earlier_last:
+        ids.sort(key=lambda k: k in ("6", "7"))
     selected = fit(ids, rows, header)
     assert [k for k in selected if k in ids] == [k for k in ids if k in selected]
     result = [rows[k] for k in selected]
@@ -156,3 +158,7 @@ def test_print(stress):
                 if paper == "Letter" and not stress:
                     assert bottom <= 155
         browser.close()
+
+
+def test_earlier_role_survives_page_pressure_when_ranked_last():
+    example(True, earlier_last=True)

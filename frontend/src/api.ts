@@ -225,12 +225,25 @@ export interface Variant extends Summary {
       text: string;
     }[];
     approved_suggestions?: number[];
+    automatic_suggestions?: number[];
+    rejected_suggestions?: number;
+    editorial?: string[];
+    generation?: {
+      sent: number;
+      ranked: number;
+      proposed: number;
+      local: number;
+      page_excluded: number;
+      estimated_points: number;
+      limit_points: number;
+    } | null;
     check_print_fit?: boolean;
     follow_ups?: { source_id: string; topic: string }[];
     choices?: {
       id: string;
       originals: Claim[];
       reason?: string;
+      omission?: string;
       group: string;
       supports: string[];
     }[];

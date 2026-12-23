@@ -510,3 +510,88 @@ def test_blank_contact_lines_cannot_be_approved_or_printed():
     markdown, html = render([], header)
     assert markdown == "# Resume\n\ntest@example.test\n"
     assert "<p>test@example.test</p>" in html
+
+
+async def test_first_download_recovers_earlier_role_and_specialty_and_reverts(setup, test_env):
+    client, _, job, route, _ = setup
+    factory, user, *_ = test_env
+    records = record("recent", "Lake", "2024 – Present") | record("old", "Lake", "2021 – 2024")
+    for key in ("recentproject", "recent", "recentstack"):
+        records[key]["date_range"] = "2023 – Present"
+    records["recent"]["claim_text"] = (
+        "Architected and lead development of a routing service for 4 departments (IT, HR, Sales)"
+    )
+    records["old"]["claim_text"] = "Managed PostgreSQL migrations"
+    records["backend"] = dict(
+        id="backend",
+        category="skill",
+        kind="bullet",
+        employer_or_context="Skills",
+        claim_text="Backend: Python, Flask, Redis",
+    )
+    records["highlight"] = dict(
+        id="highlight",
+        category="role",
+        kind="bullet",
+        employer_or_context="Key Achievements",
+        claim_text=records["recent"]["claim_text"],
+    )
+    async with factory() as db:
+        for item in records.values():
+            db.add(ProfileClaim(**item, user_id=user.id, verified_by_user=True, provenance="owner"))
+        await db.commit()
+    route.mock(return_value=completion(selected_claim_ids=["recent", "highlight"]))
+    response = await client.post(job + "/tailor")
+    assert response.status_code == 201, response.text
+    draft = response.json()
+    report = draft["validation_report_json"]
+    ids = draft["tailoring_plan_json"]["selected_claim_ids"]
+    assert {"old", "backend", "recent"} <= set(ids)
+    assert "highlight" not in ids
+    assert report["generation"]["ranked"] == 2
+    assert report["generation"]["sent"] > 2
+    assert any("project start" in w for w in report["editorial"])
+    assert any("count of departments" in w for w in report["editorial"])
+    assert report["automatic_suggestions"] == [0, 1]
+    assert report["approved_suggestions"] == []
+    assert "Engineer with skills in Python, Flask and Redis." in draft["rendered_markdown"]
+    for key in ("rendered_markdown", "rendered_html"):
+        assert "and led development" in draft[key]
+        assert "and lead development" not in draft[key]
+    original = await client.post(
+        "/api/variants/" + draft["id"] + "/render", json={"selected_claim_ids": ids}
+    )
+    assert "and lead development" in original.json()["rendered_markdown"]
+    assert route.call_count == 1
+
+
+async def test_auto_summary_and_unsafe_paraphrase_are_separate(setup, test_env):
+    client, _, job, route, _ = setup
+    factory, user, *_ = test_env
+    records = record("a", "Acme", "2022 – Present")
+    records["a"]["claim_text"] = "Migrated services from Java to Python."
+    records["skills"] = dict(
+        id="skills",
+        category="skill",
+        kind="bullet",
+        employer_or_context="Skills",
+        claim_text="Backend: Flask, Redis",
+    )
+    async with factory() as db:
+        for item in records.values():
+            db.add(ProfileClaim(**item, user_id=user.id, verified_by_user=True, provenance="owner"))
+        await db.commit()
+    route.mock(
+        return_value=completion(
+            selected_claim_ids=["a", "skills"],
+            suggestions=[
+                dict(kind="bullet", source_ids=["a"], text="Migrated services to Java."),
+                dict(kind="summary", source_ids=["foreign"], text="Managed 400 servers."),
+            ],
+        )
+    )
+    draft = (await client.post(job + "/tailor")).json()
+    assert "Engineer with skills in Flask and Redis." in draft["rendered_markdown"]
+    assert "Migrated services from Java to Python." in draft["rendered_markdown"]
+    assert "400 servers" not in str(draft)
+    assert draft["validation_report_json"]["rejected_suggestions"] == 1

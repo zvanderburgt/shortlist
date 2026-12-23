@@ -28,6 +28,7 @@ from app.resume.assembly import (
     Selection,
     assessment,
     candidates,
+    editorial_review,
     eligible,
     fit,
     gap_flags,
@@ -37,11 +38,11 @@ from app.resume.assembly import (
 )
 from app.resume.constraints import banned_facts
 from app.resume.experience import ancestry, evidence, limits, resolved
-from app.resume.export import render
+from app.resume.export import render, section
 from app.resume.schemas import ContactHeaderSchema
 from app.resume.tailoring import VariantSummary, VariantView
 from app.resume.validator import prohibited
-from app.resume.writing import FollowUp, Suggestion, supported
+from app.resume.writing import FollowUp, Suggestion, automatic, polish, profile_line, supported
 
 router = APIRouter(prefix="/api", tags=["variants"])
 
@@ -134,6 +135,7 @@ async def save_export(
     suggestions=(),
     follow_ups=(),
     approved=(),
+    outbound=None,
 ):
     memory = {}
     current, contacts, default, names, banned, version, skipped, aliases = await library(
@@ -163,7 +165,36 @@ async def save_export(
     wording = []
     accepted = []
     summary = None
-    display = {key: current[key] for key in selected}
+    initial = outbound is not None
+    diagnostics = {}
+    auto = []
+    if initial:
+        model_ids = selected
+        sent = {item["id"] for item in outbound}
+        if not sent <= unchanged:
+            raise HTTPException(409, "Evidence changed. Build the resume again.")
+        diagnostics = {"sent": len(sent), "ranked": len(model_ids), "proposed": len(suggestions)}
+        suggestions = [s for s in suggestions if set(s.source_ids) <= set(model_ids)]
+        model_count = len(suggestions)
+        # Provide local copy edits even when the model skips a verbose line.
+        for key in model_ids:
+            row = current[key]
+            source = row["originals"][0]["claim_text"]
+            edited = polish(source)
+            if section(row) == "experience" and edited != source and len(edited) <= 450:
+                suggestions.append(Suggestion(kind="bullet", source_ids=[key], text=edited))
+        if not any(section(current[k]) == "summary" for k in model_ids):
+            lead = next(k for k in model_ids if section(current[k]) == "experience")
+            for key in [*model_ids, *sorted(unchanged - set(model_ids))]:
+                if rows[key].get("specialty") and (
+                    line := profile_line(current[lead], current[key])
+                ):
+                    suggestions.append(
+                        Suggestion(kind="summary", source_ids=[lead, key], text=line)
+                    )
+                    break
+        diagnostics["local"] = len(suggestions) - model_count
+        suggestions.sort(key=lambda s: not automatic(s, current))
 
     def inherited_limits(key):
         return [rule for item in ancestry(memory[key], memory) for rule in limits(item)]
@@ -183,23 +214,65 @@ async def save_export(
         ):
             continue
         targets.add(target)
-        if index in approved and set(suggestion.source_ids) <= display.keys():
+        if not initial and index in approved and set(suggestion.source_ids) <= set(selected):
             accepted.append(len(wording))
-            if target is None:
-                summary = suggestion.text
-            else:
-                row = current[target]
-                original, *parents = row["originals"]
-                display[target] = {
-                    **row,
-                    "originals": [dict(original, claim_text=suggestion.text), *parents],
-                }
         wording.append(suggestion.model_dump())
     if len(accepted) != len(approved):
         raise HTTPException(
             409, "Wording or supporting evidence changed. Review the selection again."
         )
+
+    def rewritten(row, text):
+        original, *parents = row["originals"]
+        return {**row, "originals": [dict(original, claim_text=text), *parents]}
+
+    if initial:
+        fitted = {k: dict(row) for k, row in rows.items() if k in unchanged}
+        for i, item in enumerate(wording):
+            suggestion = Suggestion.model_validate(item)
+            if automatic(suggestion, current):
+                auto.append(i)
+                if item["kind"] == "bullet":
+                    key = item["source_ids"][0]
+                    fitted[key] = rewritten(current[key], item["text"])
+        omissions = {}
+        intro = next((wording[i] for i in auto if wording[i]["kind"] == "summary"), None)
+        try:
+            selected = fit(model_ids, fitted, header, omissions=omissions, summary_option=intro)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        for key, row in fitted.items():
+            current[key]["reason"] = row.get("reason")
+            if key in selected and key not in model_ids:
+                current[key]["reason"] = "Added locally · " + (row.get("reason") or section(row))
+            if key not in selected:
+                reason = "Outside candidate limit" if key not in sent else "Not ranked by model"
+                if section(row) in ("stack", "education"):
+                    reason = "Optional local detail"
+                current[key]["omission"] = omissions.get(key, reason)
+        diagnostics["page_excluded"] = sum(v == "Page limit" for v in omissions.values())
+        accepted = [
+            i
+            for i in auto
+            if set(wording[i]["source_ids"]) <= set(selected)
+            and (
+                wording[i]["kind"] != "summary"
+                or print_height([fitted[k] for k in selected], header, wording[i]["text"])
+                <= PRINT_LIMIT
+            )
+        ]
+    display = {key: current[key] for key in selected}
+    for i in accepted:
+        item = wording[i]
+        if item["kind"] == "summary":
+            summary = item["text"]
+        else:
+            key = item["source_ids"][0]
+            display[key] = rewritten(current[key], item["text"])
     output = list(display.values())
+    if initial:
+        diagnostics["estimated_points"] = round(print_height(output, header, summary))
+        diagnostics["limit_points"] = round(PRINT_LIMIT)
     gaps = gap_flags(job.extracted_json or {}, aliases, current, output, summary)
     markdown, html = render(output, header, summary)
     questions = {}
@@ -226,8 +299,14 @@ async def save_export(
             validation_report_json={
                 "choices": list(current.values()),
                 "suggestions": wording,
-                "rejected_suggestions": len(suggestions) - len(wording),
-                "approved_suggestions": accepted,
+                "rejected_suggestions": (
+                    diagnostics["proposed"] + diagnostics["local"] if initial else len(suggestions)
+                )
+                - len(wording),
+                "generation": diagnostics or None,
+                "editorial": editorial_review(current, output),
+                "automatic_suggestions": accepted if initial else [],
+                "approved_suggestions": [] if initial else accepted,
                 "follow_ups": list(questions.values()),
                 "check_print_fit": print_height(output, header, summary) > PRINT_LIMIT,
                 "contact_source_doc_id": contact,
@@ -269,14 +348,16 @@ async def tailor(
         if isinstance(skill, str)
     ]
     focus = " ".join(skills) or job_data["description_plain"]
-    outbound = candidates(rows, score, job_data["title"] + " " + focus)
+    outbound = candidates(
+        rows, score, job_data["title"] + " " + focus, title_text=job_data["title"]
+    )
     if not any(item["section"] == "experience" for item in outbound):
         raise HTTPException(
             409,
             "Confirm an experience bullet and its headings in Experience. "
             "Check your source selection and remove contact details from bullets.",
         )
-    prompt = load_prompt("tailor_resume", "v5")
+    prompt = load_prompt("tailor_resume", "v6")
     messages = prompt.render_messages(job=safe_json(job_data), claims=safe_json(outbound))
 
     async def still_allowed():
@@ -311,20 +392,17 @@ async def tailor(
     ids = result.parsed.selected_claim_ids
     if not set(ids) <= {item["id"] for item in outbound}:
         raise HTTPException(409, "The model selected unavailable evidence. Retry the build.")
-    try:
-        selected = fit(ids, rows, ContactHeaderSchema.model_validate(contacts.get(default, {})))
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
     return await save_export(
         db,
         uid,
         job_id,
         rows,
-        selected,
+        ids,
         default,
         prompt.prompt_hash,
         prompt_version=prompt.version,
-        suggestions=[s for s in result.parsed.suggestions if set(s.source_ids) <= set(ids)],
+        suggestions=result.parsed.suggestions,
+        outbound=outbound,
         follow_ups=[q for q in result.parsed.follow_ups if q.source_id in ids],
     )
 
@@ -375,7 +453,7 @@ async def export_variant(
     db: AsyncSession = Depends(get_db),
 ):
     version = previous.tailoring_plan_json.get("prompt_version")
-    if version not in ("v4", "v5"):
+    if version not in ("v4", "v5", "v6"):
         raise HTTPException(409, "Build a new resume to edit this selection.")
     rows = {r["id"]: r for r in previous.validation_report_json["choices"]}
     return await save_export(
