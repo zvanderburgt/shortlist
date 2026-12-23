@@ -5,7 +5,14 @@ import re
 import uuid
 from types import SimpleNamespace
 
-from pydantic import Field, StrictInt, ValidationError, field_validator
+from pydantic import (
+    Field,
+    PrivateAttr,
+    StrictInt,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from app.jobs.scoring import contains, qualification_coverage
 from app.resume.constraints import separate_notes
@@ -20,13 +27,29 @@ from app.resume.writing import FollowUp, Suggestion
 
 class Selection(Contract):
     selected_claim_ids: list[ClaimId] = Field(min_length=1, max_length=20)
+    composition: list[Suggestion] = Field(default_factory=list, max_length=21)
     suggestions: list[Suggestion] = Field(default_factory=list, max_length=21)
     follow_ups: list[FollowUp] = Field(default_factory=list, max_length=3)
 
-    @field_validator("suggestions", "follow_ups", mode="before")
+    _proposal_count: int = PrivateAttr(default=0)
+
+    @property
+    def proposal_count(self):
+        return self._proposal_count
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def count_proposals(cls, data, handler):
+        result = handler(data)
+        if isinstance(data, dict):
+            items = data.get("composition", [])
+            result._proposal_count = len(items) if isinstance(items, list) else 1
+        return result
+
+    @field_validator("suggestions", "composition", "follow_ups", mode="before")
     @classmethod
     def optional_items(cls, items, info):
-        model, limit = (Suggestion, 21) if info.field_name == "suggestions" else (FollowUp, 3)
+        model, limit = (Suggestion, 21) if info.field_name != "follow_ups" else (FollowUp, 3)
         valid = []
         for item in items[:limit] if isinstance(items, list) else []:
             try:
@@ -369,6 +392,8 @@ PRINT_LIMIT = 0.96 * 247.4 * 72 / 25.4
 
 def repeated(left, right):
     """Avoid collapsing work at different employers or with distinct metrics."""
+    if section(right) == "highlights" and section(left) == "experience":
+        left, right = right, left
     if section(left) == "summary" or section(right) not in ("experience", "highlights"):
         return False
     if section(left) == "experience" and left["group"] != right["group"]:
@@ -407,7 +432,13 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
         for k, r in rows.items()
         if section(r) == "skill" and (r.get("rank") == 0 or r.get("specialty")) and k not in ids
     )
-    skills.sort(key=lambda k: (not rows[k].get("specialty"), rows[k].get("rank", 4)))
+    skills.sort(
+        key=lambda k: (
+            not rows[k].get("specialty"),
+            not rows[k].get("promoted"),
+            rows[k].get("rank", 4),
+        )
+    )
     selected = []
     summary_text = None
 
@@ -430,7 +461,6 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
     # Protect the best evidence from distinct roles before adding more
     # detail to one project. Recover directly matched earlier roles too.
     experience = [k for k in ids if section(rows[k]) == "experience"]
-    roles = {rows[k]["supports"][-1] for k in experience}
     alternatives = sorted(
         (
             k
@@ -441,16 +471,31 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
         key=lambda k: (len(rows[k].get("matches", [])), rows[k].get("overlap", 0)),
         reverse=True,
     )
+
+    def temporary(k):
+        role = rows[k]["originals"][-1]
+        return bool(re.search(r"\b(?:summer|intern|internship|student)\b", title(role), re.I))
+
+    roles = {
+        rows[k]["supports"][-1]
+        for k in experience
+        if k == first or not temporary(k) or rows[k].get("matches") or rows[k].get("promoted")
+    }
     for key in alternatives:
+        if temporary(key) and not rows[key].get("matches"):
+            continue
         role = rows[key]["supports"][-1]
-        if role not in roles and len(roles) < 3:
+        if key not in experience and role not in roles and len(roles) < 3:
             experience.append(key)
             roles.add(role)
     represented = {rows[first]["supports"][-1]}
+
     if skills:
         add(skills[0], "Relevant skill")
     for k in experience:
         role = rows[k]["supports"][-1]
+        if temporary(k) and not rows[k].get("promoted") and not rows[k].get("matches"):
+            continue
         if role not in represented and len(represented) < 3 and add(k, "Career history"):
             represented.add(role)
     for k in skills:
@@ -458,23 +503,47 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
             break
         add(k, "Relevant skill")
 
+    # Reserve the cited introduction and its evidence before optional detail.
+    if summary_option:
+        sources = summary_option["source_ids"]
+        extra = [k for k in dict.fromkeys(sources) if k not in selected]
+        intro = summary_option["text"]
+        if (
+            all(k in ids or k in skills for k in extra)
+            and print_height([rows[k] for k in selected + extra], header, intro) <= PRINT_LIMIT
+        ):
+            selected.extend(extra)
+            summary_text = intro
+
     # Recalculate marginal value after each addition. A second bullet in an
     # existing project costs less space than a whole new project heading.
-    pending = [
+    optional = [
         k
-        for k in experience + [i for i in ids if section(rows[i]) == "summary"]
-        if k not in selected
+        for k in experience
+        if temporary(k) and not rows[k].get("matches") and not rows[k].get("promoted")
     ]
+    pending = [k for k in experience if k not in optional and k not in selected]
+    pending.extend(
+        k
+        for k in ids
+        if k not in selected
+        and (
+            section(rows[k]) == "summary"
+            or (section(rows[k]) == "highlights" and rows[k].get("promoted"))
+        )
+    )
     while pending:
         shown = [rows[k] for k in selected]
         covered = {m for row in shown for m in row.get("matches", [])}
-        height = print_height(shown, header)
+        height = print_height(shown, header, summary_text)
 
         def value(k, shown=shown, covered=covered, height=height):
             row = rows[k]
-            extra = print_height([*shown, row], header) - height
+            extra = print_height([*shown, row], header, summary_text) - height
             gain = len(set(row.get("matches", [])) - covered)
             priority = 1 / (1 + (ids.index(k) if k in ids else len(ids)) / 10)
+            if row.get("promoted"):
+                priority += 3
             return (2 * gain + priority) / (60 + extra)
 
         k = max(pending, key=value)
@@ -483,19 +552,20 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
             omissions[k] = "Similar accomplishment already included"
         else:
             add(k)
-    # Try the validated introduction before optional highlights and extra tools.
-    if summary_option and set(summary_option["source_ids"]) <= set(selected):
-        intro = summary_option["text"]
-        if print_height([rows[k] for k in selected], header, intro) <= PRINT_LIMIT:
-            summary_text = intro
     for k in ids:
-        if section(rows[k]) == "highlights":
+        if section(rows[k]) == "highlights" and k not in selected:
             if any(repeated(rows[k], rows[i]) for i in selected):
                 omissions[k] = "Similar accomplishment already included"
             else:
                 add(k)
     for k in skills:
         add(k, "Relevant skill")
+    for k in optional:
+        if k not in selected:
+            if any(repeated(rows[k], rows[i]) for i in selected):
+                omissions[k] = "Similar accomplishment already included"
+            else:
+                add(k)
     groups = {g for k in selected for g in rows[k]["supports"]}
     stacks = [k for k, r in rows.items() if section(r) == "stack" and r["group"] in groups]
     for k in sorted(stacks, key=lambda key: rows[key].get("rank", 4)):

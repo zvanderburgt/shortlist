@@ -658,6 +658,43 @@ describe("Resume assembly", () => {
     expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(0);
     expect(calls.filter((c) => c.path.endsWith("/variants"))).toHaveLength(1);
   });
+  it("moves combined bullets as a unit and restores separate controls when unchecked", async () => {
+    responses["/jobs/j/tailor"] = {
+      ...resume,
+      tailoring_plan_json: { selected_claim_ids: ["C1", "C2", "C3"] },
+      validation_report_json: {
+        choices: [
+          ...resume.validation_report_json.choices,
+          {
+            id: "C3",
+            group: "lake",
+            supports: ["lake"],
+            originals: [{ ...claim, id: "C3", claim_text: "Fixed bugs" }],
+          },
+        ],
+        suggestions: [
+          {
+            kind: "bullet",
+            source_ids: ["C1", "C2"],
+            text: "Built and tested APIs.",
+          },
+        ],
+        approved_suggestions: [0],
+      },
+    };
+    const user = await start();
+    const edit = await screen.findByLabelText("Approve this bullet");
+    expect(screen.queryByLabelText("Move up Tested APIs")).toBeNull();
+    await user.click(edit);
+    expect(screen.queryByText(/Combined with another bullet/)).toBeNull();
+    expect(screen.getByLabelText("Move up Tested APIs")).toBeTruthy();
+    await user.click(edit);
+    await user.click(await button("Move up Fixed bugs"));
+    await user.click(await button("Save new version"));
+    expect(calls.find((c) => c.path.endsWith("/render"))?.body).toMatchObject({
+      selected_claim_ids: ["C3", "C1", "C2"],
+    });
+  });
   it("explains the first download and lets the user revert automatic edits", async () => {
     responses["/jobs/j/tailor"] = {
       ...resume,
@@ -674,6 +711,12 @@ describe("Resume assembly", () => {
           proposed: 1,
           local: 0,
           page_excluded: 2,
+          review: "complete",
+          composed: 2,
+          locally_filtered: 1,
+          supported: 1,
+          promoted: 1,
+          review_gaps: ["testing", "AI validation"],
           estimated_points: 640,
           limit_points: 673,
         },
@@ -683,6 +726,8 @@ describe("Resume assembly", () => {
     const user = await start();
     await user.click(await screen.findByText(/Generation report/));
     expect(screen.getByText(/2 excluded for space/)).toBeTruthy();
+    expect(screen.getByText(/1 supported by review/)).toBeTruthy();
+    expect(screen.getByText(/testing, AI validation/)).toBeTruthy();
     await user.click(screen.getByText(/Editorial review/));
     expect(screen.getByText(/Role omitted/)).toBeTruthy();
     const edit = screen.getByLabelText<HTMLInputElement>("Keep automatic edit");

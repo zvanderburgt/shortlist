@@ -226,6 +226,7 @@ export interface Variant extends Summary {
     }[];
     approved_suggestions?: number[];
     automatic_suggestions?: number[];
+    reviewed_indices?: number[];
     rejected_suggestions?: number;
     editorial?: string[];
     generation?: {
@@ -234,6 +235,12 @@ export interface Variant extends Summary {
       proposed: number;
       local: number;
       page_excluded: number;
+      review?: "complete" | "unavailable" | "budget" | "no_draft";
+      composed?: number;
+      supported?: number;
+      locally_filtered?: number;
+      promoted?: number;
+      review_gaps?: string[];
       estimated_points: number;
       limit_points: number;
     } | null;

@@ -21,6 +21,7 @@ from app.db.session import get_db
 from app.llm.connection import configured
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.openai_compat import OpenAICompatClient
+from app.llm.plan import PlanError
 from app.prompts.loader import load_prompt
 from app.resume.assembly import (
     PRINT_LIMIT,
@@ -30,12 +31,12 @@ from app.resume.assembly import (
     candidates,
     editorial_review,
     eligible,
-    fit,
     gap_flags,
     print_height,
     scrub,
     validate,
 )
+from app.resume.composition import Review, admissible, assemble, optional_excerpt, rewritten
 from app.resume.constraints import banned_facts
 from app.resume.experience import ancestry, evidence, limits, resolved
 from app.resume.export import render, section
@@ -136,6 +137,8 @@ async def save_export(
     follow_ups=(),
     approved=(),
     outbound=None,
+    reviewed=(),
+    audit=None,
 ):
     memory = {}
     current, contacts, default, names, banned, version, skipped, aliases = await library(
@@ -159,7 +162,8 @@ async def save_export(
     if not set(selected) <= unchanged:
         raise HTTPException(409, "Evidence changed. Build the resume again.")
     for key in unchanged:
-        current[key]["reason"] = rows[key].get("reason")
+        if rows[key].get("reason") != "Combined with another bullet":
+            current[key]["reason"] = rows[key].get("reason")
     header = ContactHeaderSchema.model_validate(contacts.get(contact, {}))
     job = await owned_job(db, uid, job_id)
     wording = []
@@ -167,7 +171,6 @@ async def save_export(
     summary = None
     initial = outbound is not None
     diagnostics = {}
-    auto = []
     if initial:
         model_ids = selected
         sent = {item["id"] for item in outbound}
@@ -195,26 +198,34 @@ async def save_export(
                     break
         diagnostics["local"] = len(suggestions) - model_count
         suggestions.sort(key=lambda s: not automatic(s, current))
+        suggestions = [*reviewed, *suggestions]
+        diagnostics.update(audit or {})
+        diagnostics["proposed"] += diagnostics.get("composed", 0)
 
     def inherited_limits(key):
         return [rule for item in ancestry(memory[key], memory) for rule in limits(item)]
 
     targets = set()
+    verified = []
     for index, suggestion in enumerate(suggestions):
-        target = suggestion.source_ids[0] if suggestion.kind == "bullet" else None
+        if len(wording) >= 21:
+            break
+        keys = set(suggestion.source_ids)
+        occupied = keys if suggestion.kind == "bullet" else {None}
+        if targets & occupied or not keys <= unchanged:
+            continue
+        rules = banned + [rule for k in keys for rule in inherited_limits(k)]
+        checked = suggestion in reviewed
+        valid = admissible if checked else supported
         if (
-            target in targets
-            or not set(suggestion.source_ids) <= unchanged
-            or not supported(
-                suggestion,
-                current,
-                banned + [rule for k in suggestion.source_ids for rule in inherited_limits(k)],
-            )
+            not valid(suggestion, current, rules)
             or scrub(suggestion.text, names) != suggestion.text
         ):
             continue
-        targets.add(target)
-        if not initial and index in approved and set(suggestion.source_ids) <= set(selected):
+        targets.update(occupied)
+        if checked:
+            verified.append(len(wording))
+        if not initial and index in approved and keys <= set(selected):
             accepted.append(len(wording))
         wording.append(suggestion.model_dump())
     if len(accepted) != len(approved):
@@ -222,25 +233,28 @@ async def save_export(
             409, "Wording or supporting evidence changed. Review the selection again."
         )
 
-    def rewritten(row, text):
-        original, *parents = row["originals"]
-        return {**row, "originals": [dict(original, claim_text=text), *parents]}
-
     if initial:
-        fitted = {k: dict(row) for k, row in rows.items() if k in unchanged}
-        for i, item in enumerate(wording):
-            suggestion = Suggestion.model_validate(item)
-            if automatic(suggestion, current):
-                auto.append(i)
-                if item["kind"] == "bullet":
-                    key = item["source_ids"][0]
-                    fitted[key] = rewritten(current[key], item["text"])
+        auto = [
+            i
+            for i, item in enumerate(wording)
+            if i in verified or automatic(Suggestion.model_validate(item), current)
+        ]
         omissions = {}
-        intro = next((wording[i] for i in auto if wording[i]["kind"] == "summary"), None)
         try:
-            selected = fit(model_ids, fitted, header, omissions=omissions, summary_option=intro)
+            selected, page, fitted = assemble(
+                model_ids,
+                {k: r for k, r in rows.items() if k in unchanged},
+                [wording[i] for i in auto],
+                header,
+                omissions,
+                job.extracted_json or {},
+                aliases,
+            )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
+        for key in model_ids:
+            if key not in fitted and key not in selected:
+                current[key]["omission"] = omissions.get(key, "Combined bullet omitted")
         for key, row in fitted.items():
             current[key]["reason"] = row.get("reason")
             if key in selected and key not in model_ids:
@@ -257,8 +271,7 @@ async def save_export(
             if set(wording[i]["source_ids"]) <= set(selected)
             and (
                 wording[i]["kind"] != "summary"
-                or print_height([fitted[k] for k in selected], header, wording[i]["text"])
-                <= PRINT_LIMIT
+                or print_height(page, header, wording[i]["text"]) <= PRINT_LIMIT
             )
         ]
     display = {key: current[key] for key in selected}
@@ -269,6 +282,8 @@ async def save_export(
         else:
             key = item["source_ids"][0]
             display[key] = rewritten(current[key], item["text"])
+            for folded in item["source_ids"][1:]:
+                del display[folded]
     output = list(display.values())
     if initial:
         diagnostics["estimated_points"] = round(print_height(output, header, summary))
@@ -299,6 +314,7 @@ async def save_export(
             validation_report_json={
                 "choices": list(current.values()),
                 "suggestions": wording,
+                "reviewed_indices": verified,
                 "rejected_suggestions": (
                     diagnostics["proposed"] + diagnostics["local"] if initial else len(suggestions)
                 )
@@ -329,7 +345,8 @@ async def tailor(
 ):
     uid = user.id
     job = await owned_job(db, uid, job_id)
-    rows, contacts, default, names, banned, _, _, aliases = await library(db, uid)
+    memory = {}
+    rows, contacts, default, names, banned, _, _, aliases = await library(db, uid, memory=memory)
     if default and default not in contacts:
         raise HTTPException(
             409, "Review your default contact details in Job Preferences before building."
@@ -357,16 +374,33 @@ async def tailor(
             "Confirm an experience bullet and its headings in Experience. "
             "Check your source selection and remove contact details from bullets.",
         )
-    prompt = load_prompt("tailor_resume", "v6")
-    messages = prompt.render_messages(job=safe_json(job_data), claims=safe_json(outbound))
+    header = ContactHeaderSchema.model_validate(contacts.get(default, {}))
+    prompt = load_prompt("tailor_resume", "v7")
+    messages = prompt.render_messages(
+        job=safe_json(job_data),
+        claims=safe_json(outbound),
+        budget=round(PRINT_LIMIT - print_height([], header)),
+    )
+
+    def inherited_rules(evidence_rows):
+        return {
+            k: tuple(rule for c in ancestry(evidence_rows[k], evidence_rows) for rule in limits(c))
+            for k in rows
+            if k in evidence_rows
+        }
+
+    # Snapshot values, not ORM objects refreshed in place during consent checks.
+    restrictions = inherited_rules(memory)
 
     async def still_allowed():
-        current, _, _, current_names, current_banned, *_ = await library(db, uid)
+        fresh = {}
+        current, _, _, current_names, current_banned, *_ = await library(db, uid, memory=fresh)
         await db.commit()
         return (
             names == current_names
             and banned == current_banned
             and current.keys() == rows.keys()
+            and inherited_rules(fresh) == restrictions
             and all(current[k]["originals"] == rows[k]["originals"] for k in rows)
         )
 
@@ -392,6 +426,94 @@ async def tailor(
     ids = result.parsed.selected_claim_ids
     if not set(ids) <= {item["id"] for item in outbound}:
         raise HTTPException(409, "The model selected unavailable evidence. Retry the build.")
+    try:
+        validate(ids, rows)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    reviewed = []
+    audit = {"composed": result.parsed.proposal_count, "ranked": len(ids), "review": "no_draft"}
+    draft = []
+    excerpts = []
+    used = set()
+    for item in result.parsed.composition:
+        keys = set(item.source_ids)
+        occupied = keys if item.kind == "bullet" else {None}
+        if used & occupied or not keys <= set(ids):
+            continue
+        rules = banned + [
+            rule for k in keys for c in ancestry(memory[k], memory) for rule in limits(c)
+        ]
+        if admissible(item, rows, rules) and scrub(item.text, names) == item.text:
+            draft.append(item)
+            used.update(occupied)
+        elif (
+            optional_excerpt(item, rows)
+            and supported(item, rows, rules)
+            and scrub(item.text, names) == item.text
+        ):
+            excerpts.append(item)
+    audit["locally_filtered"] = audit["composed"] - len(draft) - len(excerpts)
+    audit["proposed"] = len(result.parsed.suggestions)
+    if "composition" in result.parsed.model_fields_set:
+        review_prompt = load_prompt("review_resume")
+        edits = [s.model_dump() for s in draft]
+        provisional, page, _ = assemble(ids, rows, edits, header, {}, requirements, aliases)
+        intro = next(
+            (
+                s.text
+                for s in draft
+                if s.kind == "summary"
+                and set(s.source_ids) <= set(provisional)
+                and print_height(page, header, s.text) <= PRINT_LIMIT
+            ),
+            None,
+        )
+        sent = {item["id"] for item in outbound}
+        # Preserve the original provider boundary. Education, contact data,
+        # unsent local additions and their headings stay on this server.
+        preview, _ = render([r for r in page if r["id"] in sent], ContactHeaderSchema(), intro)
+        try:
+            review = (
+                await client.complete_structured(
+                    user_id=uid,
+                    slot="deep",
+                    task_type=review_prompt.task_type,
+                    messages=review_prompt.render_messages(
+                        job=safe_json(job_data),
+                        claims=safe_json(outbound),
+                        draft=safe_json(edits),
+                        page=safe_json(preview),
+                    ),
+                    response_schema=Review,
+                    still_allowed=still_allowed,
+                    model=settings.llm_deep_model,
+                    prompt_version=review_prompt.version,
+                    prompt_hash=review_prompt.prompt_hash,
+                )
+            ).parsed
+        except PlanError as exc:
+            audit["review"] = "budget" if exc.status_code == 429 else "unavailable"
+        except LLMError as exc:
+            if exc.error_code == "evidence_changed":
+                raise HTTPException(409, "Evidence changed. Build the resume again.") from exc
+            audit["review"] = "budget" if isinstance(exc, BudgetExceededError) else "unavailable"
+        else:
+            reviewed = [s for i, s in enumerate(draft) if i in review.supported_indices]
+            promoted = [
+                k
+                for k in dict.fromkeys(review.promote_ids)
+                if k in sent and section(rows[k]) in ("experience", "skill", "highlights")
+            ]
+            for k in promoted:
+                rows[k]["promoted"] = True
+                rows[k]["reason"] = "Added coverage after draft review"
+            ids = list(dict.fromkeys([ids[0], *promoted, *ids]))
+            audit.update(
+                review="complete",
+                promoted=len(promoted),
+                review_gaps=review.gaps,
+                supported=len(reviewed),
+            )
     return await save_export(
         db,
         uid,
@@ -401,8 +523,10 @@ async def tailor(
         default,
         prompt.prompt_hash,
         prompt_version=prompt.version,
-        suggestions=result.parsed.suggestions,
+        suggestions=[*result.parsed.suggestions, *excerpts],
         outbound=outbound,
+        reviewed=reviewed,
+        audit=audit,
         follow_ups=[q for q in result.parsed.follow_ups if q.source_id in ids],
     )
 
@@ -453,7 +577,7 @@ async def export_variant(
     db: AsyncSession = Depends(get_db),
 ):
     version = previous.tailoring_plan_json.get("prompt_version")
-    if version not in ("v4", "v5", "v6"):
+    if version not in ("v4", "v5", "v6", "v7"):
         raise HTTPException(409, "Build a new resume to edit this selection.")
     rows = {r["id"]: r for r in previous.validation_report_json["choices"]}
     return await save_export(
@@ -475,4 +599,8 @@ async def export_variant(
             for q in previous.validation_report_json.get("follow_ups", [])
         ],
         approved=body.approved_suggestions,
+        reviewed=[
+            Suggestion.model_validate(previous.validation_report_json["suggestions"][i])
+            for i in previous.validation_report_json.get("reviewed_indices", [])
+        ],
     )

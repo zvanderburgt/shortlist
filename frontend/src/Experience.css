@@ -58,3 +58,194 @@
     gap: 0.35rem;
   }
 }
+
+.experience-section {
+  gap: 1rem;
+  color: #172b25;
+}
+.experience-section > h3 {
+  color: var(--green);
+  border-bottom: 2px solid var(--green);
+  padding-bottom: 0.55rem;
+}
+.experience-section > div {
+  min-width: 0;
+  gap: 0.7rem;
+}
+.experience-section > div + div {
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+.claim-group {
+  border-top: none;
+}
+.resume-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  border-radius: 0.5rem;
+  padding: 0.12rem 0.4rem;
+  font-size: 0.94rem;
+  line-height: 1.55;
+  color: inherit;
+}
+.resume-line:hover,
+.resume-line:focus-within {
+  background: #f2f7f4;
+  text-decoration: none;
+}
+.resume-heading {
+  margin: 0;
+  padding-block: 0.4rem;
+  align-items: center;
+}
+.resume-heading > svg {
+  color: var(--muted);
+}
+.claim-group[open] > .resume-heading > svg {
+  transform: rotate(180deg);
+}
+.claim-group > .resume-heading button svg {
+  transform: none;
+}
+.resume-copy,
+.resume-identity {
+  flex: 1;
+  min-width: 0;
+}
+.resume-line .resume-text {
+  display: block;
+  min-height: 2rem;
+  padding: 0.22rem 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: none;
+  text-align: left;
+  border-radius: 0.2rem;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  cursor: text;
+}
+.resume-line .resume-text:enabled:hover {
+  text-decoration: underline dotted var(--green);
+  text-underline-offset: 0.25rem;
+}
+.resume-line .resume-title {
+  font:
+    750 1.16rem/1.35 "Manrope Variable",
+    sans-serif;
+  letter-spacing: -0.025em;
+}
+.experience-project .resume-title {
+  font-size: 1rem;
+}
+.resume-line .resume-employer,
+.resume-line .resume-dates {
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-weight: 500;
+  min-height: 1.5rem;
+  padding: 0;
+}
+.resume-line .resume-dates {
+  max-width: 32%;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  order: 2;
+}
+.resume-bullets {
+  padding-left: 1.75rem;
+  margin: 0.2rem 0 0;
+  list-style: disc;
+}
+.resume-bullets li::marker {
+  color: var(--green);
+}
+.resume-bullets li {
+  padding: 0;
+}
+.resume-draft {
+  color: #8a5013;
+  font-size: 0.75rem;
+  font-weight: 550;
+}
+.resume-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.resume-actions button {
+  width: 2rem;
+  min-height: 2rem;
+  padding: 0;
+  background: transparent;
+  color: var(--green);
+  border-radius: 0.4rem;
+}
+.resume-actions button.danger-text {
+  color: #a32c28;
+}
+.resume-actions button:enabled:hover {
+  background: #dcece3;
+}
+.resume-actions button.danger-text:enabled:hover {
+  background: #fce8e6;
+}
+.resume-actions svg {
+  width: 1rem;
+  height: 1rem;
+}
+.resume-action-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.resume-line .resume-toggle {
+  display: none;
+}
+.resume-meta {
+  background: #f5f8f6;
+  border-radius: 0.6rem;
+  padding: 0.85rem;
+  gap: 0.5rem;
+  margin-block: 0.35rem;
+}
+@media (min-width: 701px) and (hover: hover) and (pointer: fine) {
+  .resume-line:not(:hover):not(:focus-within) .resume-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+@media (max-width: 700px), (pointer: coarse) {
+  .resume-line {
+    flex-wrap: wrap;
+    gap: 0.25rem;
+  }
+  .resume-line .resume-dates {
+    order: 0;
+  }
+  .resume-line .resume-toggle {
+    display: flex;
+    background: transparent;
+    color: var(--green);
+    padding: 0;
+    width: 44px;
+  }
+  .resume-toggle[aria-expanded="false"] + .resume-actions {
+    display: none;
+  }
+  .resume-actions {
+    flex-basis: 100%;
+  }
+  .resume-actions button {
+    width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  .resume-line .resume-text {
+    min-height: 2.4rem;
+  }
+}

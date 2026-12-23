@@ -39,3 +39,18 @@ blind quality score.
 ```bash
 uv run python -m pytest tests/test_variants.py tests/test_experience_variants.py tests/test_resume_print.py
 ```
+
+
+## Phase 5 composition check
+
+Use the same blinded rubric on the initial v7 download. Record both request
+outcomes, the number of proposed edits, local filters, supported edits,
+prioritized entries and applied edits. A review fallback is a separate result
+from a completed two-pass run. Compare each rendered sentence to its cited
+sources, including all originals collapsed into a single bullet. Check whether
+the summary fits without displacing relevant career history, and whether older
+temporary positions add evidence missing from recent work.
+
+The offline checks in `backend/tests/test_composition.py` exercise the provider
+boundary, combined bullets, review failures, reversions and coverage changes
+with fixed model responses. Use actual provider outputs for judging writing.

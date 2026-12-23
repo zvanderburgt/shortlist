@@ -26,6 +26,7 @@ from app.resume.schemas import (
     ClaimUpdateRequest,
     ClaimVerifyRequest,
     ExperienceEntry,
+    ExperienceHeader,
     ExperienceResult,
     SourceDocumentSummary,
 )
@@ -246,6 +247,56 @@ async def delete_together(db, owner, claims):
     for claim in claims:
         await db.delete(claim)
     await db.commit()
+
+
+@router.patch("/experience/header", response_model=list[ClaimResponse])
+async def edit_experience_header(
+    body: ExperienceHeader,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Update shared context atomically, preserving nested projects' own dates."""
+    claims = await selected_claims(db, user.id, body)
+    by_id = {c.id: c for c in claims}
+    heading = by_id.get(body.heading_id)
+    if body.heading_id is not None:
+        if not heading or heading.kind != "heading" or not body.title:
+            raise HTTPException(422, "Select a heading and supply its title.")
+        parents = {c.id for c in claims if c.parent_id == heading.id and c.kind == "heading"}
+        parents.add(heading.id)
+        if any(c != heading and c.parent_id not in parents for c in claims):
+            raise HTTPException(422, "Select only this heading and its details.")
+    elif any(
+        c.kind == "heading"
+        or c.parent_id
+        or (c.category, c.employer_or_context, c.date_range)
+        != (claims[0].category, claims[0].employer_or_context, claims[0].date_range)
+        for c in claims
+    ):
+        raise HTTPException(422, "Select details from one experience.")
+    old = (heading or claims[0]).employer_or_context
+    now = datetime.now(UTC)
+    changed = []
+    for c in claims:
+        context = body.employer_or_context + c.employer_or_context[len(old) :]
+        if len(context) > 255:
+            raise HTTPException(422, "Shorten the employer or project name.")
+        dates = (body.date_range or None) if c.employer_or_context == old else c.date_range
+        title = body.title if c == heading else c.claim_text
+        if (context, dates, title) == (c.employer_or_context, c.date_range, c.claim_text):
+            continue
+        c.original_text = c.original_text or c.claim_text
+        c.employer_or_context, c.date_range, c.claim_text = context, dates, title
+        c.verified_by_user = False
+        c.updated_at, c.provenance, c.as_of = now, "owner_correction", now.date()
+        changed.append(c)
+    await db.flush()
+    for c in changed:
+        if c.kind == "heading":
+            await _validate_links(db, c)
+    reviews = await claim_reviews(db, user.id, changed)
+    await db.commit()
+    return reviews
 
 
 @router.post("/delete-bulk", status_code=204)

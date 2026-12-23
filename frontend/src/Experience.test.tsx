@@ -120,11 +120,17 @@ it("keeps role context when filtered and confirms only that project's drafts", a
     "/api/claims/verify-bulk": { claims: [] },
   });
   await user.click(screen.getByLabelText(/Needs review/));
-  expect(screen.getByText("Lake · Developer")).toBeTruthy();
+  expect(screen.getByText("Lake")).toBeTruthy();
+  expect(screen.getByText(role.claim_text)).toBeTruthy();
   const group = within(
     screen.getByText(project.claim_text).closest("details")!,
   );
   expect(group.getByText(stack.claim_text)).toBeTruthy();
+  await user.click(
+    within(group.getByText(stack.claim_text).closest("li")!).getByTitle(
+      "Sources and use limits",
+    ),
+  );
   expect(group.getByText("repository · as of 2025-10-01")).toBeTruthy();
   await user.click(group.getByText("Confirm all (2)"));
   expect(calls[0].body).toMatchObject({
@@ -160,6 +166,7 @@ it("requires excerpt selection and explicit confirmation before saving support",
       { ...role, id: "fact", kind: "bullet", claim_text: text },
     ],
   });
+  await user.click(screen.getByTitle("Sources and use limits"));
   await user.click(screen.getByText("Attach documents"));
   await user.type(screen.getByLabelText("Or paste project notes"), text);
   await user.click(screen.getByText("Check for sensitive details"));
@@ -181,6 +188,7 @@ it("requires excerpt selection and explicit confirmation before saving support",
 
 it("reviews multiple facts locally before one scoped confirmation", async () => {
   const { user, calls } = setup([role], { "/api/claims/role/answers": [role] });
+  await user.click(screen.getByTitle("Sources and use limits"));
   await user.click(screen.getByText("Strengthen this role"));
   await user.type(
     screen.getByLabelText(/personally responsible/),
@@ -214,4 +222,63 @@ it("adds a missing stack under its project as a draft", async () => {
     employer_or_context: project.employer_or_context,
     verified_by_user: false,
   });
+});
+
+it("edits a bullet in place without rewriting its context or dates", async () => {
+  const { user, calls } = setup([role, project, stack], {
+    "/api/claims/stack": stack,
+  });
+  await user.click(screen.getByText(stack.claim_text));
+  const field = screen.getByLabelText("Experience or skill");
+  expect(document.activeElement).toBe(field);
+  expect(field.closest("li")).toBeTruthy();
+  await user.type(field, ", TypeScript");
+  await user.click(screen.getByText("Save & confirm"));
+  expect(calls[0]).toEqual({
+    path: "/api/claims/stack",
+    body: { claim_text: "Stack: React, TypeScript", verified_by_user: true },
+  });
+});
+
+it("edits shared dates across a manual job without merging separate tenures", async () => {
+  const first = {
+    ...role,
+    kind: "bullet" as const,
+    employer_or_context: "Lake — Developer",
+    claim_text: "Built APIs",
+  };
+  const second = { ...first, id: "two", claim_text: "Reviewed designs" };
+  const earlier = { ...first, id: "three", date_range: "2020" };
+  const { user, calls } = setup([first, second, earlier], {
+    "/api/claims/experience/header": [],
+  });
+  await user.click(screen.getByText("2024 – Present"));
+  const field = screen.getByLabelText("Date range");
+  expect(document.activeElement).toBe(field);
+  await user.clear(field);
+  await user.type(field, "2023 – Present");
+  await user.click(screen.getByText("Save header"));
+  expect(calls[0].body).toMatchObject({
+    claim_ids: [first.id, second.id],
+    employer_or_context: "Lake — Developer",
+    date_range: "2023 – Present",
+  });
+});
+
+it("includes visible nested projects in the role deletion preview", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+  const { user, calls } = setup([role, project, stack], {});
+  await user.click(screen.getByTitle("Delete group (3)"));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(project.claim_text)).toBeTruthy();
+  expect(dialog.getByText(stack.claim_text)).toBeTruthy();
+  await user.click(dialog.getByText("Cancel"));
+  expect(calls).toHaveLength(0);
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });

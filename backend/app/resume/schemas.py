@@ -262,6 +262,14 @@ class ClaimSelection(BaseModel):
     updated_at: dict[str, datetime] | None = None
 
 
+class ExperienceHeader(ClaimSelection):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    heading_id: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=4000)
+    employer_or_context: str = Field(min_length=1, max_length=255)
+    date_range: str | None = Field(default=None, max_length=100)
+
+
 class ClaimBulkVerifyRequest(ClaimSelection):
     verified: bool = True
 

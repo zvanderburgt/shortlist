@@ -1431,18 +1431,34 @@ and save locally. The latest approved header from a confirmed source is used by
 default. You can override it in Job Preferences. Existing uploads need this
 one-time approval. Editing only the header preserves text confirmation.
 
-**Build resume** uses the Deep model and can incur provider charges. It receives
-the scrubbed posting and a bounded set of relevant verified experience and skill
-records. Check unusual identifiers before confirming uploads. The model ranks
-records and may propose a short summary, condensed bullets and up to three
-project questions. The first export applies conservative, reproducible edits
-such as removing filler and correcting common verb forms. A short introduction
-may use a verified role title and a matching skill list when space allows.
-Other wording requires review. Under **Review selection**, compare each edit
-with its sources. Uncheck **Keep automatic edit** to restore the original, or
-approve additional accurate suggestions. Save a new version before downloading
-the changes. The server rechecks source availability, vocabulary, numbers and
-privacy. Always check meaning, units, ownership and qualifiers.
+**Build resume** uses the Deep model for composition and a separate review.
+Both requests can incur provider charges. The first receives a scrubbed posting,
+a bounded set of verified records and an estimated space budget. It ranks the
+records, drafts a summary and bullets, and can propose up to three project
+questions. Check unusual identifiers before confirming uploads.
+
+Shortlist screens new prose for source references, privacy, scope, vocabulary,
+quantities and ownership limits. A second request checks the screened draft
+against its citations and the posting. It sees the same provider-eligible
+records, the proposed edits and a provisional page without your local contact
+header or local-only records. It can prioritize up to three overlooked entries
+and flag gaps. These requests use the same model. Agreement cannot establish
+factual accuracy. Check meaning, units, attribution and ownership before sharing.
+
+Automatic edits keep each action with its subject, object and measurements.
+Shortlist accepts narrow changes such as “Developed APIs in Python” to “Built
+Python APIs”. A generated summary can use a job title from the cited role.
+When a suggestion keeps just the first of two independent actions, Shortlist
+can offer it for manual approval. These checks can reject accurate paraphrases.
+The original evidence remains available in **Review selection**.
+
+The first download can include reviewed paraphrases, combined bullets from the
+same project or role, and conservative local edits. If the review fails or
+exceeds the remaining budget, Shortlist falls back to source wording and local
+edits. Changed evidence can require rebuilding. Under **Review selection**,
+compare each edit with the cited originals. Uncheck **Keep automatic edit** to
+restore the original wording. Reverting a combined bullet restores its separate
+sources. Save a new version to update downloads and check the print preview.
 
 **Generation report** explains the initial selection. The model ranks a bounded
 subset of eligible evidence. Local layout can restore relevant earlier roles
@@ -1495,11 +1511,11 @@ curl -fsS "$api/jobs/$id/variants" | jq .
 curl -fsS "$api/variants/$variant" | jq .validation_report_json.choices
 ~~~
 
-For v5 and v6, include `approved_suggestions` as zero-based indices into that version’s
+For v5 through v7, include `approved_suggestions` as zero-based indices into that version’s
 `validation_report_json.suggestions`. Omission restores original wording.
-To retain automatic edits from an initial v6 export, include the desired indices
+To retain automatic edits from an initial v6 or v7 export, include the desired indices
 from `validation_report_json.automatic_suggestions` in that same array.
-To revise a v4, v5 or v6 export locally, POST a JSON object containing an ordered
+To revise a v4 through v7 export locally, POST a JSON object containing an ordered
 `selected_claim_ids` array and optional `contact_source_doc_id` to
 `/api/variants/{variant_id}/render`. Omitting the header produces a contact-free
 copy. Use the IDs from the saved choices. Include an experience bullet for each

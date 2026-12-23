@@ -152,6 +152,14 @@ export function Tailor({
   const pending = questions.some(({ source_id, topic }) =>
     Boolean(answers[source_id + ":" + topic]),
   );
+  const combined = new Map<string, string[]>();
+  const folded = new Set<string>();
+  for (const index of applicable) {
+    const s = suggestions[index];
+    if (s.kind !== "bullet" || s.source_ids.length === 1) continue;
+    combined.set(s.source_ids[0], s.source_ids);
+    s.source_ids.slice(1).forEach((id) => folded.add(id));
+  }
   const selected = ids.map((id) => byId.get(id)!);
   const supported = new Set(selected.flatMap((c) => c.supports));
   const ordered = [...selected, ...choices.filter((c) => !ids.includes(c.id))];
@@ -166,9 +174,11 @@ export function Tailor({
     );
   }
   function move(i: number, other: number) {
-    const next = [...ids];
-    [next[i], next[other]] = [next[other], next[i]];
-    select(next);
+    const visible = ids.filter((id) => !folded.has(id));
+    const swapped = visible.map((id) =>
+      id === ids[i] ? ids[other] : id === ids[other] ? ids[i] : id,
+    );
+    select(swapped.flatMap((id) => combined.get(id) ?? [id]));
   }
   useUnsaved(dirty || pending);
   useEffect(
@@ -271,7 +281,7 @@ export function Tailor({
           <>
             <p>
               {verified
-                ? "The deep model ranks verified evidence and suggests wording. Conservative edits apply automatically. You can undo them or review other suggestions. Contact details stay local."
+                ? "The Deep model writes a draft from verified evidence. A second request checks new wording and job coverage. Both can incur charges. Check applied edits before sharing. Contact details stay local."
                 : "Confirm an experience bullet in Experience to build a resume."}
             </p>
             {verified &&
@@ -359,6 +369,16 @@ export function Tailor({
           <p>
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
+          {generation?.review && generation.review !== "complete" && (
+            <p className="warning">
+              {generation.review === "budget"
+                ? "The draft review reached your usage limit."
+                : generation.review === "unavailable"
+                  ? "The draft review was unavailable."
+                  : "No new draft wording passed the initial checks."}{" "}
+              This version uses source wording and conservative edits.
+            </p>
+          )}
           {generation && (
             <details className="card">
               <summary>
@@ -380,6 +400,25 @@ export function Tailor({
                 superseded · {report?.automatic_suggestions?.length ?? 0}{" "}
                 applied automatically
               </p>
+              {generation.review && (
+                <p>
+                  {generation.composed} draft edits ·{" "}
+                  {generation.locally_filtered} filtered before review
+                  {generation.review === "complete" && (
+                    <>
+                      {" "}
+                      · {generation.supported} supported by review ·{" "}
+                      {generation.promoted} entries prioritized
+                    </>
+                  )}
+                </p>
+              )}
+              {!!generation.review_gaps?.length && (
+                <p>
+                  Check these possible gaps in the draft against the saved
+                  version · {generation.review_gaps.join(", ")}
+                </p>
+              )}
               <p>
                 Estimated page use · {generation.estimated_points} of{" "}
                 {generation.limit_points} pt
@@ -512,8 +551,16 @@ export function Tailor({
                               <strong>
                                 {s.kind === "summary"
                                   ? "Professional summary"
-                                  : "Condensed bullet"}
+                                  : s.source_ids.length > 1
+                                    ? "Combined bullet"
+                                    : "Condensed bullet"}
                               </strong>
+                              {report.reviewed_indices?.includes(i) && (
+                                <small>
+                                  Checked by the model against the cited
+                                  evidence. Verify meaning and ownership.
+                                </small>
+                              )}
                               {s.source_ids.map((id) => {
                                 const c = byId.get(id)!.originals[0];
                                 return (
@@ -591,6 +638,7 @@ export function Tailor({
                           const checked = i < ids.length;
                           const stack = c.kind === "stack";
                           const siblings = selected.flatMap((row, index) =>
+                            !folded.has(row.id) &&
                             row.group === group &&
                             row.originals[0].kind !== "stack"
                               ? [index]
@@ -614,36 +662,45 @@ export function Tailor({
                                   ...parents.map((p) => p.claim_text),
                                   c.date_range,
                                   doc ? docName(doc) : "Verified entry",
-                                  reason,
+                                  folded.has(id)
+                                    ? "Combined with another bullet"
+                                    : reason === "Combined with another bullet"
+                                      ? null
+                                      : reason,
                                   !checked && omission,
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")}
                               </small>
-                              {checked && !stack && siblings.length > 1 && (
-                                <div className="row">
-                                  <button
-                                    className="secondary"
-                                    disabled={position === 0}
-                                    aria-label={"Move up " + c.claim_text}
-                                    onClick={() =>
-                                      move(i, siblings[position - 1])
-                                    }
-                                  >
-                                    ↑
-                                  </button>
-                                  <button
-                                    className="secondary"
-                                    disabled={position === siblings.length - 1}
-                                    aria-label={"Move down " + c.claim_text}
-                                    onClick={() =>
-                                      move(i, siblings[position + 1])
-                                    }
-                                  >
-                                    ↓
-                                  </button>
-                                </div>
-                              )}
+                              {checked &&
+                                !stack &&
+                                position >= 0 &&
+                                siblings.length > 1 && (
+                                  <div className="row">
+                                    <button
+                                      className="secondary"
+                                      disabled={position === 0}
+                                      aria-label={"Move up " + c.claim_text}
+                                      onClick={() =>
+                                        move(i, siblings[position - 1])
+                                      }
+                                    >
+                                      ↑
+                                    </button>
+                                    <button
+                                      className="secondary"
+                                      disabled={
+                                        position === siblings.length - 1
+                                      }
+                                      aria-label={"Move down " + c.claim_text}
+                                      onClick={() =>
+                                        move(i, siblings[position + 1])
+                                      }
+                                    >
+                                      ↓
+                                    </button>
+                                  </div>
+                                )}
                             </div>
                           );
                         },

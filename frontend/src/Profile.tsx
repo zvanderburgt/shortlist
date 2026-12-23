@@ -9,6 +9,10 @@ import {
   BadgeCheck,
   ChevronDown,
   Trash2,
+  Pencil,
+  Undo2,
+  Ellipsis,
+  CheckCheck,
 } from "lucide-react";
 import {
   api,
@@ -1211,6 +1215,21 @@ function Claims({
     });
   }
   const [editing, edit] = useState<Claim | null>();
+  const [header, setHeader] = useState<{
+    key: string;
+    field: string;
+    items: Claim[];
+  }>();
+  const [expanded, setExpanded] = useState<string>();
+  const [textOnly, setTextOnly] = useState(false);
+  const [actionsFor, setActionsFor] = useState<string>();
+  const busy = adding || editing !== undefined;
+  function closeEditor() {
+    setTextOnly(false);
+    setHeader(undefined);
+    edit(undefined);
+    setRelated(undefined);
+  }
   const [related, setRelated] = useState<Claim>();
   const editor = useRef<HTMLFormElement>(null);
   const [unsaved, markUnsaved] = useState(false);
@@ -1267,7 +1286,15 @@ function Claims({
   }
   useLayoutEffect(() => {
     markUnsaved(false);
-    if (editing !== undefined) editor.current?.querySelector("input")?.focus();
+    if (editing !== undefined) {
+      const name =
+        header?.field ||
+        (textOnly && "claim_text") ||
+        (editing === null && related ? "claim_text" : "employer_or_context");
+      editor.current
+        ?.querySelector<HTMLElement>('[name="' + name + '"]')
+        ?.focus();
+    }
   }, [editing]);
   const [onlyDrafts, filter] = useState(false);
   const [showCopies, toggleCopies] = useState(false);
@@ -1324,6 +1351,17 @@ function Claims({
       />
     );
   type Group = { label: string; heading?: Claim; claims: Claim[] };
+  const groupLabel = (c: Claim) =>
+    c.provenance === "owner_correction"
+      ? c.employer_or_context
+      : c.review_group || c.employer_or_context;
+  const groupKey = (c: Claim) =>
+    JSON.stringify([
+      c.category,
+      groupLabel(c),
+      c.employer_or_context,
+      c.date_range ?? null,
+    ]);
   const resume = sections.map(() => new Map<string, Map<string, Group>>());
   for (const c of visible) {
     if (onlyDrafts && c.verified_by_user) continue;
@@ -1340,9 +1378,8 @@ function Claims({
           >
         )[category] ?? 5
       ];
-    const label =
-      heading?.employer_or_context || c.review_group || c.employer_or_context;
-    const key = heading?.id ?? "legacy:" + label;
+    const label = heading?.employer_or_context || groupLabel(c);
+    const key = heading?.id ?? groupKey(c);
     const root = role?.id ?? key;
     if (!section.has(root)) section.set(root, new Map());
     const groups = section.get(root)!;
@@ -1351,6 +1388,108 @@ function Claims({
     if (c === heading) items.unshift(c);
     else items.push(c);
   }
+  const detailEditor = editing !== undefined && (
+    <form
+      className="stack inset"
+      ref={editor}
+      onChange={() => markUnsaved(true)}
+      key={editing?.id ?? "new"}
+      onSubmit={(e) => {
+        e.preventDefault();
+        const f = Object.fromEntries(new FormData(e.currentTarget));
+        const confirm =
+          (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") ===
+          "confirm";
+        run("Saving detail", async () => {
+          const result = await api<Claim>(
+            "/claims" + (editing ? "/" + editing.id : ""),
+            {
+              ...f,
+              ...(!editing &&
+                related?.kind === "heading" && { parent_id: related.id }),
+              ...(!textOnly && { date_range: f.date_range || null }),
+              verified_by_user: confirm,
+            },
+            editing ? "PATCH" : "POST",
+          );
+          patch({
+            claims: editing
+              ? data.claims.map((c) => (c.id === result.id ? result : c))
+              : [result, ...data.claims],
+          });
+          closeEditor();
+        });
+      }}
+    >
+      {!editing && related && (
+        <label>
+          Detail for{" "}
+          {related.kind === "heading"
+            ? related.claim_text
+            : related.employer_or_context}
+          <select name="kind">
+            <option value="bullet">Accomplishment</option>
+            {related.category === "project" && (
+              <option value="stack">Project stack</option>
+            )}
+          </select>
+        </label>
+      )}
+      {!textOnly && (
+        <>
+          {" "}
+          <label>
+            Employer or context
+            <input
+              required
+              name="employer_or_context"
+              defaultValue={(editing ?? related)?.employer_or_context}
+              readOnly={!!editing?.parent_id || (!editing && !!related)}
+            />
+          </label>
+          <div className="columns">
+            <label>
+              Category
+              <select
+                name="category"
+                defaultValue={(editing ?? related)?.category}
+              >
+                {(!editing && related
+                  ? [related.category]
+                  : ["role", "project", "skill", "education", "metric"]
+                ).map((k) => (
+                  <option key={k}>{k}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Date range
+              <input
+                name="date_range"
+                defaultValue={(editing ?? related)?.date_range ?? ""}
+                readOnly={!!editing?.parent_id || (!editing && !!related)}
+              />
+            </label>
+          </div>
+        </>
+      )}{" "}
+      <label>
+        Experience or skill
+        <textarea
+          name="claim_text"
+          required
+          defaultValue={editing?.claim_text}
+        />
+      </label>
+      <div className="end">
+        <button type="button" className="ghost" onClick={() => closeEditor()}>
+          Cancel
+        </button>
+        <button>Save for review</button>
+        {editing && <button value="confirm">Save &amp; confirm</button>}
+      </div>
+    </form>
+  );
   return (
     <div className="stack">
       <div className="spread">
@@ -1358,6 +1497,7 @@ function Claims({
           <label className="check">
             <input
               type="checkbox"
+              disabled={busy}
               checked={onlyDrafts}
               onChange={(e) => filter(e.target.checked)}
             />
@@ -1367,6 +1507,7 @@ function Claims({
             <label className="check">
               <input
                 type="checkbox"
+                disabled={busy}
                 checked={showCopies}
                 onChange={(e) => toggleCopies(e.target.checked)}
               />
@@ -1403,24 +1544,24 @@ function Claims({
           </button>
         </div>
       </div>
-      <span role="status">{notice}</span>
+      {notice && <span role="status">{notice}</span>}
       {scopes.length > 0 && !question && (
-        <button
-          className="secondary"
-          disabled={adding || editing !== undefined}
-          onClick={() => setSupport("")}
-        >
-          Import supporting documents
-        </button>
-      )}
-      {scopes.length > 0 && !question && (
-        <button
-          className="secondary"
-          disabled={adding || editing !== undefined}
-          onClick={() => strengthen(scopes)}
-        >
-          Strengthen my profile
-        </button>
+        <div className="row">
+          <button
+            className="secondary"
+            disabled={adding || editing !== undefined}
+            onClick={() => setSupport("")}
+          >
+            Import supporting documents
+          </button>
+          <button
+            className="secondary"
+            disabled={adding || editing !== undefined}
+            onClick={() => strengthen(scopes)}
+          >
+            Strengthen my profile
+          </button>
+        </div>
       )}
       {question && scope && (
         <section className="stack guided">
@@ -1487,104 +1628,7 @@ function Claims({
           }
         />
       )}
-      {editing !== undefined && (
-        <form
-          className="stack inset"
-          ref={editor}
-          onChange={() => markUnsaved(true)}
-          key={editing?.id ?? "new"}
-          onSubmit={(e) => {
-            e.preventDefault();
-            const f = Object.fromEntries(new FormData(e.currentTarget));
-            const confirm =
-              (e.nativeEvent as SubmitEvent).submitter?.getAttribute(
-                "value",
-              ) === "confirm";
-            run("Saving detail", async () => {
-              const result = await api<Claim>(
-                "/claims" + (editing ? "/" + editing.id : ""),
-                {
-                  ...f,
-                  ...(!editing && related && { parent_id: related.id }),
-                  date_range: f.date_range || null,
-                  verified_by_user: confirm,
-                },
-                editing ? "PATCH" : "POST",
-              );
-              patch({
-                claims: editing
-                  ? data.claims.map((c) => (c.id === result.id ? result : c))
-                  : [result, ...data.claims],
-              });
-              edit(undefined);
-            });
-          }}
-        >
-          {!editing && related && (
-            <label>
-              Detail for {related.claim_text}
-              <select name="kind">
-                <option value="bullet">Accomplishment</option>
-                {related.category === "project" && (
-                  <option value="stack">Project stack</option>
-                )}
-              </select>
-            </label>
-          )}
-          <label>
-            Employer or context
-            <input
-              required
-              name="employer_or_context"
-              defaultValue={(editing ?? related)?.employer_or_context}
-              readOnly={!editing && !!related}
-            />
-          </label>
-          <div className="columns">
-            <label>
-              Category
-              <select
-                name="category"
-                defaultValue={(editing ?? related)?.category}
-              >
-                {(!editing && related
-                  ? [related.category]
-                  : ["role", "project", "skill", "education", "metric"]
-                ).map((k) => (
-                  <option key={k}>{k}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Date range
-              <input
-                name="date_range"
-                defaultValue={(editing ?? related)?.date_range ?? ""}
-                readOnly={!editing && !!related}
-              />
-            </label>
-          </div>
-          <label>
-            Experience or skill
-            <textarea
-              name="claim_text"
-              required
-              defaultValue={editing?.claim_text}
-            />
-          </label>
-          <div className="end">
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => edit(undefined)}
-            >
-              Cancel
-            </button>
-            <button>Save for review</button>
-            {editing && <button value="confirm">Save &amp; confirm</button>}
-          </div>
-        </form>
-      )}
+      {editing === null && !related && detailEditor}
       {!data.claims.length && (
         <p>
           Upload a resume, describe your experience or add a detail. Confirm
@@ -1600,16 +1644,27 @@ function Claims({
                 const role = headings.get(root);
                 return (
                   <div className="stack" key={root}>
-                    {role && !groups.has(root) && (
-                      <strong>
-                        {role.employer_or_context} · {role.claim_text}
-                      </strong>
-                    )}
+                    {role &&
+                      !groups.has(root) &&
+                      renderGroup(root, root, {
+                        label: role.employer_or_context,
+                        heading: role,
+                        claims: [],
+                      })}
                     {[...groups]
                       .sort(
                         ([a], [b]) => Number(b === root) - Number(a === root),
                       )
-                      .map(([key, group]) => renderGroup(root, key, group))}
+                      .map(([key, group]) =>
+                        renderGroup(
+                          root,
+                          key,
+                          group,
+                          key === root && role && group.claims.includes(role)
+                            ? [...groups.values()].flatMap((g) => g.claims)
+                            : group.claims,
+                        ),
+                      )}
                   </div>
                 );
               })}
@@ -1636,171 +1691,363 @@ function Claims({
     </div>
   );
 
+  function action(
+    name: string,
+    icon: React.ReactNode,
+    click: () => void,
+    disabled = false,
+    danger = false,
+  ) {
+    return (
+      <button
+        type="button"
+        title={name}
+        className={danger ? "danger-text" : ""}
+        disabled={disabled}
+        onClick={click}
+      >
+        {icon}
+        <span className="resume-action-name">{name}</span>
+      </button>
+    );
+  }
+
+  function review(c: Claim) {
+    return action(
+      c.verified_by_user ? "Mark for review" : "Confirm",
+      c.verified_by_user ? <Undo2 /> : <Check />,
+      () =>
+        run("Updating confirmation", async () => {
+          update([
+            await api<Claim>("/claims/" + c.id + "/verify", {
+              verified: !c.verified_by_user,
+            }),
+          ]);
+        }),
+      busy,
+    );
+  }
+
+  function status(c: Claim) {
+    if (copies.has(c.id))
+      return <small className="resume-draft">Duplicate detail</small>;
+    if (!c.verified_by_user)
+      return <small className="resume-draft">Needs review</small>;
+    if (c.experience?.use && c.experience.use !== "resume")
+      return <small>{c.experience.use}</small>;
+    return null;
+  }
+
+  function more(c: Claim) {
+    return action("Sources and use limits", <Ellipsis />, () =>
+      setExpanded(expanded === c.id ? undefined : c.id),
+    );
+  }
+
+  function toggleActions(id: string) {
+    return (
+      <button
+        type="button"
+        className="resume-toggle"
+        aria-label="Show actions"
+        aria-expanded={actionsFor === id}
+        onClick={() => setActionsFor(actionsFor === id ? undefined : id)}
+      >
+        <Ellipsis size={18} />
+      </button>
+    );
+  }
+
+  function metadata(c: Claim) {
+    if (expanded !== c.id) return null;
+    return (
+      <div className="resume-meta stack">
+        <strong>
+          {[
+            c.category,
+            c.kind,
+            c.verified_by_user ? "Confirmed" : "Needs review",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </strong>
+        <small>
+          {[
+            sources.get(c.source_doc_id ?? ""),
+            c.provenance?.replaceAll("_", " "),
+            c.as_of && "as of " + c.as_of,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </small>
+        {scopes.includes(c) && (
+          <div className="row">
+            <button
+              className="secondary"
+              disabled={busy || !!question}
+              onClick={() => strengthen([c])}
+            >
+              Strengthen this {c.category}
+            </button>
+            <button
+              className="secondary"
+              disabled={busy || !!question}
+              onClick={() => setSupport(c.id)}
+            >
+              Attach documents
+            </button>
+          </div>
+        )}
+        <Citations claim={c} run={run} update={update} />
+        <Limits claim={c} run={run} update={update} />
+      </div>
+    );
+  }
+
   function renderGroup(
     root: string,
     key: string,
     { label, heading, claims }: Group,
+    deleteItems: Claim[] = claims,
   ) {
+    const first = heading ?? claims[0];
+    const bullets = claims.filter((c) => c !== heading);
+    const drafts = claims.filter((c) => !c.verified_by_user).length;
+    const context = first.employer_or_context;
+    const split =
+      !heading &&
+      context === label &&
+      ["role", "project"].includes(first.category)
+        ? context.indexOf(" — ")
+        : -1;
+    const title =
+      heading?.claim_text ?? (split < 0 ? label : context.slice(split + 3));
+    const employer = heading
+      ? context
+      : split < 0
+        ? ""
+        : context.slice(0, split);
+    const isHeader = header?.key === key;
+    function editHeader(field: string) {
+      const ids = new Set([first.id]);
+      if (heading) {
+        for (const c of data.claims)
+          if (c.parent_id === first.id) ids.add(c.id);
+        for (const c of data.claims)
+          if (c.parent_id && ids.has(c.parent_id)) ids.add(c.id);
+      }
+      const items = data.claims.filter((c) =>
+        heading
+          ? ids.has(c.id)
+          : !c.parent_id && c.kind !== "heading" && groupKey(c) === key,
+      );
+      setHeader({ key, field, items });
+      edit(first);
+    }
+    const visibleHeading = heading && claims.includes(heading);
     return (
       <details
         open
-        className={
-          key === root ? "claim-group" : "claim-group experience-project"
-        }
         key={key}
+        className={"claim-group" + (key === root ? "" : " experience-project")}
       >
-        <summary>
-          <span>
-            {label}
-            {heading && !claims.includes(heading) && ` · ${heading.claim_text}`}
+        <summary
+          className="resume-line resume-heading"
+          onClick={(e) => {
+            if (
+              (e.target as Element).closest("button") ||
+              isHeader ||
+              (editing && bullets.includes(editing)) ||
+              (editing === null && related === first)
+            ) {
+              e.preventDefault();
+              (e.currentTarget.parentElement as HTMLDetailsElement).open = true;
+            }
+          }}
+        >
+          <ChevronDown size={16} />
+          <span className="resume-identity">
+            <button
+              disabled={busy}
+              className="resume-text resume-title"
+              onClick={() =>
+                editHeader(
+                  heading || split >= 0 ? "title" : "employer_or_context",
+                )
+              }
+            >
+              {title}
+            </button>
+            {employer &&
+              employer !== title &&
+              !(key !== root && context.endsWith(" · " + title)) && (
+                <button
+                  disabled={busy}
+                  className="resume-text resume-employer"
+                  onClick={() => editHeader("employer_or_context")}
+                >
+                  {employer}
+                </button>
+              )}
+            {visibleHeading && status(heading)}
           </span>
-          <span>
-            {claims.length} {claims.length === 1 ? "detail" : "details"}
+          <button
+            disabled={busy}
+            className="resume-text resume-dates"
+            onClick={() => editHeader("date_range")}
+          >
+            {first.date_range || "Add dates"}
+          </button>
+          {toggleActions(key)}
+          <span className="resume-actions">
+            {["role", "project"].includes(first.category) &&
+              action(
+                "Add " + first.category + " detail",
+                <Plus />,
+                () => {
+                  setRelated(first);
+                  edit(null);
+                },
+                busy,
+              )}
+            {visibleHeading && review(heading)}
+            {drafts > 0 &&
+              action(
+                "Confirm all (" + drafts + ")",
+                <CheckCheck />,
+                () => applyGroup(claims, false),
+                busy,
+              )}
+            {deleteItems.length > 0 &&
+              action(
+                "Delete group (" + deleteItems.length + ")",
+                <Trash2 />,
+                () => setDeletion({ label, items: deleteItems }),
+                busy,
+                true,
+              )}
+            {heading && more(heading)}
           </span>
         </summary>
-        <div className="stack">
-          <div className="spread">
-            <small>Actions apply to visible details only.</small>
-            <div className="end">
-              {heading && ["project", "role"].includes(heading.category) && (
-                <button
-                  className="secondary"
-                  disabled={adding || editing !== undefined}
-                  onClick={() => {
-                    setRelated(heading);
-                    edit(null);
-                  }}
-                >
-                  Add {heading.category} detail
-                </button>
-              )}
-              <button
-                className="secondary"
-                disabled={
-                  editing !== undefined ||
-                  !claims.some((c) => !c.verified_by_user)
-                }
-                onClick={() => applyGroup(claims, false)}
-              >
-                Confirm all ({claims.filter((c) => !c.verified_by_user).length})
-              </button>
-              <button
-                className="secondary danger-text"
-                disabled={editing !== undefined}
-                onClick={() => setDeletion({ label, items: claims })}
-              >
-                <Trash2 size={15} /> Delete group ({claims.length})
-              </button>
-            </div>
-          </div>
-          {claims.map((c) => (
-            <article className="inset stack" key={c.id}>
-              <div className="spread">
-                <strong>
-                  {c.category}
-                  {c.kind && ` · ${c.kind}`} · {c.date_range || "No dates"}
-                </strong>
-                <span className="tag">
-                  {c.verified_by_user
-                    ? "Confirmed"
-                    : copies.has(c.id)
-                      ? "Duplicate detail"
-                      : "Needs review"}
-                </span>
-              </div>
-              {label !== c.employer_or_context && (
-                <small>Saved context · {c.employer_or_context}</small>
-              )}
-              {c.kind === "heading" ? (
-                <h4>{c.claim_text}</h4>
-              ) : (
-                <div>{c.claim_text}</div>
-              )}
-              {scopes.includes(c) && (
-                <button
-                  className="secondary"
-                  disabled={!!question || adding || editing !== undefined}
-                  onClick={() => strengthen([c])}
-                >
-                  Strengthen this {c.category}
-                </button>
-              )}
-              {scopes.includes(c) && (
-                <button
-                  className="secondary"
-                  disabled={!!question || adding || editing !== undefined}
-                  onClick={() => setSupport(c.id)}
-                >
-                  Attach documents
-                </button>
-              )}
-              <Citations claim={c} run={run} update={update} />
-              <Limits claim={c} run={run} update={update} />
-              {(c.provenance ||
-                c.as_of ||
-                sources.has(c.source_doc_id ?? "")) && (
-                <small>
-                  {[
-                    sources.get(c.source_doc_id ?? ""),
-                    c.provenance?.replaceAll("_", " "),
-                    c.as_of && `as of ${c.as_of}`,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </small>
-              )}
-              {c.kind === "heading" && !c.date_range && (
-                <small>
-                  When did this {c.category} start and end? Edit to add dates,
-                  or leave them open if unknown.
-                </small>
-              )}
-              {c.kind === "heading" &&
-                c.category === "project" &&
-                !data.claims.some(
-                  (item) => item.parent_id === c.id && item.kind === "stack",
-                ) && (
-                  <small>
-                    Which tools did you use on this project? Choose Add project
-                    detail to record the stack.
-                  </small>
-                )}
-              <div className="end">
-                <button
-                  aria-label={"Delete " + c.claim_text}
-                  className="secondary danger-text icon-btn"
-                  disabled={editing !== undefined}
-                  onClick={() => setDeletion({ label, items: [c] })}
-                >
-                  <Trash2 size={16} />
-                </button>
-                <button
-                  className="secondary"
-                  disabled={adding || editing !== undefined}
-                  onClick={() => edit(c)}
-                >
-                  Edit
-                </button>
-                <button
-                  onClick={() =>
-                    run("Updating confirmation", async () => {
-                      const updated = await api<Claim>(
-                        "/claims/" + c.id + "/verify",
-                        { verified: !c.verified_by_user },
-                      );
-                      patch({
-                        claims: data.claims.map((v) =>
-                          v.id === c.id ? updated : v,
+        <div>
+          {isHeader && (
+            <form
+              ref={editor}
+              className="stack inset"
+              onChange={() => markUnsaved(true)}
+              onSubmit={(e) => {
+                e.preventDefault();
+                const f = new FormData(e.currentTarget);
+                const name = String(f.get("employer_or_context")).trim();
+                run("Saving experience header", async () => {
+                  update(
+                    await api<Claim[]>(
+                      "/claims/experience/header",
+                      {
+                        claim_ids: header.items.map((c) => c.id),
+                        updated_at: Object.fromEntries(
+                          header.items.map((c) => [c.id, c.updated_at]),
                         ),
-                      });
-                    })
-                  }
-                >
-                  {c.verified_by_user ? "Mark for review" : "Confirm"}
-                </button>
+                        heading_id: heading?.id,
+                        title: heading ? f.get("title") : undefined,
+                        employer_or_context:
+                          split < 0
+                            ? name
+                            : name + " — " + String(f.get("title")).trim(),
+                        date_range: f.get("date_range") || null,
+                      },
+                      "PATCH",
+                    ),
+                  );
+                  closeEditor();
+                });
+              }}
+            >
+              <div className="columns">
+                {(heading || split >= 0) && (
+                  <label>
+                    Title
+                    <input
+                      name="title"
+                      defaultValue={title}
+                      required
+                      maxLength={4000}
+                    />
+                  </label>
+                )}
+                <label>
+                  Employer or context
+                  <input
+                    name="employer_or_context"
+                    defaultValue={split < 0 ? context : employer}
+                    required
+                    maxLength={255}
+                  />
+                </label>
+                <label>
+                  Date range
+                  <input
+                    name="date_range"
+                    defaultValue={first.date_range ?? ""}
+                    maxLength={100}
+                  />
+                </label>
               </div>
-            </article>
-          ))}
+              <small>
+                Shared changes apply to this entry and its linked details,
+                including hidden ones. Changed items return to review.
+              </small>
+              <div className="end">
+                <button type="button" className="ghost" onClick={closeEditor}>
+                  Cancel
+                </button>
+                <button>Save header</button>
+              </div>
+            </form>
+          )}
+          {heading && metadata(heading)}
+          {editing === null && related === first && detailEditor}
+          {bullets.length > 0 && (
+            <ul className="resume-bullets">
+              {bullets.map((c) => (
+                <li key={c.id}>
+                  {editing === c && !header ? (
+                    detailEditor
+                  ) : (
+                    <div className="resume-line">
+                      <div className="resume-copy">
+                        <button
+                          className="resume-text"
+                          disabled={busy}
+                          onClick={() => {
+                            setTextOnly(true);
+                            edit(c);
+                          }}
+                        >
+                          {c.claim_text}
+                        </button>
+                        {status(c)}
+                      </div>
+                      {toggleActions(c.id)}
+                      <div className="resume-actions">
+                        {review(c)}
+                        {action("Edit", <Pencil />, () => edit(c), busy)}
+                        {action(
+                          "Delete " + c.claim_text,
+                          <Trash2 />,
+                          () => setDeletion({ label, items: [c] }),
+                          busy,
+                          true,
+                        )}
+                        {more(c)}
+                      </div>
+                    </div>
+                  )}
+                  {metadata(c)}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       </details>
     );

@@ -185,8 +185,67 @@ async def test_local_additions_and_owner_scoped_group_changes(test_env):
         assert (await client.post(delete, json=selection)).status_code == 409
         assert len((await client.get("/api/claims?verified=true")).json()) == 2
         selection["updated_at"] = {c["id"]: c["updated_at"] for c in result.json()["claims"]}
+        header = {**selection, "employer_or_context": "Pine — Coordinator", "date_range": "2025"}
+        assert (await second.patch(add + "/header", json=header)).status_code == 409
+        edited = await client.patch(add + "/header", json=header)
+        assert edited.status_code == 200, edited.text
+        assert len(edited.json()) == 2
+        assert all(
+            c["employer_or_context"] == "Pine — Coordinator"
+            and c["date_range"] == "2025"
+            and not c["verified_by_user"]
+            for c in edited.json()
+        )
+        selection["updated_at"] = {c["id"]: c["updated_at"] for c in edited.json()}
         assert (await client.post(delete, json=selection)).status_code == 204
         assert (await client.get("/api/claims")).json() == [standalone]
         assert (await client.get("/api/intake/documents/" + source)).status_code == 200
         assert len((await second.get("/api/claims")).json()) == 1
         assert not router.calls
+
+
+async def test_edit_shared_header_preserves_project_dates_and_checks_versions(test_env):
+    factory, user, _, settings = test_env
+    async with _make_client_for_user(factory, user, settings) as client:
+
+        async def add(text, kind, parent=None, project=False):
+            response = await client.post(
+                "/api/claims",
+                json={
+                    "claim_text": text,
+                    "kind": kind,
+                    "parent_id": parent,
+                    "category": "project" if project else "role",
+                    "employer_or_context": "Lake · Maps" if project else "Lake",
+                    "date_range": "2024" if project else "2023–2025",
+                    "verified_by_user": True,
+                },
+            )
+            assert response.status_code == 201, response.text
+            return response.json()
+
+        role = await add("Developer", "heading")
+        bullet = await add("Built APIs", "bullet", role["id"])
+        project = await add("Maps", "heading", role["id"], True)
+        stack = await add("Stack: Python", "stack", project["id"], True)
+        rows = [role, bullet, project, stack]
+        body = {
+            "claim_ids": [c["id"] for c in rows],
+            "updated_at": {c["id"]: c["updated_at"] for c in rows},
+            "heading_id": role["id"],
+            "title": "Engineer",
+            "employer_or_context": "Pine",
+            "date_range": "2023–Present",
+        }
+        path = "/api/claims/experience/header"
+        incomplete = {**body, "claim_ids": [role["id"], bullet["id"]]}
+        assert (await client.patch(path, json=incomplete)).status_code == 409
+        response = await client.patch(path, json=body)
+        assert response.status_code == 200, response.text
+        saved = {c["id"]: c for c in response.json()}
+        assert saved[role["id"]]["claim_text"] == "Engineer"
+        assert saved[bullet["id"]]["date_range"] == "2023–Present"
+        assert saved[stack["id"]]["employer_or_context"] == "Pine · Maps"
+        assert saved[project["id"]]["date_range"] == "2024"
+        assert not any(c["verified_by_user"] for c in saved.values())
+        assert (await client.patch(path, json=body)).status_code == 409
