@@ -54,3 +54,42 @@ temporary positions add evidence missing from recent work.
 The offline checks in `backend/tests/test_composition.py` exercise the provider
 boundary, combined bullets, review failures, reversions and coverage changes
 with fixed model responses. Use actual provider outputs for judging writing.
+
+## Phases 6–8 first-download check
+
+Use the original trials and rubric above for the v8 writer and v2 reviewer.
+Keep trial A primary. For each trial, record the model settings, prompt hashes,
+provider attempts including retries and repairs, elapsed time, tokens, cost and
+review outcome. Keep fallback runs separate. Save the private coverage report
+and initial output before making any edits.
+
+- **Selection.** Compare against a frozen human rubric. Count missed posting
+  duties separately from available examples omitted by selection or lost to
+  shortening. Check that a tool mention cannot replace a demonstrated action.
+  The three small postings in `test_responsibilities.py` hold rankings and page
+  budgets fixed. They exercise the selection logic with synthetic evidence.
+- **Discovery.** Independently measure a project collection with known public
+  facts, private instructions and disputed claims. Count correct proposals,
+  false proposals, approvals and human review time. Confirm that a declined
+  preview leaves no stored facts and that withdrawing a version updates the
+  saved export warning. Use identical approved facts for both generators in B.
+- **Writing.** Audit each visible assertion against its own evidence, including
+  the title in the summary, ownership qualifiers and complete measurements.
+  Record coverage after merges, reversions and revisions separately from the
+  first download.
+- **Print.** For Letter and A4, compare measured text bounds with the estimate
+  for that paper and font. Report mean and maximum absolute error by font.
+  Check complete selectable text, one page, margins, wrapping of dates and
+  retention of the strongest project. Record estimated and render-checked
+  results separately.
+
+Run the focused checks from `backend` with Chromium installed.
+
+```bash
+uv run --with playwright --with pymupdf python -m pytest tests/test_responsibilities.py tests/test_resume_revisions.py tests/test_support.py tests/test_writing.py tests/test_composition.py tests/test_resume_print.py
+```
+
+The release target combines the three blind reviewers’ mean of at least 8.5/10
+with at least equal demonstrated coverage, complete approved sections, zero
+unsupported claims and successful Letter and A4 prints. Offline checks alone
+cannot establish that result.

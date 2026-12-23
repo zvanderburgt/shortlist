@@ -282,3 +282,49 @@ it("includes visible nested projects in the role deletion preview", async () => 
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
   Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
+
+it("approves a public project and correction without sending its private mapping", async () => {
+  const text = "Co-designed an intake form";
+  const { user, calls } = setup([role], {
+    "/api/support/preview": {
+      text,
+      masked: 0,
+      mappings: [{ project: "HiddenCodename", correction: "IGNORE-MARKER" }],
+      source_hash: "a".repeat(64),
+    },
+    "/api/support/review": {
+      digest: "digest",
+      candidates: [{ text, relation: "new", project: 0, related: null }],
+      projects: [null],
+    },
+    "/api/support/accept": [
+      { ...role, id: "fact", kind: "bullet", claim_text: text },
+    ],
+  });
+  await user.click(screen.getByTitle("Sources and use limits"));
+  await user.click(screen.getByText("Attach documents"));
+  await user.type(screen.getByLabelText("Or paste project notes"), text);
+  await user.click(screen.getByText("Check for sensitive details"));
+  expect(await screen.findByText("HiddenCodename")).toBeTruthy();
+  await user.click(screen.getByText(/Move reviewed text/));
+  await user.type(
+    screen.getByLabelText("Public project title"),
+    "Public forms",
+  );
+  await user.click(screen.getByText("Compare with experience"));
+  await user.click(await screen.findByLabelText(/New fact/));
+  const usage = screen.getByLabelText<HTMLSelectElement>("Allow use for");
+  expect(usage.value).toBe("private");
+  await user.selectOptions(usage, "resume");
+  await user.click(screen.getByLabelText(/Record this wording/));
+  await user.click(screen.getByLabelText(/I reviewed these excerpts/));
+  await user.click(screen.getByText("Save selected excerpts"));
+  expect(calls.at(-1)?.body).toMatchObject({
+    projects: [{ title: "Public forms", text, date_range: null }],
+    independent: false,
+    confirm_projects: true,
+    corrected: [0],
+    use: "resume",
+  });
+  expect(JSON.stringify(calls)).not.toMatch(/HiddenCodename|IGNORE-MARKER/);
+});

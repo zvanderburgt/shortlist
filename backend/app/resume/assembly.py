@@ -5,6 +5,7 @@ import re
 import uuid
 from types import SimpleNamespace
 
+from pdfminer.fontmetrics import FONT_METRICS
 from pydantic import (
     Field,
     PrivateAttr,
@@ -20,6 +21,7 @@ from app.resume.export import chronology, layout, section, title
 from app.resume.grouping import clean, master_experience
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import ContactHeaderSchema
+from app.resume.support import independent, relationship
 from app.resume.tailoring import ClaimId, Contract, lineage
 from app.resume.validator import prohibited
 from app.resume.writing import FollowUp, Suggestion
@@ -159,11 +161,41 @@ def eligible(claims, documents, preferences, banned, names):
     allowed = preferences.get("resume_sources")
     sources = {}
     facts = {}
+    anchors = set()
     by_id = {c.id: c for c in claims}
     for c in claims:
         doc_id = str(c.source_doc_id) if c.source_doc_id else None
+        memory = getattr(c, "experience", None) or {}
+        if not getattr(c, "verified_by_user", True) or memory.get("use", "resume") != "resume":
+            continue
+        if memory.get("support_only") and not memory.get("sources") and not independent(c):
+            continue
         if allowed is not None and (doc_id or "manual") not in allowed:
             continue
+        if memory.get("approved_role"):
+            role = by_id.get(c.parent_id)
+            document = documents.get(str(role.source_doc_id)) if role else None
+            if (
+                not role
+                or role.kind != "heading"
+                or role.category != "role"
+                or role.parent_id
+                or role.user_id != c.user_id
+                or (
+                    role.source_doc_id
+                    and (
+                        not document
+                        or not document.confirmed_at
+                        or document.user_id != role.user_id
+                    )
+                )
+                or c.kind != "heading"
+                or c.category != "project"
+                or doc_id
+                or memory.get("anchor")
+                or memory["approved_role"] != relationship(c, role)
+            ):
+                continue
         legacy_manual = not c.provenance and not doc_id and not c.kind and not c.parent_id
         if not legacy_manual and c.provenance not in ("owner", "owner_correction"):
             doc = documents.get(doc_id)
@@ -173,6 +205,9 @@ def eligible(claims, documents, preferences, banned, names):
                 sources[doc_id] = Source(doc)
             if not sources[doc_id].supports(c, by_id):
                 continue
+        # An interview answer may cite a nonprinting entry containing contact
+        # details. Keep the permission and source checks, never its private text.
+        anchors.add(c.id)
         values = [c.claim_text, c.employer_or_context, c.date_range or ""]
         if any(
             scrub(v, names) != v
@@ -203,8 +238,17 @@ def eligible(claims, documents, preferences, banned, names):
             continue
         # Owner answers can cite a verified heading without pretending to come from its file.
         anchor = (getattr(by_id[cid], "experience", None) or {}).get("anchor")
+        if anchor and (anchor not in anchors or (c["parent_id"] and anchor != c["parent_id"])):
+            continue
+        if parents and any(
+            getattr(by_id[p["id"]], "user_id", None) != getattr(by_id[cid], "user_id", None)
+            for p in parents
+        ):
+            continue
         if anchor and anchor == c["parent_id"] and c["source_doc_id"] is None:
-            if len({p["source_doc_id"] for p in parents}) > 1:
+            if len({p["source_doc_id"] for p in parents}) > 1 and not (
+                getattr(by_id[anchor], "experience", None) or {}
+            ).get("approved_role"):
                 continue
         elif any(p["source_doc_id"] != c["source_doc_id"] for p in parents):
             continue
@@ -256,6 +300,23 @@ def gap_flags(requirements, aliases, rows, display, summary):
                 status = "partially shown" if item in visible["partial"] else "not shown"
                 flags.append(f"{tier.title()} · {status} · {item}")
     return flags
+
+
+def strongest(rows):
+    """Best eligible bullet per distinct task, independent of the input limits."""
+    best = {}
+    for key, row in rows.items():
+        for task, detail in row.get("demonstrations", {}).items():
+            choice = (-detail, len(row["originals"][0]["claim_text"]), key)
+            if task not in best or choice < best[task]:
+                best[task] = choice
+    return list(dict.fromkeys(best[t][-1] for t in sorted(best, key=task_priority)))
+
+
+def task_priority(task):
+    if task.startswith("required-work-"):
+        return 0
+    return 1 if task.startswith("preferred-work-") else 2
 
 
 def candidates(rows, score, job, *, title_text=None):
@@ -310,7 +371,8 @@ def candidates(rows, score, job, *, title_text=None):
             if set(matches).intersection([c["id"], *row["supports"]])
         ]
         pool.append((rank, -overlap, row))
-    pool.sort(key=lambda x: x[:2])
+    reserved = {key: i for i, key in enumerate(strongest(rows))}
+    pool.sort(key=lambda x: (reserved.get(x[2]["id"], len(reserved)), *x[:2]))
     # Reserve capacity for each section even when the other has many matches.
     result = []
     counts = {"skill": 0, "experience": 0}
@@ -346,48 +408,87 @@ def validate(ids, rows):
         raise ValueError("Include an experience bullet for each selected stack.")
 
 
-ADVANCES = {
-    **dict.fromkeys("ilI.,:;!'|", 0.25),
-    **dict.fromkeys("frt()/-", 0.32),
-    **dict.fromkeys("mwMW@", 0.86),
-}
+# Arial and Liberation Sans closely match Helvetica's regular and bold advances.
+# pdfminer (already used for intake) gives us thousandths of an em without fonts or a browser.
+ADVANCES = (FONT_METRICS["Helvetica"][1], FONT_METRICS["Helvetica-Bold"][1])
 
 
-def wrapped(text, width, size, bold=False):
-    """Approximate Arial advances in ems, wrapping at word boundaries."""
-    limit = width / size / (1.07 if bold else 1)
+def _width(text, size, bold=False):
+    advances = ADVANCES[bold]
+    return size / 1000 * sum(advances.get(ch, 1000 if ord(ch) > 0x2FFF else 600) for ch in text)
+
+
+def wrapped(text, width, size, bold=False, *, contacts=False):
+    """Pack words, or whole contact fields separated by the header's flex gap."""
+    gap = 12 if contacts else _width(" ", size, bold)
     lines, used = 1, 0
-    for word in text.split():
-        length = sum(
-            ADVANCES.get(ch, 1.0 if ord(ch) > 0x2FFF else 0.68 if ch.isupper() else 0.54)
-            for ch in word
-        )
-        if used and used + 0.28 + length > limit:
+    for word in text if contacts else text.split():
+        length = _width(word, size, bold)
+        if used and used + gap + length > width:
             lines += 1
             used = 0
-        used += length + (0.28 if used else 0)
-        while used > limit:
-            used -= limit
-            lines += 1
+        if length > width:
+            # overflow-wrap: anywhere, including long links and identifiers.
+            for char in word:
+                advance = _width(char, size, bold)
+                if used + advance > width:
+                    lines += 1
+                    used = 0
+                used += advance
+        else:
+            used += length + (gap if used else 0)
     return lines
 
 
-def print_height(rows, header, summary=None):
-    """Points at A4 width. Match the section structure and print CSS in resume.html."""
-    name, contacts, sections = layout(rows, header, summary)
-    width = 178 * 72 / 25.4
-    height = wrapped(name, width, 21, True) * 28.14
-    if contacts:
-        height += 2 + wrapped(" · ".join(contacts), width, 10.5) * 14.07
-    for level, label, bullets in sections:
-        height += 29 if level == 2 else 7 + wrapped(label, width, 11, True) * 14.74
-        for bullet in bullets:
-            height += 2.5 + wrapped(bullet, width - 15, 10.5) * 14.07
-    return height
+def _line_count(item, width, size, bold=False):
+    if not item.dates:
+        return wrapped(item.text, width, size, bold)
+    # A date stays beside the first line of its heading, even if the label wraps.
+    dates = min(width * 0.4, _width(item.dates, 10.5))
+    return max(
+        wrapped(item.text, width - dates - 9, size, bold),
+        wrapped(item.dates, width * 0.4, 10.5),
+    )
 
 
-# Letter height minus 16 mm margins and an allowance for font substitution.
-PRINT_LIMIT = 0.96 * 247.4 * 72 / 25.4
+# Content dimensions in points after the template's 16 mm margins on all sides.
+_MARGIN = 16 * 72 / 25.4
+# Chromium rounds sheets and margins to CSS pixels before wrapping. Keep
+# the nominal vertical budget so a fractional pixel never buys another row.
+_MARGIN_PX = round(16 * 96 / 25.4)
+_PRINT_AREA = {
+    "Letter": ((8.5 * 96 - 2 * _MARGIN_PX) * 0.75, 792 - 2 * _MARGIN),
+    "A4": ((round(210 * 96 / 25.4) - 2 * _MARGIN_PX) * 0.75, 297 * 72 / 25.4 - 2 * _MARGIN),
+}
+
+
+def print_height(rows, header, summary=None, *, paper=None):
+    """Estimate text bounds in points, or the fuller page in Letter-equivalent points."""
+    name, contacts, sections = layout(rows, header, summary, split_dates=True)
+
+    def measure(width):
+        height = wrapped(name, width, 21, True) * 27
+        if contacts:
+            height += 1.5 + wrapped(contacts, width, 10.5, contacts=True) * 14.25
+        for level, label, bullets in sections:
+            if level == 2:
+                height += 6.75 + 17.25 + 0.75  # Section label and rule.
+            else:
+                height += (4.5 if level == 3 else 3) + 15 * _line_count(label, width, 11, True)
+            for i, bullet in enumerate(bullets):
+                height += (2.25 if i else 1.5) + 14.25 * _line_count(bullet, width - 15, 10.5)
+        # The outer line boxes extend slightly above and below the PDF text bounds.
+        return height - 3
+
+    if paper is not None:
+        return measure(_PRINT_AREA[paper][0])
+    return max(
+        measure(width) * _PRINT_AREA["Letter"][1] / height for width, height in _PRINT_AREA.values()
+    )
+
+
+# Reserve one unexpected line plus the outer line-box leading.
+PRINT_LIMIT = _PRINT_AREA["Letter"][1] - 18
 
 
 def repeated(left, right):
@@ -414,6 +515,99 @@ def repeated(left, right):
     )
 
 
+def _work_value(keys, rows):
+    """Count each responsibility once, keeping the most specific example."""
+    proof = {}
+    for key in keys:
+        for task, detail in rows[key].get("demonstrations", {}).items():
+            proof[task] = max(proof.get(task, 0), detail)
+    counts = [0, 0, 0]
+    for task in proof:
+        counts[task_priority(task)] += 1
+    return (*counts, sum(proof.values()))
+
+
+def _improve_projects(selected, experience, rows, header, intro, protected, omissions):
+    """Exchange a bullet or project for one or two stronger examples, pricing headings too."""
+    ranks = {k: i for i, k in enumerate(experience)}
+    options = list(dict.fromkeys([*experience, *strongest(rows)]))
+    groups = {}
+    for key in options:
+        if rows[key].get("demonstrations") and key not in selected:
+            groups.setdefault(rows[key]["group"], []).append(key)
+
+    def role(key):
+        return rows[key]["supports"][-1]
+
+    def rank(key):
+        return (not rows[key].get("promoted"), ranks.get(key, len(ranks)))
+
+    # Each pass must improve the distinct coverage or the strength of its evidence.
+    # Try the strongest remaining projects first and reprice after each exchange.
+    for group in sorted(groups.values(), key=lambda g: _work_value(g, rows), reverse=True):
+        current = _work_value(selected, rows)
+        incoming = []
+        for _ in range(min(2, len(group))):
+            key = min(
+                group,
+                key=lambda k: (
+                    tuple(-v for v in _work_value(selected + incoming + [k], rows)),
+                    rank(k),
+                    len(rows[k]["originals"][0]["claim_text"]),
+                    k,
+                ),
+            )
+            group.remove(key)
+            incoming.append(key)
+        if _work_value(selected + incoming, rows) <= current:
+            continue
+        outgoing = {}
+        for key in selected:
+            if section(rows[key]) == "experience":
+                outgoing.setdefault(rows[key]["group"], []).append(key)
+        roles = {role(k) for group_keys in outgoing.values() for k in group_keys}
+        choices = [[], *([k] for keys in outgoing.values() for k in keys)]
+        choices.extend(keys for keys in outgoing.values() if len(keys) > 1)
+        additions = [incoming]
+        if len(incoming) > 1:
+            additions.extend([k] for k in incoming)
+        best, replacement = None, None
+        for remove in choices:
+            if protected.intersection(remove):
+                continue
+            kept = [k for k in selected if k not in remove]
+            for add in additions:
+                trial = kept + add
+                value = _work_value(trial, rows)
+                if value <= current or len(trial) > 50:
+                    continue
+                if not roles <= {role(k) for k in trial if rows[k]["supports"]}:
+                    continue
+                if any(
+                    repeated(rows[k], rows[other])
+                    for i, k in enumerate(add)
+                    for other in kept + add[:i]
+                ):
+                    continue
+                height = print_height([rows[k] for k in trial], header, intro)
+                if height > PRINT_LIMIT:
+                    continue
+                priority = tuple(sorted(rank(k) for k in trial if section(rows[k]) == "experience"))
+                score = (tuple(-v for v in value), len(remove), priority, height)
+                if best is None or score < best:
+                    best, replacement = score, trial
+        if replacement:
+            for key in set(selected) - set(replacement):
+                omissions[key] = "Page limit"
+            for key in set(replacement) - set(selected):
+                omissions.pop(key, None)
+                rows[key]["reason"] = "Demonstrated responsibility"
+            selected[:] = replacement
+        else:
+            for key in incoming:
+                omissions.setdefault(key, "Page limit")
+
+
 def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
     """Balance coverage, model priority and incremental height. Stacks use remaining space."""
     validate(ids, rows)
@@ -425,7 +619,7 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
         key=lambda k: (-rows[k].get("rank", 4), chronology(rows[k]["originals"][0])),
         reverse=True,
     )
-    # A keyword in an accomplishment isn't proof of that responsibility.
+    # Skills keep their own section and their existing qualification ranking.
     skills = [k for k in ids if section(rows[k]) == "skill"]
     skills.extend(
         k
@@ -466,9 +660,17 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
             k
             for k, r in rows.items()
             if section(r) == "experience"
-            and (r.get("matches") or (len(r["originals"]) > 1 and r.get("overlap", 0) >= 2))
+            and (
+                r.get("demonstrations")
+                or r.get("matches")
+                or (len(r["originals"]) > 1 and r.get("overlap", 0) >= 2)
+            )
         ),
-        key=lambda k: (len(rows[k].get("matches", [])), rows[k].get("overlap", 0)),
+        key=lambda k: (
+            _work_value([k], rows),
+            len(rows[k].get("matches", [])),
+            rows[k].get("overlap", 0),
+        ),
         reverse=True,
     )
 
@@ -534,7 +736,9 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
     )
     while pending:
         shown = [rows[k] for k in selected]
-        covered = {m for row in shown for m in row.get("matches", [])}
+        covered = {
+            m for row in shown if section(row) == "experience" for m in row.get("matches", [])
+        }
         height = print_height(shown, header, summary_text)
 
         def value(k, shown=shown, covered=covered, height=height):
@@ -544,7 +748,10 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
             priority = 1 / (1 + (ids.index(k) if k in ids else len(ids)) / 10)
             if row.get("promoted"):
                 priority += 3
-            return (2 * gain + priority) / (60 + extra)
+            proof = _work_value([*selected, k], rows)
+            if row.get("demonstrations"):
+                return proof, priority, -extra
+            return proof, (2 * gain + priority) / (60 + extra), -extra
 
         k = max(pending, key=value)
         pending.remove(k)
@@ -552,6 +759,15 @@ def fit(ids, rows, header=None, *, omissions=None, summary_option=None):
             omissions[k] = "Similar accomplishment already included"
         else:
             add(k)
+    _improve_projects(
+        selected,
+        experience,
+        rows,
+        header,
+        summary_text,
+        set(summary_option["source_ids"]) if summary_text else set(),
+        omissions,
+    )
     for k in ids:
         if section(rows[k]) == "highlights" and k not in selected:
             if any(repeated(rows[k], rows[i]) for i in selected):

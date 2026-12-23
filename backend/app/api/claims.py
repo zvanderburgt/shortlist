@@ -13,7 +13,14 @@ from app.api.variants import library
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User
 from app.db.session import get_db
-from app.resume.experience import Answer, Permissions, evidence, resolved
+from app.resume.experience import (
+    Answer,
+    Permissions,
+    corrected_exclusions,
+    evidence,
+    has_support,
+    resolved,
+)
 from app.resume.grouping import claim_reviews, clean, key, valid_parent
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import (
@@ -32,6 +39,21 @@ from app.resume.schemas import (
 )
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
+
+
+def invalidate_approvals(claim):
+    if claim.experience:
+        claim.experience = {
+            key: value
+            for key, value in claim.experience.items()
+            if key not in {"independent", "correction_approval"}
+        }
+
+
+def set_verified(claim, verified):
+    if verified and not has_support(claim):
+        raise HTTPException(409, "Supporting evidence was withdrawn. Confirm a new source first.")
+    claim.verified_by_user = verified
 
 
 async def _get_owned_claim(
@@ -288,6 +310,7 @@ async def edit_experience_header(
         c.original_text = c.original_text or c.claim_text
         c.employer_or_context, c.date_range, c.claim_text = context, dates, title
         c.verified_by_user = False
+        invalidate_approvals(c)
         c.updated_at, c.provenance, c.as_of = now, "owner_correction", now.date()
         changed.append(c)
     await db.flush()
@@ -317,7 +340,7 @@ async def bulk_verify_claims(
     claims = await selected_claims(db, user.id, body)
     now = datetime.now(UTC)
     for claim in claims:
-        claim.verified_by_user = body.verified
+        set_verified(claim, body.verified)
         claim.updated_at = now
 
     await db.flush()
@@ -353,6 +376,16 @@ async def permissions(
     if any(not rule.strip() or len(rule) > 120 for rule in body.excluded):
         raise HTTPException(422, "Enter one phrase per line, up to 120 characters.")
     claim.experience = {**(claim.experience or {}), "use": body.use, "excluded": body.excluded}
+    claim.experience.pop("correction_approval", None)
+    if body.confirm_correction:
+        rules = corrected_exclusions(claim)
+        if not body.updated_at or not claim.verified_by_user or not rules:
+            raise HTTPException(422, "Verify the corrected wording and review its exclusion first.")
+        claim.experience["correction_approval"] = {
+            "text": claim.claim_text,
+            "rules": rules,
+            "at": claim.updated_at.isoformat(),
+        }
     await db.commit()
     return (await claim_reviews(db, user.id, [claim]))[0]
 
@@ -455,7 +488,7 @@ async def update_claim(
     db: AsyncSession = Depends(get_db),
 ) -> ClaimResponse:
     """Edit a claim owned by the current user."""
-    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id)
+    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id, lock=True)
     fields = body.model_fields_set
     if (
         "parent_id" in fields
@@ -504,12 +537,13 @@ async def update_claim(
     ):
         claim.original_text = claim.original_text or before[0]
         claim.provenance = "owner_correction"
+        invalidate_approvals(claim)
         claim.as_of = body.as_of or datetime.now(UTC).date()
         claim.verified_by_user = False
     with db.no_autoflush:
         await _validate_links(db, claim)
     if "verified_by_user" in fields and body.verified_by_user is not None:
-        claim.verified_by_user = body.verified_by_user
+        set_verified(claim, body.verified_by_user)
 
     claim.updated_at = datetime.now(UTC)
     await db.commit()
@@ -525,8 +559,8 @@ async def verify_claim(
     db: AsyncSession = Depends(get_db),
 ) -> ClaimResponse:
     """Mark a single owned claim verified or unverified."""
-    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id)
-    claim.verified_by_user = body.verified
+    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id, lock=True)
+    set_verified(claim, body.verified)
     claim.updated_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(claim)

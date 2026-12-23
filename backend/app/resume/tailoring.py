@@ -46,6 +46,7 @@ class VariantSummary(BaseModel):
 
 
 class VariantView(VariantSummary):
+    evidence_status: Literal["current", "stale", "unknown"] = "current"
     tailoring_plan_json: dict
     validation_report_json: dict
     rendered_markdown: str | None

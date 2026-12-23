@@ -60,7 +60,7 @@ export function topics(scope: Claim, claims: Claim[], roles: string[]) {
     .slice(0, 3);
 }
 
-function Usage({
+export function Usage({
   value,
   change,
 }: {
@@ -267,11 +267,29 @@ export function Limits({ claim, run, update }: Actions & { claim: Claim }) {
   const [notice, setNotice] = useState("");
   const savedRules = claim.experience?.excluded?.join("\n") ?? "";
   const [rules, setRules] = useState(savedRules);
+  const approved =
+    claim.experience?.correction_approval?.text === claim.claim_text;
+  const [confirmCorrection, setConfirmCorrection] = useState(approved);
+  const excluded = rules
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const canConfirm =
+    claim.provenance === "owner_correction" &&
+    claim.verified_by_user &&
+    !["heading", "stack"].includes(claim.kind ?? "") &&
+    /^co-(designed|authored|developed) /i.test(claim.claim_text) &&
+    excluded.some(
+      (rule) =>
+        rule.includes(" ") &&
+        claim.claim_text.slice(3).toLowerCase().startsWith(rule.toLowerCase()),
+    );
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setRules(savedRules);
+    setConfirmCorrection(approved);
     setUse(claim.experience?.use ?? "resume");
-  }, [savedRules, claim.experience?.use]);
+  }, [savedRules, claim.experience?.use, claim.id, approved]);
   const save: Run = (label, fn) => {
     if (!busy)
       run(label, async () => {
@@ -319,10 +337,24 @@ export function Limits({ claim, run, update }: Actions & { claim: Claim }) {
           Do not use matching details · one phrase per line
           <textarea
             value={rules}
-            onChange={(e) => setRules(e.target.value)}
+            onChange={(e) => {
+              setRules(e.target.value);
+              setConfirmCorrection(false);
+            }}
             rows={2}
           />
         </label>
+        {canConfirm && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={confirmCorrection}
+              onChange={(e) => setConfirmCorrection(e.target.checked)}
+            />
+            Allow this exact shared contribution despite the matching opening
+            phrase on this entry only. “{claim.claim_text}”
+          </label>
+        )}
         <small>
           Applies to this entry and its children. Parent limits still apply.
           Saved resumes and past assessments do not change.
@@ -335,10 +367,9 @@ export function Limits({ claim, run, update }: Actions & { claim: Claim }) {
                 `/claims/${claim.id}/permissions`,
                 {
                   use,
-                  excluded: rules
-                    .split("\n")
-                    .map((s) => s.trim())
-                    .filter(Boolean),
+                  excluded,
+                  ...(canConfirm &&
+                    confirmCorrection && { confirm_correction: true }),
                   updated_at: claim.updated_at,
                 },
                 "PUT",

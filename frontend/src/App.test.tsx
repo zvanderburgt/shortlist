@@ -695,6 +695,42 @@ describe("Resume assembly", () => {
       selected_claim_ids: ["C3", "C1", "C2"],
     });
   });
+  it("distinguishes missing work from a mention and flags a stale saved copy", async () => {
+    responses["/jobs/j/tailor"] = {
+      ...resume,
+      evidence_status: "stale",
+      validation_report_json: {
+        ...resume.validation_report_json,
+        responsibilities: {
+          version: 1,
+          complete: false,
+          items: [
+            {
+              id: "test",
+              label: "Test APIs",
+              available: "demonstrated",
+              displayed: "mentioned",
+              priority: "required",
+              evidence_ids: ["C2"],
+              displayed_ids: ["C1"],
+              omission_reason: "page_fit",
+            },
+          ],
+        },
+      },
+    };
+    const user = await start();
+    expect(
+      await screen.findByText(/Build a new resume before sharing/),
+    ).toBeTruthy();
+    const summary = screen.getByText(/Job coverage · 1 example to review/);
+    await user.click(summary);
+    const panel = within(summary.closest("details")!);
+    await user.click(panel.getByText(/Test APIs · Mentioned only/));
+    expect(panel.getByText(/Shown through work · Page limit/)).toBeTruthy();
+    expect(panel.getByText(/Tested APIs/)).toBeTruthy();
+    expect(panel.getByText(/Some duties couldn’t be identified/)).toBeTruthy();
+  });
   it("explains the first download and lets the user revert automatic edits", async () => {
     responses["/jobs/j/tailor"] = {
       ...resume,

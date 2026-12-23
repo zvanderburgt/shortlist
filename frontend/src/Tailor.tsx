@@ -14,6 +14,80 @@ import {
   Variant,
 } from "./api";
 
+const dispositions: Record<string, string> = {
+  demonstrated: "Shown through work",
+  mentioned: "Mentioned only",
+  missing: "No direct match",
+  unresolved: "Needs review",
+};
+const omissionReasons: Record<string, string> = {
+  page_fit: "Page limit",
+  truncation: "Outside candidate limit",
+  ranking: "Omitted from the model’s ranking",
+  duplicate: "Similar work already included",
+  wording: "Wording changed",
+  selection: "Outside the saved selection",
+};
+
+function Coverage({ report }: { report: Variant["validation_report_json"] }) {
+  const coverage = report.responsibilities;
+  if (coverage?.version !== 1) return null;
+  const records = new Map(report.choices?.map((row) => [row.id, row]));
+  const omitted = coverage.items.filter(
+    (item) =>
+      item.available === "demonstrated" && item.displayed !== "demonstrated",
+  );
+  const rest = coverage.items.filter((item) => !omitted.includes(item));
+  return (
+    <details className="card">
+      <summary>
+        Job coverage ·{" "}
+        {omitted.length
+          ? `${omitted.length} example${omitted.length === 1 ? "" : "s"} to review`
+          : "saved version"}
+      </summary>
+      <p>
+        This local check compares the posting with your eligible evidence and
+        the saved resume. Listing a skill alone counts as a mention.
+        {!coverage.complete &&
+          " Some duties couldn’t be identified reliably. Check the posting for gaps."}
+      </p>
+      <div className="stack">
+        {[...omitted, ...rest].map((item) => (
+          <details key={item.id} className="inset">
+            <summary>
+              {item.label} · {dispositions[item.displayed] ?? item.displayed}
+            </summary>
+            <p>
+              {item.priority === "optional_tool"
+                ? "Optional tool"
+                : item.priority === "preferred"
+                  ? "Preferred"
+                  : "Required"}
+              {" · "}Eligible evidence ·{" "}
+              {dispositions[item.available] ?? item.available}
+              {item.omission_reason &&
+                omissionReasons[item.omission_reason] &&
+                " · " + omissionReasons[item.omission_reason]}
+            </p>
+            {item.evidence_ids.slice(0, 3).map((id) => {
+              const source = records.get(id)?.originals[0];
+              return (
+                source && (
+                  <p key={id}>
+                    <strong>{source.employer_or_context}</strong> ·{" "}
+                    {source.claim_text}
+                  </p>
+                )
+              );
+            })}
+          </details>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function Export({ variant }: { variant: Variant }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [ready, setReady] = useState(false);
@@ -369,6 +443,19 @@ export function Tailor({
           <p>
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
+          {variant.evidence_status === "stale" && (
+            <p className="warning" role="alert">
+              This saved copy uses evidence or contact details that have
+              changed. Build a new resume before sharing. Earlier downloads are
+              unchanged.
+            </p>
+          )}
+          {variant.evidence_status === "unknown" && (
+            <p className="warning">
+              This older copy has incomplete source history. Build a new resume
+              to check it against your current evidence.
+            </p>
+          )}
           {generation?.review && generation.review !== "complete" && (
             <p className="warning">
               {generation.review === "budget"
@@ -421,10 +508,12 @@ export function Tailor({
               )}
               <p>
                 Estimated page use · {generation.estimated_points} of{" "}
-                {generation.limit_points} pt
+                {generation.limit_points} pt. Confirm pagination in print
+                preview.
               </p>
             </details>
           )}
+          {report && <Coverage report={report} />}
           {!!report?.editorial?.length && (
             <details className="warning">
               <summary>
@@ -630,7 +719,19 @@ export function Tailor({
                         </select>
                       </label>
                       {ordered.map(
-                        ({ id, originals, reason, omission, group }, i) => {
+                        (
+                          {
+                            id,
+                            originals,
+                            reason,
+                            omission,
+                            group,
+                            promoted,
+                            ranked,
+                            sent,
+                          },
+                          i,
+                        ) => {
                           const [c, ...parents] = originals;
                           const doc = data.docs.find(
                             (d) => d.source_doc_id === c.source_doc_id,
@@ -668,6 +769,13 @@ export function Tailor({
                                       ? null
                                       : reason,
                                   !checked && omission,
+                                  promoted
+                                    ? "Prioritized during review"
+                                    : ranked
+                                      ? "Ranked by model"
+                                      : sent && checked
+                                        ? "Added during fitting"
+                                        : null,
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")}

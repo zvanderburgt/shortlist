@@ -1392,24 +1392,39 @@ Start by importing your resume and confirming a role or project. In **Experience
 choose **Attach documents** on that entry, or **Import supporting documents** to choose
 where each file belongs. For a career notebook, select the Markdown master together
 with the supporting notes. Shortlist reports `[[note#section|alias]]` links by filename
-within this selection only; ambiguous and missing names are never fetched. Review
-one file and one role/project at a time. You can skip a master used only as an index.
+within this selection only. Ambiguous and missing names are never fetched.
+Review one file at a time. You can skip a master used only as an index.
 
 Choose up to 20 PDF, DOCX, UTF-8 Markdown or text files (5 MiB each, 200,000
 characters combined), or paste notes. Remove confidential material before upload.
-This separate workflow uses the Shortlist server, not an AI provider. Local checks
-mask recognizable contact details, internal addresses and credential-like lines;
-review the source label and redacted text yourself. Do not treat a project feature
-as personal work unless you can confirm your contribution.
+The supporting document preview runs on the Shortlist server without AI. Its
+checks mask recognizable contact details, internal addresses and credential-like
+lines. Check the source label, names, customer details and public wording
+yourself. Use your own project notes, master resume or corrections. Applications,
+postings, generated drafts and logs are excluded when identified. Labels alone
+cannot establish where a statement came from.
 
-Compare complete lines against existing details. Matching is literal with word
-and number heuristics, not a semantic audit. Resolve disagreements manually;
-no existing wording is replaced. Select and confirm only accurate excerpts.
-The profile keeps the approved excerpt, label, source date, link time and reviewed
-text fingerprint, not the entire file. New facts are private until changed under
-**Use & limits**. Existing facts keep their permissions. **Supporting excerpts**
-shows citations and lets you unlink them individually. Removing the last link to
-a document-only fact returns it to private review. Earlier snapshots are unchanged.
+**Private mapping suggestions** shows recognized project table fields, references
+and corrections. These are hints for your review. Choose a verified role and
+move the relevant public wording into a project under it, or choose an existing
+project. You can confirm several projects under one role together. Check dates
+and individual contributions. A team achievement can overstate your own role.
+If you limit resume sources, include both the imported role's document and
+manual entries for new projects.
+
+Compare complete lines against existing details. The comparison uses literal
+text, words and numbers. Resolve disagreements before approval. Choose how
+Shortlist may use the selected facts on the same screen. New facts default
+to private. An additional citation preserves the existing fact's permissions.
+Shortlist saves approved wording, citation details, a source fingerprint and
+your decisions. Skipping a preview discards its proposals.
+
+Choose whether to keep previous versions or replace one across all its linked
+facts. A disputed figure needs explicit correction. **Supporting excerpts**
+lets you unlink a single citation or withdraw a version everywhere. Losing
+the last citation makes document-only facts private and unconfirmed. To keep
+a fact independently, attest to its exact wording and context during review.
+Editing the wording clears that attestation.
 
 ## Build a tailored resume
 
@@ -1431,6 +1446,12 @@ and save locally. The latest approved header from a confirmed source is used by
 default. You can override it in Job Preferences. Existing uploads need this
 one-time approval. Editing only the header preserves text confirmation.
 
+Before asking the model to rank evidence, Shortlist looks for explicit duties
+and tools in the posting. It reserves candidate space for distinct work examples.
+This local analysis leaves the job score unchanged. A listed tool can establish
+a mention. Demonstration requires an attributed action on the relevant object.
+The parser uses a limited vocabulary and can miss duties or flag ambiguous wording.
+
 **Build resume** uses the Deep model for composition and a separate review.
 Both requests can incur provider charges. The first receives a scrubbed posting,
 a bounded set of verified records and an estimated space budget. It ranks the
@@ -1447,7 +1468,9 @@ factual accuracy. Check meaning, units, attribution and ownership before sharing
 
 Automatic edits keep each action with its subject, object and measurements.
 Shortlist accepts narrow changes such as “Developed APIs in Python” to “Built
-Python APIs”. A generated summary can use a job title from the cited role.
+Python APIs”. A local summary can pair a recent role title
+with an achievement from that role. Shortlist does not calculate years of
+experience for the summary.
 When a suggestion keeps just the first of two independent actions, Shortlist
 can offer it for manual approval. These checks can reject accurate paraphrases.
 The original evidence remains available in **Review selection**.
@@ -1469,7 +1492,19 @@ flags omitted positions, possible date conflicts and some wording or count
 inconsistencies. These checks are heuristic and stay out of the export.
 Check the final print preview for actual pagination.
 
-Saving an edited version does not call the model. For more detail, open
+**Job coverage** compares eligible examples with the wording actually displayed,
+including combined and shortened bullets. Expand a duty to see example evidence
+and why it may have been left out. This report stays private. When you save a
+revision, Shortlist recalculates it without calling a model.
+
+Shortlist rechecks evidence before provider attempts and when saving. A
+conflicting change can stop the build with HTTP 409. Opening a saved export
+checks the selected sources, permissions, wording and contact details again.
+A warning indicates changed evidence or incomplete history on an older version.
+Rebuild before sharing a flagged copy. Saved snapshots and existing downloads
+retain their original contents.
+
+For more detail, open
 **Strengthen your evidence for this job**. Rebuild to use newly confirmed facts.
 
 In **Experience & Skills**, choose **Strengthen my profile** or **Strengthen this
@@ -1484,7 +1519,12 @@ AI matching and resume use in increasing order. The most restrictive ancestor
 wins. Reopen skipped, unknown or denied questions here on any device. Reopening
 does not erase existing facts. Denials and excluded phrases are literal filters
 within this entry and its descendants, not semantic checks across other records.
-Existing snapshots and previously submitted requests cannot be recalled.
+For verified corrections beginning with “Co-designed”, “Co-authored” or
+“Co-developed”, you can approve the exact corrected wording when the same
+entry excludes the unqualified opening phrase. This leaves inherited limits,
+denials and document prohibitions intact. New imports keep open questions
+separate from prohibitions. Prior imports retain their existing restrictions.
+Previously submitted requests cannot be recalled.
 Apply migration `0025_experience_memory` before deploying; downgrading drops
 permissions and interview history, so back up first and do not serve downgraded
 data without reviewing disclosure settings.
@@ -1494,7 +1534,10 @@ and the saved selection. They are recalculated on revision. A missing phrase
 can reflect a wording difference. Review compound requirements yourself.
 
 The initial selection targets one page on US Letter and A4 at 100% scale with
-16 mm margins. Check pagination in the print dialog, especially after manual edits.
+16 mm margins. The generation report estimates both paper sizes using font
+metrics with an 18 pt wrapping allowance. Shortlist does not render a PDF
+during generation. Check pagination in the print dialog, especially after
+manual edits or font substitutions.
 To run the optional print checks, install Playwright and PyMuPDF in the backend
 environment, run `playwright install chromium` and run `pytest tests/test_resume_print.py`
 from the backend directory.

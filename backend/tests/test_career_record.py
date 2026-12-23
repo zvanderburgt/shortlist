@@ -97,7 +97,7 @@ async def test_master_record_and_corrections(test_env):
             and receipt["employer_or_context"] == "Pine · Billing"
         )
         async with factory() as db:
-            assert await banned_facts(db, user.id) == ["Sole authorship", "Number of customers"]
+            assert await banned_facts(db, user.id) == ["Sole authorship"]
             assert not await banned_facts(db, other.id)
         path = "/api/claims/" + fact["id"]
         assert (await client.patch(path, json={"parent_id": second["id"]})).status_code == 422

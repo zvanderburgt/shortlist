@@ -113,6 +113,7 @@ async def create_scrub_preview(
         redacted_text=result.redacted_text,
         redacted_sha256=result.redacted_sha256,
         contact_header_json=result.contact_header.to_dict(),
+        constraints_json={"policy_version": 2},
         confirmed_at=None,
     )
     db.add(doc)
@@ -362,7 +363,10 @@ async def extract_claims_from_confirmed_document(
     if doc.redacted_sha256.lower() != body.redacted_sha256.lower() or not doc.confirmed_at:
         raise HTTPException(409, "Resume changed during extraction. Review it and try again.")
 
-    doc.constraints_json = limits
+    if (doc.constraints_json or {}).get("policy_version") == 2:
+        doc.constraints_json = {**limits, "policy_version": 2}
+    else:
+        doc.constraints_json = limits
     existing = (
         await db.scalars(
             select(ProfileClaim).where(ProfileClaim.user_id == user.id).with_for_update()

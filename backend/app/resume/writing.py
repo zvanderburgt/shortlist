@@ -5,7 +5,8 @@ from typing import Literal
 
 from pydantic import Field
 
-from app.resume.export import section
+from app.resume.export import chronology, section
+from app.resume.pii import scrub_resume_pii
 from app.resume.tailoring import ClaimId, Contract
 from app.resume.validator import WORD, normalize, prohibited
 
@@ -101,10 +102,54 @@ EDITS = (
 )
 
 
-def polish(text):
+def legacy_polish(text):
+    """Keep previously saved edits reproducible, including partial combinations."""
     for pattern, replacement in EDITS:
         text = re.sub(pattern, replacement, text)
     return text
+
+
+# Anchor each change to the candidate's own action. Never replace a phrase
+# inside a team's result, an attributed quote, a plan or a negative statement.
+DIRECT_OPENINGS = (
+    ("Conducted an analysis of ", "Analyzed "),
+    ("Carried out an analysis of ", "Analyzed "),
+    ("Conducted a review of ", "Reviewed "),
+    ("Performed a review of ", "Reviewed "),
+    ("Performed an evaluation of ", "Evaluated "),
+    ("Conducted an evaluation of ", "Evaluated "),
+    ("Conducted an investigation into ", "Investigated "),
+    ("Worked in collaboration with ", "Collaborated with "),
+    ("Worked in partnership with ", "Partnered with "),
+    ("Was responsible for ", "Responsible for "),
+    ("Provided assistance with ", "Assisted with "),
+)
+
+# Only transpose a percentage when its complete object is a single measure.
+# A rate *of* 20%, 20 percentage points and a 20% change are different facts.
+MEASURED_CHANGE = re.compile(
+    r"Achieved (?:a|an) (\d+(?:\.\d+)?%) (reduction|increase) in "
+    r"((?:(?:average|median|monthly|annual|API|query|deployment|processing|build|"
+    r"response|infrastructure|operating|support|test|request|page load|cloud) ){0,3}"
+    r"(?:latency|time|costs?|errors?|error rate|throughput|coverage|downtime|tickets))(\.?)"
+)
+
+
+def polish(text):
+    edited = legacy_polish(text)
+    if "?" in edited:
+        return edited
+    match = MEASURED_CHANGE.fullmatch(edited)
+    if match:
+        amount, direction, measure, stop = match.groups()
+        if not re.search(r"[1-9]", amount):
+            return edited
+        verb = "Reduced" if direction == "reduction" else "Increased"
+        return f"{verb} {measure} by {amount}{stop}"
+    for opening, replacement in DIRECT_OPENINGS:
+        if edited.startswith(opening):
+            return replacement + edited[len(opening) :]
+    return edited
 
 
 def profile_line(role_row, skill_row):
@@ -135,22 +180,124 @@ def profile_line(role_row, skill_row):
     return f"{title} with skills in {', '.join(parts[:-1])} and {parts[-1]}."
 
 
+ACTIVITIES = {
+    "Analyzed": "analyzing",
+    "Automated": "automating",
+    "Built": "building",
+    "Designed": "designing",
+    "Developed": "developing",
+    "Implemented": "implementing",
+    "Integrated": "integrating",
+    "Investigated": "investigating",
+    "Maintained": "maintaining",
+    "Managed": "managing",
+    "Prepared": "preparing",
+    "Reconciled": "reconciling",
+    "Reviewed": "reviewing",
+    "Tested": "testing",
+    "Validated": "validating",
+}
+OUTCOMES = set(
+    "Cut Delivered Eliminated Improved Increased Launched Reduced Resolved Saved Shipped".split()
+)
+SHARED = {"Co-designed", "Co-developed", "Helped", "Assisted", "Supported"}
+
+
+def achievement_line(row) -> str | None:
+    """Use one selected action and its own verified role, never a posting or stack."""
+    source, *parents = row["originals"]
+    if (
+        not parents
+        or source.get("kind") != "bullet"
+        or parents[-1].get("kind") != "heading"
+        or parents[-1].get("category") != "role"
+        or section(row) != "experience"
+    ):
+        return None
+    title = parents[-1]["claim_text"].partition(" · ")[0]
+    action = polish(source["claim_text"]).removesuffix(".")
+    verb, _, obj = action.partition(" ")
+    if (
+        not re.fullmatch(r"[A-Za-z][\w .+#/&()-]{1,69}", title)
+        or re.search(r"\b(?:years?|yrs?|months?|tenure)\b", title, re.I)
+        or not 2 <= len(obj.split()) <= 22
+        or re.search(r"[;:!?]|\.(?:\s|$)|\b(?:years?|yrs?)\b", action, re.I)
+        or re.match(r"(?:by|on|as|with|for|to|in|using|under)\b", obj, re.I)
+        # Reject ambiguous passive leads such as "Designed jointly by ...".
+        or re.match(r"(?:\w+ly |and \w+ )by\b", obj, re.I)
+    ):
+        return None
+    # A finite verb preserves coordinated actions and explicit collaboration.
+    # Inflect only a simple activity, retaining the complete object and context.
+    if verb in ACTIVITIES and not re.search(r"\b(?:and|or|but|while)\b|,", obj, re.I):
+        line = f"{title} with experience {ACTIVITIES[verb]} {obj}."
+    elif (
+        verb in ACTIVITIES
+        or verb in OUTCOMES
+        or verb in SHARED
+        or action.startswith("Architected and built ")
+    ):
+        line = f"{title} who {verb.lower()} {obj}."
+    else:
+        return None
+    if (
+        len(line) > 185
+        or not line.isprintable()
+        or any(c in line for c in "<>@[]")
+        or scrub_resume_pii(line).redacted_text != line
+    ):
+        return None
+    return line
+
+
+def recent_role(rows, model_ids):
+    """Never promote an old internship to the headline of a later career."""
+    roles = [
+        rows[k]["originals"][-1]
+        for k in model_ids
+        if section(rows[k]) == "experience"
+        and rows[k]["originals"][-1].get("category") == "role"
+        and rows[k]["originals"][-1].get("kind") == "heading"
+    ]
+    return max(roles, key=chronology, default=None)
+
+
+def achievement_summary(rows, model_ids) -> Suggestion | None:
+    """Prefer a concrete result, preserving model priority within the latest role."""
+    role = recent_role(rows, model_ids)
+    focus = None
+    for key in model_ids:
+        row = rows[key]
+        if role is None or chronology(row["originals"][-1]) != chronology(role):
+            continue
+        line = achievement_line(row)
+        if line:
+            item = Suggestion(kind="summary", source_ids=[key], text=line)
+            if polish(row["originals"][0]["claim_text"]).partition(" ")[0] in OUTCOMES:
+                return item
+            if focus is None:
+                focus = item
+    return focus
+
+
 def automatic(suggestion, rows):
-    """Require a reproducible edit or a title and skill list from verified records."""
+    """Require exact regeneration from the cited records, including on replay."""
     if suggestion.kind == "summary" and len(suggestion.source_ids) == 2:
         return suggestion.text == profile_line(*(rows[k] for k in suggestion.source_ids))
     if len(suggestion.source_ids) != 1:
         return False
     row = rows[suggestion.source_ids[0]]
     source = row["originals"][0]["claim_text"]
-    edited = polish(source)
+    edited = legacy_polish(source)
     if suggestion.kind == "summary":
+        if suggestion.text == achievement_line(row):
+            return True
         return (
             row["originals"][0].get("employer_or_context")
             and section(row) == "summary"
-            and suggestion.text == edited
+            and suggestion.text in (edited, polish(source))
         ) or False
-    if suggestion.text == edited:
+    if suggestion.text in (edited, polish(source)):
         return True
 
     # Keep a standalone lead sentence only when later prose has no metrics,

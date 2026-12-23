@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from bs4 import BeautifulSoup
 from sqlalchemy import select
 
 from app.db.models import JobScore, ProfileClaim, SourceDocument
@@ -509,7 +510,7 @@ def test_blank_contact_lines_cannot_be_approved_or_printed():
     header = ContactHeaderSchema(**blank, emails=[" test@example.test ", ""])
     markdown, html = render([], header)
     assert markdown == "# Resume\n\ntest@example.test\n"
-    assert "<p>test@example.test</p>" in html
+    assert BeautifulSoup(html, "html.parser").header.p.get_text(strip=True) == "test@example.test"
 
 
 async def test_first_download_recovers_earlier_role_and_specialty_and_reverts(setup, test_env):

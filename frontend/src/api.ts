@@ -1,4 +1,22 @@
 export type EvidenceUse = "private" | "local" | "matching" | "resume";
+export type SupportKind =
+  "project_notes" | "master_resume" | "owner_correction";
+export type SupportMapping = {
+  project?: string;
+  reference?: string;
+  role?: string;
+  correction?: string;
+  fact?: string;
+};
+export type SupportPreview = {
+  text: string;
+  masked: number;
+  source_hash: string;
+  blocked: boolean;
+  mappings: SupportMapping[];
+  restrictions: string[];
+  questions: number;
+};
 export interface Claim {
   experience?: {
     anchor?: string;
@@ -10,11 +28,15 @@ export interface Claim {
         as_of: string | null;
         linked_at: string;
         scope_id: string;
+        source_kind?: SupportKind;
       }
     >;
     support_only?: boolean;
+    independent?: string;
+    approved_role?: string;
     use?: EvidenceUse;
     excluded?: string[];
+    correction_approval?: { text: string; rules: string[]; at: string };
     answers?: Record<
       string,
       { state: string; phrase?: string; ids?: string[] }
@@ -213,11 +235,26 @@ export interface Bullet {
   originals: Claim[];
 }
 export interface Variant extends Summary {
+  evidence_status?: "current" | "stale" | "unknown";
   tailoring_plan_json?: {
     selected_claim_ids?: string[];
     parent_id?: string | null;
   };
   validation_report_json: {
+    responsibilities?: {
+      version: number;
+      complete: boolean;
+      items: {
+        id: string;
+        label: string;
+        priority: "required" | "preferred" | "optional_tool";
+        available: string;
+        displayed: string;
+        evidence_ids: string[];
+        displayed_ids: string[];
+        omission_reason?: string | null;
+      }[];
+    };
     bullets?: Bullet[];
     suggestions?: {
       kind: "summary" | "bullet";
@@ -249,6 +286,9 @@ export interface Variant extends Summary {
     choices?: {
       id: string;
       originals: Claim[];
+      sent?: boolean;
+      ranked?: boolean;
+      promoted?: boolean;
       reason?: string;
       omission?: string;
       group: string;

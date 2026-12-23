@@ -1,19 +1,45 @@
 import { useRef, useState } from "react";
-import { api, ApiError, Claim, Run } from "./api";
+import {
+  api,
+  ApiError,
+  Claim,
+  EvidenceUse,
+  Run,
+  SupportKind,
+  SupportPreview,
+} from "./api";
 import { useUnsaved } from "./hooks/useUnsaved";
-import { topics } from "./EvidenceQuestion";
+import { topics, Usage } from "./EvidenceQuestion";
 
-type FilePreview = {
+type Project = { title: string; date_range: string; text: string };
+type FilePreview = SupportPreview & {
+  name: string;
   filename: string;
-  text: string;
-  masked: number;
+  source_kind: SupportKind | "excluded";
+  projects: Project[];
+  supersedes: string;
   links: string[];
   as_of: string;
 };
-type Relation = "new" | "duplicate" | "corroborating" | "conflict" | "clarify";
+type Relation =
+  | "new"
+  | "duplicate"
+  | "corroborating"
+  | "conflict"
+  | "clarify"
+  | "restricted"
+  | "replace"
+  | "restore";
 type Report = {
   digest: string;
-  candidates: { text: string; relation: Relation; related: string | null }[];
+  candidates: {
+    text: string;
+    relation: Relation;
+    related: string | null;
+    project?: number | null;
+  }[];
+  projects: (string | null)[];
+  replacing: number;
 };
 const labels: Record<Relation, string> = {
   new: "New fact",
@@ -21,6 +47,9 @@ const labels: Record<Relation, string> = {
   corroborating: "Additional source",
   conflict: "Possible conflict",
   clarify: "Needs clarification",
+  restricted: "Excluded by this source",
+  replace: "Correct disputed figure",
+  restore: "Reconfirm withdrawn fact",
 };
 const max = 200000;
 const stem = (name: string) =>
@@ -84,6 +113,9 @@ export function SupportingImport({
   const [report, review] = useState<Report>();
   const [choices, choose] = useState<number[]>([]);
   const [consent, confirm] = useState(false);
+  const [use, permit] = useState<EvidenceUse>("private");
+  const [independent, attest] = useState(false);
+  const [corrected, correct] = useState<number[]>([]);
   const [notice, announce] = useState("");
   const lastSaved = useRef("");
   const status = useRef<HTMLParagraphElement>(null);
@@ -91,15 +123,35 @@ export function SupportingImport({
   const [busy, wait] = useState(false);
   const current = queue[0];
   const scope = scopes.find((c) => c.id === scopeId);
+  const versions = new Map(
+    claims.flatMap((c) => Object.entries(c.experience?.sources ?? {})),
+  );
+  const canAddProject =
+    scope?.category === "role" && scope.kind === "heading" && !scope.parent_id;
+  const mapped = choices.some((i) => report?.candidates[i]?.project != null);
+  const disputed = choices.some(
+    (i) =>
+      report?.candidates[i]?.relation === "replace" && !corrected.includes(i),
+  );
   useUnsaved(!!(current || paste));
   function reset() {
     review(undefined);
     choose([]);
     confirm(false);
+    permit("private");
+    attest(false);
+    correct([]);
   }
   function change(part: Partial<FilePreview>) {
     setQueue([{ ...current, ...part }, ...queue.slice(1)]);
     reset();
+  }
+  function editProject(index: number, part: Partial<Project>) {
+    change({
+      projects: current.projects.map((p, i) =>
+        i === index ? { ...p, ...part } : p,
+      ),
+    });
   }
   function advance(message: string) {
     announce(message);
@@ -137,15 +189,27 @@ export function SupportingImport({
               422,
               "Choose non-empty documents with at most 200,000 characters combined.",
             );
-          const preview = await api<{ text: string; masked: number }>(
-            "/support/preview",
-            { text },
-          );
+          const preview = await api<SupportPreview>("/support/preview", {
+            text,
+            filename,
+          });
+          const mappings = preview.mappings ?? [];
           previews.push({
             ...preview,
-            filename,
+            mappings,
+            name: filename,
+            filename: "Supporting notes",
+            source_kind: "project_notes",
+            projects: [],
+            supersedes: "",
             as_of: "",
-            links: references(preview.text, names),
+            links: references(
+              [
+                preview.text,
+                ...mappings.flatMap((m) => [m.reference, m.project]),
+              ].join("\n"),
+              names,
+            ),
           });
         } catch (error) {
           if (error instanceof ApiError)
@@ -165,6 +229,15 @@ export function SupportingImport({
     return {
       scope_id: scopeId,
       filename: current.filename.trim(),
+      source_kind: current.source_kind,
+      source_hash: current.source_hash,
+      restrictions: current.restrictions,
+      supersedes: current.supersedes || null,
+      projects: current.projects.map((p) => ({
+        title: p.title.trim(),
+        date_range: p.date_range.trim() || null,
+        text: p.text.trim(),
+      })),
       as_of: current.as_of || null,
       text: current.text.trim(),
     };
@@ -209,193 +282,464 @@ export function SupportingImport({
       ) : (
         <>
           <strong>
-            {current.filename} · {queue.length} remaining
+            {current.name} · {queue.length} remaining
           </strong>
-          {current.links.length > 0 && (
-            <details>
-              <summary>Wiki references ({current.links.length})</summary>
-              <ul>
-                {current.links.map((l) => (
-                  <li key={l}>{l}</li>
-                ))}
-              </ul>
-            </details>
-          )}
           <label>
-            Attach to
+            Source type
             <select
-              value={scope?.id ?? ""}
-              onChange={(e) => {
-                attach(e.target.value);
-                reset();
-              }}
+              value={current.source_kind}
+              onChange={(e) =>
+                change({
+                  source_kind: e.target.value as FilePreview["source_kind"],
+                })
+              }
             >
-              <option value="">Choose a confirmed role or project</option>
-              {scopes.map((c) => (
-                <option value={c.id} key={c.id}>
-                  {[
-                    c.employer_or_context,
-                    c.claim_text.slice(0, 85),
-                    c.date_range,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </option>
-              ))}
+              <option value="project_notes">Project evidence</option>
+              <option value="master_resume">Master résumé</option>
+              <option value="owner_correction">My corrections</option>
+              <option value="excluded">
+                Previous application, posting, generated draft or log
+              </option>
             </select>
           </label>
-          <div className="columns">
-            <label>
-              Source label
-              <input
-                maxLength={255}
-                value={current.filename}
-                onChange={(e) => change({ filename: e.target.value })}
-              />
-            </label>
-            <label>
-              Source date (optional)
-              <input
-                type="date"
-                value={current.as_of}
-                onChange={(e) => change({ as_of: e.target.value })}
-              />
-            </label>
-          </div>
-          <p className="warning">
-            {current.masked} redaction markers. Remove customer names,
-            credentials, private figures and unrelated work from the text and
-            label. Automatic checks can miss them. Keep one complete fact per
-            line. Headings, private sections, code blocks, tables, wiki-link
-            lines and marked lines are not candidates.
-          </p>
-          <label>
-            Review redacted text
-            <textarea
-              rows={8}
-              maxLength={max}
-              value={current.text}
-              onChange={(e) => change({ text: e.target.value, links: [] })}
-            />
-          </label>
-          <button
-            className="secondary"
-            disabled={!current.text.trim()}
-            onClick={() =>
-              runOnce("Checking redactions", async () => {
-                const scan = await api<{ text: string; masked: number }>(
-                  "/support/preview",
-                  { text: current.text },
-                );
-                change({
-                  ...scan,
-                  links: references(scan.text, batch.current),
-                });
-                announce(
-                  "Redactions checked again. Review the text, then compare.",
-                );
-              })
-            }
-          >
-            Re-check redactions
-          </button>
-          <button
-            disabled={
-              !scope || !current.filename.trim() || !current.text.trim()
-            }
-            onClick={() =>
-              runOnce("Comparing evidence", async () => {
-                reset();
-                review(await api<Report>("/support/review", payload()));
-              })
-            }
-          >
-            Compare with experience
-          </button>
-          {report && !report.candidates.length && (
-            <p role="status">
-              No eligible excerpts. Check for marked lines, wiki links or lines
-              over 4,000 characters.
+          {current.blocked || current.source_kind === "excluded" ? (
+            <p role="alert">
+              Applications, job postings, generated drafts and logs cannot
+              support experience. Skip this file.
             </p>
-          )}
-          {report && report.candidates.length > 0 && (
+          ) : (
             <>
-              <strong>
-                {report.candidates.length} distinct lines · {choices.length}{" "}
-                selected · maximum 100 per save
-              </strong>
-              <small>
-                Matches are suggestions based on words and numbers. For
-                differences, check dates, units and ownership. Resolve conflicts
-                in Experience &amp; Skills or clarify the source before
-                comparing again.
-              </small>
-              {report.candidates.map(({ text, relation, related }, i) => {
-                const existing = claims.find((c) => c.id === related);
-                return (
-                  <div key={i}>
-                    <label className="check">
-                      <input
-                        type="checkbox"
-                        disabled={!["new", "corroborating"].includes(relation)}
-                        checked={choices.includes(i)}
-                        onChange={(e) => {
-                          confirm(false);
-                          choose(
-                            e.target.checked
-                              ? [...choices, i]
-                              : choices.filter((n) => n !== i),
-                          );
-                        }}
-                      />
-                      <span>
-                        <strong>{labels[relation]}</strong> · {text}
-                      </span>
-                    </label>
-                    {existing && <small>Existing: {existing.claim_text}</small>}
-                  </div>
-                );
-              })}
-              <label className="check">
-                <input
-                  type="checkbox"
-                  disabled={!choices.length}
-                  checked={consent}
-                  onChange={(e) => confirm(e.target.checked)}
-                />
-                I reviewed these excerpts for confidentiality and confirm they
-                describe my own work in this role or project.
+              {current.links.length > 0 && (
+                <details>
+                  <summary>Wiki references ({current.links.length})</summary>
+                  <ul>
+                    {current.links.map((l) => (
+                      <li key={l}>{l}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {current.mappings.length > 0 && (
+                <details open>
+                  <summary>
+                    Private mapping suggestions ({current.mappings.length})
+                  </summary>
+                  <small>
+                    Use these hints to choose a role and write public wording.
+                    Private names, links and corrections stay out of saved
+                    excerpts unless you copy them.
+                  </small>
+                  <ul>
+                    {current.mappings.map((m, i) => (
+                      <li key={i}>
+                        {[m.role, m.project, m.reference]
+                          .filter(Boolean)
+                          .join(" · ")}
+                        {m.correction && (
+                          <p>Suggested correction · {m.correction}</p>
+                        )}
+                        {m.fact && <p>Proposed fact · {m.fact}</p>}
+                        {m.fact && !m.fact.includes("[REDACTED_") && (
+                          <button
+                            className="secondary"
+                            onClick={() =>
+                              change({
+                                text: [current.text, m.fact]
+                                  .filter(Boolean)
+                                  .join("\n"),
+                              })
+                            }
+                          >
+                            Add fact to review
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+              {!!current.questions && (
+                <small>
+                  {current.questions} open questions left unresolved. Confirm
+                  missing details before using them.
+                </small>
+              )}
+              {!!current.restrictions?.length && (
+                <small>
+                  {current.restrictions.length} source restrictions will be
+                  checked against this file.
+                </small>
+              )}
+              <label>
+                Attach to
+                <select
+                  value={scope?.id ?? ""}
+                  onChange={(e) => {
+                    attach(e.target.value);
+                    reset();
+                  }}
+                >
+                  <option value="">Choose a confirmed role or project</option>
+                  {scopes.map((c) => (
+                    <option value={c.id} key={c.id}>
+                      {[
+                        c.employer_or_context,
+                        c.claim_text.slice(0, 85),
+                        c.date_range,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </option>
+                  ))}
+                </select>
               </label>
-              <small>
-                Only the selected excerpts, source label, dates and reviewed
-                text fingerprint are saved. New facts start private. Linking a
-                source does not change existing wording or permissions.
-              </small>
+              <div className="columns">
+                <label>
+                  Source label
+                  <input
+                    maxLength={255}
+                    value={current.filename}
+                    onChange={(e) => change({ filename: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Source date (optional)
+                  <input
+                    type="date"
+                    value={current.as_of}
+                    onChange={(e) => change({ as_of: e.target.value })}
+                  />
+                </label>
+              </div>
+              {versions.size > 0 && (
+                <label>
+                  Source version
+                  <select
+                    value={current.supersedes}
+                    onChange={(e) => change({ supersedes: e.target.value })}
+                  >
+                    <option value="">
+                      Add evidence and keep earlier versions
+                    </option>
+                    {Array.from(versions, ([id, s]) => (
+                      <option key={id} value={id}>
+                        Replace {s.filename} ·{" "}
+                        {s.as_of ?? s.linked_at.slice(0, 10)} · {id.slice(0, 8)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <p className="warning">
+                {current.masked} redaction markers. Remove customer names,
+                credentials, private figures and unrelated work from the text
+                and label. Automatic checks can miss them. Keep one complete
+                fact per line. Headings, private sections, code blocks, tables,
+                wiki-link lines and marked lines are not candidates.
+              </p>
+              <label>
+                Review redacted text
+                <textarea
+                  rows={current.projects.length ? 3 : 6}
+                  maxLength={max}
+                  value={current.text}
+                  onChange={(e) => change({ text: e.target.value })}
+                />
+              </label>
               <button
-                disabled={
-                  !scope || !choices.length || choices.length > 100 || !consent
-                }
+                className="secondary"
+                disabled={!current.text.trim()}
                 onClick={() =>
-                  runOnce("Saving evidence", async () => {
-                    const saved = await api<Claim[]>("/support/accept", {
-                      ...payload(),
-                      digest: report.digest,
-                      selected: choices,
-                      confirmed: consent,
-                    });
-                    update(saved);
-                    const remaining = topics(
-                      scope!,
-                      [...claims, ...saved],
-                      roles,
+                  runOnce("Checking redactions", async () => {
+                    const scan = await api<{ text: string; masked: number }>(
+                      "/support/preview",
+                      { text: current.text },
                     );
-                    lastSaved.current = `Saved ${saved.length} ${saved.length === 1 ? "excerpt" : "excerpts"} for ${scope!.employer_or_context}. ${remaining.length ? "Strengthen next: " + remaining.map((t) => t.replace("_", "-")).join(", ") + "." : ""} Check Use & limits before building.`;
-                    advance(lastSaved.current);
+                    change({
+                      text: scan.text,
+                      masked: scan.masked,
+                      links: references(scan.text, batch.current),
+                    });
+                    announce(
+                      "Redactions checked again. Review the text, then compare.",
+                    );
                   })
                 }
               >
-                Save selected excerpts
+                Re-check redactions
               </button>
+              {current.projects.map((p, i) => (
+                <fieldset key={i} className="stack inset">
+                  <legend>Project {i + 1}</legend>
+                  <div className="columns">
+                    <label>
+                      Public project title
+                      <input
+                        maxLength={160}
+                        value={p.title}
+                        onChange={(e) =>
+                          editProject(i, { title: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label>
+                      Project dates (optional)
+                      <input
+                        maxLength={100}
+                        value={p.date_range}
+                        onChange={(e) =>
+                          editProject(i, { date_range: e.target.value })
+                        }
+                      />
+                    </label>
+                  </div>
+                  <label>
+                    Public facts and corrections
+                    <textarea
+                      rows={4}
+                      maxLength={max}
+                      value={p.text}
+                      onChange={(e) => editProject(i, { text: e.target.value })}
+                    />
+                  </label>
+                  <button
+                    className="secondary"
+                    onClick={() =>
+                      change({
+                        projects: current.projects.filter((_, j) => j !== i),
+                        text: [current.text, p.text].filter(Boolean).join("\n"),
+                      })
+                    }
+                  >
+                    Move facts back and remove project
+                  </button>
+                </fieldset>
+              ))}
+              {canAddProject && (
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    change({
+                      projects: [
+                        ...current.projects,
+                        { title: "", date_range: "", text: current.text },
+                      ],
+                      text: "",
+                    })
+                  }
+                >
+                  Move reviewed text to a project under this role
+                </button>
+              )}
+              {!canAddProject && (
+                <small>
+                  Choose a confirmed role heading to add a new project.
+                </small>
+              )}
+              <button
+                disabled={
+                  !scope ||
+                  !current.filename.trim() ||
+                  (!current.text.trim() && !current.projects.length) ||
+                  (!!current.projects.length && !canAddProject) ||
+                  current.projects.some(
+                    (p) => !p.title.trim() || !p.text.trim(),
+                  )
+                }
+                onClick={() =>
+                  runOnce("Comparing evidence", async () => {
+                    reset();
+                    review(await api<Report>("/support/review", payload()));
+                  })
+                }
+              >
+                Compare with experience
+              </button>
+              {report && !report.candidates.length && (
+                <p role="status">
+                  No eligible excerpts. Check for marked lines, wiki links or
+                  lines over 4,000 characters.
+                </p>
+              )}
+              {report && report.candidates.length > 0 && (
+                <>
+                  <strong>
+                    {report.candidates.length} distinct lines · {choices.length}{" "}
+                    selected · maximum 100 per save
+                  </strong>
+                  <small>
+                    Matches are suggestions based on words and numbers. For
+                    differences, check dates, units and ownership. Resolve
+                    conflicts in Experience &amp; Skills or clarify the source
+                    before comparing again.
+                  </small>
+                  {!!report.replacing && (
+                    <p className="warning">
+                      Saving will withdraw the chosen version from all{" "}
+                      {report.replacing} linked records, including those outside
+                      this role. Facts that lose their only support will become
+                      private and unconfirmed.
+                    </p>
+                  )}
+                  {report.candidates.map(
+                    ({ text, relation, related, project }, i) => {
+                      const existing = claims.find((c) => c.id === related);
+                      return (
+                        <div key={i}>
+                          <label className="check">
+                            <input
+                              type="checkbox"
+                              disabled={
+                                ![
+                                  "new",
+                                  "corroborating",
+                                  "replace",
+                                  "restore",
+                                ].includes(relation)
+                              }
+                              checked={choices.includes(i)}
+                              onChange={(e) => {
+                                confirm(false);
+                                choose(
+                                  e.target.checked
+                                    ? [...choices, i]
+                                    : choices.filter((n) => n !== i),
+                                );
+                              }}
+                            />
+                            <span>
+                              <strong>{labels[relation]}</strong> · {text}
+                              {project != null && (
+                                <small>
+                                  {" "}
+                                  ·{" "}
+                                  {report.projects[project]
+                                    ? "Existing project"
+                                    : "New project"}{" "}
+                                  · {current.projects[project].title}
+                                </small>
+                              )}
+                            </span>
+                          </label>
+                          {existing && (
+                            <small>Existing: {existing.claim_text}</small>
+                          )}
+                          {choices.includes(i) &&
+                            (relation === "replace" ||
+                              (relation === "new" &&
+                                current.source_kind !==
+                                  "owner_correction")) && (
+                              <label className="check">
+                                <input
+                                  type="checkbox"
+                                  checked={corrected.includes(i)}
+                                  onChange={(e) => {
+                                    confirm(false);
+                                    correct(
+                                      e.target.checked
+                                        ? [...corrected, i]
+                                        : corrected.filter((n) => n !== i),
+                                    );
+                                  }}
+                                />
+                                {relation === "replace"
+                                  ? "Replace the existing figure with this corrected wording"
+                                  : "Record this wording as my correction"}
+                              </label>
+                            )}
+                        </div>
+                      );
+                    },
+                  )}
+                  {choices.some(
+                    (i) => report.candidates[i].relation !== "corroborating",
+                  ) && (
+                    <>
+                      <Usage
+                        value={use}
+                        change={(value) => {
+                          permit(value);
+                          confirm(false);
+                        }}
+                      />
+                      <small>
+                        Applies to new, corrected or reconfirmed facts and new
+                        project headings. Existing exclusions and parent
+                        permissions still apply.
+                      </small>
+                    </>
+                  )}
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      disabled={!choices.length}
+                      checked={independent}
+                      onChange={(e) => {
+                        attest(e.target.checked);
+                        confirm(false);
+                      }}
+                    />
+                    I can verify the selected facts and their project headings
+                    independently, even if I withdraw this source.
+                  </label>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      disabled={!choices.length || disputed}
+                      checked={consent}
+                      onChange={(e) => confirm(e.target.checked)}
+                    />
+                    I reviewed these excerpts for confidentiality and confirm
+                    they describe my own work in this role or project.{" "}
+                    {mapped &&
+                      "I approve the selected project headings under this role."}
+                    {use === "resume" &&
+                      " I approve the public wording for résumé use."}
+                    {current.supersedes &&
+                      " I approve withdrawing the earlier version everywhere."}
+                  </label>
+                  <small>
+                    Only approved wording, source and permission details, dates
+                    and fingerprints are saved. Corrections alone do not
+                    establish independent support.
+                  </small>
+                  <button
+                    disabled={
+                      !scope ||
+                      !choices.length ||
+                      choices.length > 100 ||
+                      disputed ||
+                      !consent
+                    }
+                    onClick={() =>
+                      runOnce("Saving evidence", async () => {
+                        const saved = await api<Claim[]>("/support/accept", {
+                          ...payload(),
+                          digest: report.digest,
+                          selected: choices,
+                          confirmed: consent,
+                          confirm_projects: mapped && consent,
+                          use,
+                          independent,
+                          corrected: corrected.filter((i) =>
+                            choices.includes(i),
+                          ),
+                        });
+                        update(saved);
+                        const remaining = topics(
+                          scope!,
+                          [...claims, ...saved],
+                          roles,
+                        );
+                        lastSaved.current = `Saved ${choices.length} ${choices.length === 1 ? "excerpt" : "excerpts"} for ${scope!.employer_or_context}. ${remaining.length ? "Strengthen next with " + remaining.map((t) => t.replace("_", "-")).join(", ") + "." : ""}`;
+                        advance(lastSaved.current);
+                      })
+                    }
+                  >
+                    Save selected excerpts
+                  </button>
+                </>
+              )}
             </>
           )}
           <button
@@ -434,6 +778,11 @@ export function Citations({ claim, run, update }: Actions & { claim: Claim }) {
             {source.filename} · {source.as_of ?? "Source date unknown"}
           </strong>
           <small>
+            Version {digest.slice(0, 8)} ·{" "}
+            {source.source_kind?.replaceAll("_", " ") ?? "supporting evidence"}
+            {claim.experience?.independent && " · Independently confirmed"}
+          </small>
+          <small>
             Linked {source.linked_at.slice(0, 10)}
             {source.as_of &&
             Date.now() - Date.parse(source.as_of) > 365 * 86400000
@@ -466,6 +815,28 @@ export function Citations({ claim, run, update }: Actions & { claim: Claim }) {
             }}
           >
             Unlink excerpt
+          </button>
+          <button
+            className="secondary"
+            onClick={() => {
+              if (
+                window.confirm(
+                  "Withdraw this source version from every linked role, project and fact? Records without other support or independent confirmation become private and unconfirmed. Existing downloads cannot be recalled.",
+                )
+              ) {
+                run("Withdrawing source version", async () =>
+                  update(
+                    await api<Claim[]>(
+                      `/support/versions/${digest}`,
+                      undefined,
+                      "DELETE",
+                    ),
+                  ),
+                );
+              }
+            }}
+          >
+            Withdraw this version everywhere
           </button>
         </div>
       ))}

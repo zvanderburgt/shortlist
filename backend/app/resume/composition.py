@@ -5,11 +5,12 @@ from typing import Literal
 
 from pydantic import Field, StrictInt
 
+from app.resume import responsibilities
 from app.resume.assembly import assessment, fit
 from app.resume.export import section
 from app.resume.tailoring import ClaimId, Contract
 from app.resume.validator import WORD, normalize, prohibited
-from app.resume.writing import QUALIFIED, polish
+from app.resume.writing import QUALIFIED, achievement_line, legacy_polish, polish
 
 
 class Review(Contract):
@@ -48,11 +49,16 @@ PROTECTED = re.compile(
 def surface_forms(record, summary):
     raw = record["originals"][0]["claim_text"]
     source = raw.rstrip(".!?")
-    edited = polish(raw).rstrip(".!?")
+    edited = legacy_polish(raw).rstrip(".!?")
     # Do not case-fold measured statements (e.g. MB versus Mb).
     yield source
     if edited != source:
         yield edited
+    # New edits are complete forms only. Do not use them as inputs for
+    # another rewrite or for an inferred summary about part of the object.
+    direct = polish(raw).rstrip(".!?")
+    if not summary and direct != edited:
+        yield direct
     # Swapping the leading verb leaves the entire measurement and actor intact.
     match = BUILD.fullmatch(edited)
     if match:
@@ -171,6 +177,8 @@ def admissible(item, rows, banned):
     sources = [r["originals"][0]["claim_text"] for r in records]
     if text in sources or not WORD.search(text):
         return False
+    if item.kind == "summary" and len(records) == 1 and text == achievement_line(records[0]):
+        return True
     return bound_assertions(text.rstrip(".!?"), records, item.kind == "summary")
 
 
@@ -198,6 +206,7 @@ def assemble(ids, rows, edits, header, omissions, requirements, aliases):
     if intro:
         intro = {**intro, "source_ids": [folded.get(k, k) for k in intro["source_ids"]]}
     if edits:
+        responsibilities.refresh(fitted)
         matches = assessment(requirements, aliases, fitted.values())["required"]["matches"]
         for key, row in fitted.items():
             visible = {key, *row["supports"]}

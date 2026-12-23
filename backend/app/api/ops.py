@@ -62,6 +62,7 @@ async def get_llm_usage(
             "v5",
             "v6",
             "v7",
+            "v8",
         }:
             try:
                 prompt = load_prompt(task, item.prompt_version)

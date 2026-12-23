@@ -78,6 +78,10 @@ async def banned_facts(db, user_id) -> list[str]:
     for stored, text, confirmed in rows:
         # Older extractions missed qualified constraint headings.
         current = separate_notes(text)[1] if confirmed else {}
+        # Existing imports treated questions as restrictions. Don't silently
+        # loosen that decision on upgrade or on a repeat extraction.
         for limits in (stored or {}, current):
-            facts.extend(line for lines in limits.values() for line in lines)
+            facts.extend(limits.get("banned_facts", []))
+            if (stored or {}).get("policy_version") != 2:
+                facts.extend(limits.get("open_questions", []))
     return list(dict.fromkeys(facts))

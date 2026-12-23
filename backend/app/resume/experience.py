@@ -3,10 +3,11 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 from sqlalchemy import select
 
 from app.db.models import ProfileClaim
+from app.resume.support import independent
 from app.resume.tailoring import Contract
 from app.resume.validator import prohibited
 
@@ -38,6 +39,37 @@ class Answer(Decision):
 class Permissions(Decision):
     use: Use
     excluded: list[str] = Field(max_length=30)
+    confirm_correction: StrictBool = False
+
+
+def has_support(claim):
+    """An orphaned excerpt cannot be revived by bulk verification."""
+    data = claim.experience or {}
+    if not data.get("support_only") or data.get("sources"):
+        return True
+    return independent(claim)
+
+
+def corrected_exclusions(claim):
+    """Only an explicitly approved, exact co-authorship correction can
+    resolve a leading ownership phrase on this one fact. A second match,
+    an inherited restriction, or an interview denial remains binding.
+    """
+    text = claim.claim_text
+    if (
+        claim.provenance != "owner_correction"
+        or claim.kind in {"heading", "stack"}
+        or not text.casefold().startswith(("co-designed ", "co-authored ", "co-developed "))
+    ):
+        return []
+    return [
+        rule
+        for rule in (claim.experience or {}).get("excluded", [])
+        if text[3:].casefold().startswith(rule.casefold())
+        and " " in rule.strip()
+        and prohibited(text, [rule])
+        and not prohibited(text[3 + len(rule) :], [rule])
+    ]
 
 
 def limits(claim):
@@ -83,13 +115,25 @@ async def evidence(db, owner, purpose="local", *, lock=False, memory=None):
     permissions = {"private": 0, "local": 1, "matching": 2, "resume": 3}
 
     def allowed(c):
-        text = [c.claim_text, c.employer_or_context, c.date_range or ""]
         chain = ancestry(c, rows)
         for item in chain:
             memory = item.experience or {}
-            if permissions[memory.get("use", "resume")] < permissions[purpose]:
+            if (
+                not has_support(item)
+                or permissions[memory.get("use", "resume")] < permissions[purpose]
+            ):
                 return False
-            if any(prohibited(value, limits(item)) for value in text):
+            rules = limits(item)
+            if any(
+                prohibited(value, rules) for value in (c.employer_or_context, c.date_range or "")
+            ):
+                return False
+            approved = memory.get("correction_approval")
+            if item is c and approved and approved["text"] == c.claim_text:
+                for rule in corrected_exclusions(c):
+                    if rule in approved["rules"]:
+                        rules.remove(rule)
+            if prohibited(c.claim_text, rules):
                 return False
         return bool(chain)
 
