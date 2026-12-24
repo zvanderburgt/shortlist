@@ -133,6 +133,7 @@ class ResumeMaster(Base):
     state: Mapped[str] = mapped_column(String(16), default="empty")
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     ticket: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    build_revision: Mapped[str | None] = mapped_column(String(64))
     revision: Mapped[str | None] = mapped_column(String(64))
     outline: Mapped[dict | None] = mapped_column(JSONBType)
     usage: Mapped[dict | None] = mapped_column(JSONBType)

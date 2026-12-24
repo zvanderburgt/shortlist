@@ -50,9 +50,11 @@ class IncompleteStream(Exception):
 
 async def _request_chat(client, url, headers, payload, started):
     if not payload.get("stream"):
-        return await client.post(url, headers=headers, json=payload), None, None
+        response = await client.post(url, headers=headers, json=payload)
+        return response, None, None
     async with client.stream("POST", url, headers=headers, json=payload) as response:
         if response.status_code != 200:
+            response.extensions["oversized"] = await plan.oversized(response)
             return response, None, None
         if "text/event-stream" not in response.headers.get("content-type", ""):
             await response.aread()
@@ -168,6 +170,8 @@ class OpenAICompatClient:
         self._http_client = http_client
         self._on_rejection = on_rejection
         self._sleep = sleep_fn
+        # Opt in per request to aggregate the exact ledger entries, including failures.
+        self.attempt_ids: list[uuid.UUID] | None = None
 
     def _build_headers(self, cfg) -> dict[str, str]:
         headers: dict[str, str] = {}
@@ -292,6 +296,8 @@ class OpenAICompatClient:
                 diagnostics=diagnostics,
                 slot=slot,
             )
+            if self.attempt_ids is not None:
+                self.attempt_ids.append(run_id)
             started = time.monotonic()
             finalized = False
             first_text_ms = None
@@ -335,6 +341,17 @@ class OpenAICompatClient:
                             error_code=f"chatgpt_{exc.status_code}",
                         )
                         finalized = True
+                        if exc.status_code == 413 and task_type.partition(":")[0] in (
+                            "build_master",
+                            "tailor_resume",
+                            "review_resume",
+                            "fit_resume",
+                        ):
+                            raise LLMRequestError(
+                                "Context limit exceeded",
+                                status_code=413,
+                                error_code="context_too_large",
+                            ) from exc
                         if exc.status_code == 503 and attempt + 1 < max_attempts:
                             await self._sleep(_compute_backoff_seconds(attempt, None))
                             continue
@@ -409,7 +426,10 @@ class OpenAICompatClient:
                         attempts_made,
                     )
 
-                error_code = f"http_{response.status_code}"
+                oversized = response.extensions.get("oversized")
+                if oversized is None:
+                    oversized = await plan.oversized(response)
+                error_code = "context_too_large" if oversized else f"http_{response.status_code}"
                 await self._ledger.finalize_attempt(
                     run_id,
                     status="http_error",

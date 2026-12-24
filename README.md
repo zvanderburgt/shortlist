@@ -1448,50 +1448,19 @@ and save locally. The latest approved header from a confirmed source is used by
 default. You can override it in Job Preferences. Existing uploads need this
 one-time approval. Editing only the header preserves text confirmation.
 
-Before asking the model to rank evidence, Shortlist looks for explicit duties
-and tools in the posting. It reserves candidate space for distinct work examples.
-This local analysis leaves the job score unchanged. A listed tool can establish
-a mention. Demonstration requires an attributed action on the relevant object.
-The parser uses a limited vocabulary and can miss duties or flag ambiguous wording.
+### Building a resume
 
-**Build resume** defaults to the standard generator (v9). It uses the Deep
-model for composition and a separate review.
-Both requests can incur provider charges. The first receives a scrubbed posting,
-a bounded set of verified records and an estimated space budget. It ranks the
-records, drafts a summary and bullets, and can propose up to three project
-questions. Check unusual identifiers before confirming uploads.
+**Build resume** uses Deep for the master and full draft from Inbox, the
+application detail page and the resume workspace. Fast may score a job first
+in Inbox. Scoring alone, opening history, downloading and saving a manual
+revision never generate a resume.
 
-Shortlist screens new prose for source references, privacy, scope, vocabulary,
-quantities and ownership limits. A second request checks the screened draft
-against its citations and the posting. It sees the same provider-eligible
-records, the proposed edits and a provisional page without your local contact
-header or local-only records. It can prioritize up to three overlooked entries
-and flag gaps. These requests use the same model. Agreement cannot establish
-factual accuracy. Check meaning, units, attribution and ownership before sharing.
-
-Automatic edits keep each action with its subject, object and measurements.
-Shortlist accepts narrow changes such as “Developed APIs in Python” to “Built
-Python APIs”. A local summary can pair a recent role title
-with an achievement from that role. Shortlist does not calculate years of
-experience for the summary.
-When a suggestion keeps just the first of two independent actions, Shortlist
-can offer it for manual approval. These checks can reject accurate paraphrases.
-The original evidence remains available in **Review selection**.
-
-The first download can include reviewed paraphrases, combined bullets from the
-same project or role, and conservative local edits. If the review fails or
-exceeds the remaining budget, Shortlist falls back to source wording and local
-edits. Changed evidence can require rebuilding. Under **Review selection**,
-compare each edit with the cited originals. Uncheck **Keep automatic edit** to
-restore the original wording. Reverting a combined bullet restores its separate
-sources. Save a new version to update downloads and check the print preview.
-
-### Full draft (experimental)
-
-Check **Full draft** on the application or resume screen before choosing
-**Build resume**. The API equivalent is `POST /api/jobs/{id}/tailor?mode=draft`.
-Leave it unchecked or omit the parameter for the standard build. Version
-history labels full drafts so you can compare both for the same job.
+**Upgrade note for API clients.** A bare `POST /api/jobs/{id}/tailor` now
+sends all resume-approved experience and skills from the selected sources to
+Deep. Previously this request sent a smaller ranked pool. Review the source
+selection before upgrading. For one release, `?mode=draft` is an equivalent
+deprecated alias. Explicit Standard, unknown and repeated modes return 422.
+Upgrade the UI, API and worker together.
 
 #### Deep master resume
 
@@ -1499,8 +1468,9 @@ Open **Deep master resume** in Experience to build, preview or download the
 Markdown used by Full draft. Deep organizes all resume-approved experience
 and skills from selected sources by theme, orders the material and chooses
 career highlights. Shortlist inserts the approved wording under the original
-roles and projects and includes any records Deep left out. Project stacks
-provide context only. Review permissions and wording before use. Original
+roles and projects and includes any records Deep left out. Positioning
+statements and project stacks provide context only. They cannot be cited
+as evidence for a bullet, achievement or skill. Review permissions and wording before use. Original
 files, private notes, contact details and education stay outside these calls.
 
 Enable **Automatically update as experience changes** to let the worker
@@ -1511,17 +1481,26 @@ and waits for 15 seconds without further edits. The master is independent
 of any posting and reused while its approved evidence, Deep model settings
 and prompt still match. Shortlist stores an outline of IDs and themes and
 reconstructs the Markdown from current records. A stale master is hidden.
-Full draft builds a missing or outdated master on demand even if automatic
-updates are off.
+A build refreshes a missing or outdated master even when automatic updates
+are off. A Deep provider, model or reasoning change invalidates the master
+and schedules a refresh for accounts with automatic updates enabled.
+Concurrent builds can wait up to 20 seconds for a matching refresh. If it
+is still running, the API returns 409 with Retry-After. Check status before
+retrying. If the provider context window is too small, narrow the selected
+resume sources. Shortlist never silently trims the master.
 
-Apply migration `0026_resume_masters` and restart the API and worker when
-upgrading. The master endpoints are `GET /api/master` for status and preview,
+Apply migrations through `0027_master_build_revision` and restart the API
+and worker. Older outlines require a refresh on next use. The master
+endpoints are `GET /api/master` for status and preview,
 `POST /api/master` for an on-demand build, and `PUT /api/master` with
 `{"enabled":true}` or `{"enabled":false}` for automatic updates.
 
 #### Writing and cutting the page
 
-The v11 writer gets the master and a shorter copy of the scrubbed posting.
+The v12 writer gets the v2 master and a shorter copy of the scrubbed posting.
+It looks for distinct examples across your career. It can keep an independent
+sentence from a longer source, combine compatible actions within a project
+and shorten skill groups while keeping parenthetical lists together.
 Deep chooses and phrases each line with source citations. Shortlist checks
 scope, restrictions, qualifications and measurements. A fresh conversation
 with Deep checks proposed changes against their citations before any cuts.
@@ -1531,24 +1510,34 @@ original wording. An unavailable review permits only originals.
 Shortlist measures the verified page with the local contact header and
 latest eligible education entry. If it exceeds the estimated Letter or A4
 budget or the revision source limit, Deep receives the posting, numbered
-lines, estimated savings and summary dependencies. It returns an ordered
-list of removals. Shortlist stops at the first fit. Combined bullets stay
+lines, estimated savings for individual lines and entire headings, summary
+dependencies and local estimates of which duties rely on just one example.
+Deep ranks every line for removal except one experience line to retain.
+Shortlist applies the fewest cuts in that order that satisfy both limits. Combined bullets stay
 together and the introduction must go before its supporting lines. Invalid
-or insufficient cuts stop the build. You can retry or choose the standard
-build. Check **Generation report** for master reuse, removals and usage.
+or insufficient cuts stop the build. Check **Generation report** for master
+reuse, removals and usage. Totals include failed attempts in this build.
+Separate background refreshes appear in Usage.
+
+A warm build uses one writer pass, at most one
+verification pass and at most one fitting pass. A cold build also needs a
+master pass. Retries and schema repair can add paid provider requests.
+Check Usage and history before retrying an interrupted build.
 
 Review meaning and qualifications before sending. The writer and verifier can miss the
 same mistake, and the checks can reject sound edits. The [paired benchmark](docs/resume-benchmark.md)
-compares untouched first downloads against v9 on three development jobs,
+compares untouched first downloads against a frozen Full Draft control on three development jobs,
 then against Hermes on at least ten separate postings.
 
 ### Reviewing the result
 
-**Generation report** explains the initial selection. In standard mode the model ranks a bounded
-subset of eligible evidence. Local layout can restore relevant earlier roles
-and specialty skills, attach education and project stacks, and omit repeated
-accomplishments or entries that exceed the estimated page budget. Review
-selection shows the reason beside each omitted entry. **Editorial review**
+**Generation report** explains the initial selection. In **Review selection**,
+compare edits with the approved sources. Each entry shows whether the
+writer used the original, proposed wording that failed a local check or
+verification, or removed it to fit the page.
+Uncheck an automatic edit to restore the original wording. Reverting a
+combined bullet restores its separate sources. Save a new version to update
+the download. **Editorial review**
 flags omitted positions, possible date conflicts and some wording or count
 inconsistencies. These checks are heuristic and stay out of the export.
 Check the final print preview for actual pagination.

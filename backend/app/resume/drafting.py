@@ -77,19 +77,22 @@ def prepare(draft, rows, sent, header, allowed, audit):
             and not others
             and item.text == rows[key]["originals"][0]["claim_text"]
         ):
+            generation.mark(rows, item.source_ids, "verbatim")
             continue  # Exact copies already have the owner's approval.
         proposed += 1
+        if item.kind == "bullet":
+            generation.mark(rows, item.source_ids, "edited")
         if allowed(item) and grounding.safe(item, rows):
             changes.append(item.model_dump())
         else:
+            generation.mark(rows, item.source_ids, "filtered")
             if item.kind == "bullet":
                 rejected.update(item.source_ids)
-            generation.mark(rows, item.source_ids, "filtered")
-    changes = [
-        item
-        for item in changes
-        if item["kind"] != "summary" or rejected.isdisjoint(item["source_ids"])
-    ]
+                generation.mark(rows, item.source_ids, "restored")
+    for item in changes.copy():
+        if item["kind"] == "summary" and rejected.intersection(item["source_ids"]):
+            generation.mark(rows, item["source_ids"], "intro_suppressed")
+            changes.remove(item)
     page = draft_layout.Page(ids, rows, changes, header)
     audit.update(
         ranked=len(ids),
@@ -158,8 +161,15 @@ async def verify(*, client, uid, model, still_allowed, job_json, page, edits, ro
         if verdicts.get(i) == "supported" and rejected.isdisjoint(item["source_ids"]):
             accepted.append(Suggestion.model_validate(item))
             event = "supported"
+        elif verdicts.get(i) == "supported":
+            event = "intro_suppressed"
         else:
             event = "review_rejected" if verdicts else "review_unavailable"
         generation.mark(rows, item["source_ids"], event)
+        if item["kind"] == "bullet":
+            if event != "supported":
+                generation.mark(rows, item["source_ids"], "restored")
+            elif len(item["source_ids"]) > 1:
+                generation.mark(rows, item["source_ids"], "merged")
     audit["supported"] = len(accepted)
     return accepted

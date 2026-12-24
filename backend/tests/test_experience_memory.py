@@ -1,9 +1,11 @@
+import pytest
 from sqlalchemy import select
 
-from app.api.variants import library
 from app.db.models import LlmRun
 from app.resume.experience import evidence
-from tests.test_variants import completion
+from app.resume.library import library
+from tests.test_drafting import bullet, outline, warm
+from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as setup
 
 
@@ -14,26 +16,27 @@ async def test_questions_are_scoped_reversible_and_private(setup):
     assert (await other.put(url, json=response)).status_code == 404
     assert (await client.put(url, json=response)).status_code == 200
     assert (await client.put(url, json=response)).status_code == 409
-    route.mock(
-        return_value=completion(
-            selected_claim_ids=["real", "different"],
-            follow_ups=[dict(source_id=k, topic="operations") for k in ("real", "different")],
-        )
+    draft = completion(
+        lines=[bullet(ORIGINAL), bullet("Used Rust", "different")],
+        follow_ups=[dict(source_id=k, topic="operations") for k in ("real", "different")],
     )
-    export = (await client.post(job + "/tailor")).json()
+    route.mock(side_effect=[outline("real"), draft, outline("real"), draft])
+    export = (await client.post(job + "/tailor")).raise_for_status().json()
     assert export["validation_report_json"]["follow_ups"] == [
         dict(source_id="different", topic="operations")
     ]
-    assert "formal on-call" not in str(export) + str(route.calls[-1].request.content)
+    assert "formal on-call" not in str(export)
+    assert all("formal on-call" not in call.request.content.decode() for call in route.calls)
     assert (await client.put(url, json=dict(topic="operations", state="reset"))).status_code == 200
     revision = await client.post(
         f"/api/variants/{export['id']}/render", json={"selected_claim_ids": ["real"]}
     )
     assert revision.status_code == 201
-    assert (
-        len((await client.post(job + "/tailor")).json()["validation_report_json"]["follow_ups"])
-        == 2
-    )
+    assert route.call_count == 2
+    rebuilt = (await client.post(job + "/tailor")).raise_for_status().json()
+    assert len(rebuilt["validation_report_json"]["follow_ups"]) == 2
+    assert not rebuilt["validation_report_json"]["generation"]["master_reused"]
+    assert route.call_count == 4
 
 
 async def test_own_facts_with_scoped_permissions(setup, test_env):
@@ -100,26 +103,28 @@ async def test_standalone_answer_inherits_wording_restrictions(setup):
     client, _, job, route, _ = setup
     response = await client.put(
         "/api/claims/real/answers",
-        json=dict(topic="methods", state="answered", use="resume", facts=["Built internal APIs"]),
+        json=dict(
+            topic="methods", state="answered", use="resume", facts=["Developed billing APIs"]
+        ),
     )
     fact = response.json()[1]["id"]
     assert (
         await client.put(
-            "/api/claims/real/permissions", json=dict(use="resume", excluded=["Built APIs"])
+            "/api/claims/real/permissions", json=dict(use="resume", excluded=["Built billing APIs"])
         )
     ).status_code == 200
-    route.mock(
-        return_value=completion(
-            selected_claim_ids=[fact],
-            suggestions=[dict(kind="bullet", source_ids=[fact], text="Built APIs")],
-        )
-    )
-    export = (await client.post(job + "/tailor")).json()
+    await warm(client, route)
+    route.mock(return_value=completion(lines=[bullet("Built billing APIs", fact)]))
+    export = (await client.post(job + "/tailor")).raise_for_status().json()
+    assert route.call_count == 1
+    assert export["validation_report_json"]["generation"]["locally_filtered"] == 1
     assert export["validation_report_json"]["suggestions"] == []
-    assert "Built internal APIs" in export["rendered_markdown"]
+    assert "Built billing APIs" not in str(export)
+    assert "Developed billing APIs" in export["rendered_markdown"]
 
 
-async def test_revocation_stops_repair(setup, test_env):
+@pytest.mark.parametrize("stage", ["master", "writer"])
+async def test_revocation_stops_repair(setup, test_env, stage):
     client, _, job, route, _ = setup
 
     async def revoke(request):
@@ -127,10 +132,15 @@ async def test_revocation_stops_repair(setup, test_env):
             "/api/claims/real/permissions", json=dict(use="private", excluded=[])
         )
         assert saved.status_code == 200
-        return completion(selected_claim_ids=[])
+        return completion(stories=[]) if stage == "master" else completion(lines=[])
 
+    if stage == "writer":
+        await warm(client, route)
     route.mock(side_effect=revoke)
     assert (await client.post(job + "/tailor")).status_code == 409
     assert route.call_count == 1
+    assert (await client.get(job + "/variants")).json() == []
     async with test_env[0]() as db:
-        assert (await db.scalars(select(LlmRun))).one().status != "pending"
+        runs = (await db.scalars(select(LlmRun))).all()
+        assert len(runs) == (1 if stage == "master" else 2)
+        assert all(run.status != "pending" for run in runs)

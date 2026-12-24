@@ -92,6 +92,7 @@ const data: Record<string, unknown> = {
   "/intake/extractions": { id: "run" },
   "/intake/extractions/run": { pending: false },
   "/claims/C1/verify": claim,
+  "/master": { state: "ready", automatic: false },
   "/jobs/j/variants": [],
   "/jobs/j/tailor": resume,
   "/variants/variant/render": {
@@ -104,6 +105,9 @@ const data: Record<string, unknown> = {
 };
 const calls: {
   path: string;
+  method?: string;
+  signal?: AbortSignal | null;
+  keepalive?: boolean;
   body?: Record<string, unknown>;
   headers: Headers;
 }[] = [];
@@ -121,10 +125,13 @@ beforeEach(() => {
       const path = url.slice(4);
       calls.push({
         path,
+        method: init.method,
+        signal: init.signal,
+        keepalive: init.keepalive,
         body: init.body ? JSON.parse(String(init.body)) : undefined,
         headers: new Headers(init.headers),
       });
-      const res = responses[path];
+      const res = await responses[path];
       if (res instanceof Response) return res.clone();
       return Response.json(res ?? { detail: "Unexpected endpoint" }, {
         status: res ? 200 : 404,
@@ -597,7 +604,7 @@ describe("Experience", () => {
   });
 });
 describe("Resume assembly", () => {
-  async function start(action = "Build resume", draft = false) {
+  async function start(action = "Build resume") {
     responses["/claims"] = [claim];
     responses["/jobs"] = [
       {
@@ -623,22 +630,189 @@ describe("Resume assembly", () => {
     await user.click(await link("Shortlist"));
     await user.click(await button(/In progress/));
     await user.click(await button(/Developer/));
-    if (draft) {
-      await user.click(
-        await screen.findByRole("checkbox", { name: /Full draft/ }),
-      );
-      expect(screen.getByText(/This can cost more/)).toBeTruthy();
-    }
+    await button(action);
+    expect(screen.queryByRole("checkbox", { name: /Full draft/ })).toBeNull();
+    expect(screen.getByText(/Deep uses all résumé-approved/)).toBeTruthy();
     await user.click(await button(action));
     return user;
   }
-  it("opts into a full draft for a job and identifies source fallback", async () => {
-    const path = "/jobs/j/tailor?mode=draft";
+  it.each(["v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12"])(
+    "opens, downloads, resets and revises a saved %s export without generating",
+    async (prompt_version) => {
+      const fullDraft = ["v10", "v11", "v12"].includes(prompt_version);
+      const moved = prompt_version === "v9";
+      const edits = fullDraft || moved;
+      const selected_claim_ids = edits ? ["C1", "C2", "C3", "C4"] : ["C1"];
+      const saved = {
+        ...resume,
+        prompt_version,
+        tailoring_plan_json: { selected_claim_ids, prompt_version },
+        validation_report_json: {
+          contact_source_doc_id: "doc",
+          choices: [
+            ...resume.validation_report_json.choices,
+            {
+              id: "C3",
+              group: "lake",
+              supports: ["lake"],
+              originals: [{ ...claim, id: "C3", claim_text: "Shipped APIs" }],
+            },
+            {
+              id: "C4",
+              group: "skills",
+              supports: [],
+              originals: [
+                {
+                  ...claim,
+                  category: "skill",
+                  id: "C4",
+                  claim_text: "Python, Go",
+                },
+              ],
+            },
+          ],
+          ...(edits && {
+            summary_source: moved ? "C3" : null,
+            suggestions: [
+              {
+                kind: "bullet",
+                source_ids: ["C1", "C2"],
+                text: "Built and tested APIs.",
+              },
+              { kind: "summary", source_ids: ["C3"], text: "Shipped APIs." },
+              { kind: "bullet", source_ids: ["C4"], text: "Python" },
+            ],
+            reviewed_indices: fullDraft ? [0, 1, 2] : [0],
+            automatic_suggestions: [0, 1, 2],
+          }),
+        },
+      };
+      responses["/intake/documents"] = [
+        { ...preview, has_contact: true, confirmed_at: "today" },
+      ];
+      responses["/jobs/j/variants"] = [saved];
+      responses["/variants/variant"] = saved;
+      history.replaceState(null, "", "/jobs/j/tailor");
+      responses["/claims"] = [claim];
+      responses["/jobs"] = [{ id: "j", title: "Developer", company: "Lab" }];
+      const user = userEvent.setup();
+      render(<App />);
+      const frame = await screen.findByTitle("ATS resume preview");
+      expect(frame.getAttribute("srcdoc")).toContain(resume.rendered_html);
+      expect(!!screen.queryByText(/Full draft · Profile/)).toBe(fullDraft);
+      const download = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => {});
+      const url = vi.fn(() => "blob:test");
+      vi.stubGlobal(
+        "URL",
+        class extends URL {
+          static createObjectURL = url;
+          static revokeObjectURL = vi.fn();
+        },
+      );
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(
+          screen.getByRole("button", { name: "Download Markdown" }),
+        );
+        vi.advanceTimersByTime(5000);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test");
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(download).toHaveBeenCalledOnce();
+      expect(url).toHaveBeenCalledOnce();
+      if (edits) {
+        expect(screen.getByText("Combined bullet")).toBeTruthy();
+        expect(screen.getByText("Compact skills")).toBeTruthy();
+        expect(screen.getAllByText(/Checked by the model/)).toHaveLength(
+          fullDraft ? 3 : 1,
+        );
+        if (moved)
+          expect(screen.getByText(/Shown in the summary/)).toBeTruthy();
+        const automatic = () =>
+          screen.getAllByLabelText<HTMLInputElement>("Keep automatic edit");
+        expect(automatic().every((edit) => edit.checked)).toBe(true);
+        expect((await button("Save new version")).disabled).toBe(true);
+        await user.click(automatic()[1]);
+        await user.click(await button("Reset selection"));
+        const summary = automatic()[1];
+        expect(summary.checked).toBe(true);
+        await user.click(summary);
+      } else {
+        await user.click(screen.getByText(/Review selection ·/));
+        await user.click(screen.getByLabelText("Tested APIs"));
+        await user.click(await button("Reset selection"));
+        expect(
+          screen.getByLabelText<HTMLInputElement>("Tested APIs").checked,
+        ).toBe(false);
+        await user.click(screen.getByLabelText("Tested APIs"));
+      }
+      await user.click(await button("Save new version"));
+      expect(calls.filter((c) => c.body).map((c) => [c.path, c.body])).toEqual([
+        [
+          "/variants/variant/render",
+          {
+            selected_claim_ids: edits ? selected_claim_ids : ["C1", "C2"],
+            contact_source_doc_id: "doc",
+            ...(edits && { approved_suggestions: [0, 2] }),
+          },
+        ],
+      ]);
+      expect(calls.some((c) => /\/tailor|\/master/.test(c.path))).toBe(false);
+    },
+  );
+  it("keeps older drafts read-only and allows opening a withdrawn export locally", async () => {
+    const draft = {
+      ...resume,
+      id: "old",
+      kind: "draft",
+      prompt_version: "v3",
+      tailoring_plan_json: {},
+      validation_report_json: {},
+    };
+    const oldExport = {
+      ...resume,
+      id: "snapshot",
+      evidence_status: "unknown",
+      tailoring_plan_json: {
+        ...resume.tailoring_plan_json,
+        prompt_version: "v3",
+      },
+      validation_report_json: {},
+    };
+    responses["/jobs/j/variants"] = [draft, oldExport, resume];
+    responses["/variants/old"] = draft;
+    responses["/variants/snapshot"] = oldExport;
+    responses["/variants/variant"] = { ...resume, evidence_status: "stale" };
+    const user = await start("Resume history");
+    await screen.findByText(/Historical draft/);
+    expect(screen.queryByText("Save new version")).toBeNull();
+    await user.selectOptions(
+      screen.getByLabelText("Variant history"),
+      "snapshot",
+    );
+    await screen.findByText(/incomplete source history/);
+    expect(await button("Download Markdown")).toBeTruthy();
+    expect(screen.queryByText("Save new version")).toBeNull();
+    await user.selectOptions(
+      screen.getByLabelText("Variant history"),
+      "variant",
+    );
+    await screen.findByText(/This saved copy uses evidence/);
+    expect(await button("Download Markdown")).toBeTruthy();
+    expect(calls.some((c) => c.body || /\/tailor|\/master/.test(c.path))).toBe(
+      false,
+    );
+  });
+  it("uses the same bare POST from the application and workspace and identifies source fallback", async () => {
+    const path = "/jobs/j/tailor";
     responses[path] = {
       ...resume,
       tailoring_plan_json: {
         ...resume.tailoring_plan_json,
-        prompt_version: "v10",
+        prompt_version: "v12",
       },
       validation_report_json: {
         ...resume.validation_report_json,
@@ -654,19 +828,110 @@ describe("Resume assembly", () => {
         },
       },
     };
-    const user = await start("Build resume", true);
+    const user = await start();
     await screen.findByText(/This draft uses original wording only/);
     expect(screen.getByText(/Full draft · Profile/)).toBeTruthy();
     expect(
       screen.getByText(/321 characters of approved material/),
     ).toBeTruthy();
     expect(calls.filter((c) => c.path === path)).toHaveLength(1);
-    expect(calls.filter((c) => c.path === "/jobs/j/tailor")).toHaveLength(0);
-    await user.click(screen.getByRole("checkbox", { name: /Full draft/ }));
+    const workspace = within(
+      screen.getByLabelText("Variant history").closest("section")!,
+    );
+    expect(
+      workspace.queryByRole("checkbox", { name: /Full draft/ }),
+    ).toBeNull();
+    expect(workspace.getByText(/Deep uses all résumé-approved/)).toBeTruthy();
+    expect(workspace.getByRole("option", { name: /Full draft/ })).toBeTruthy();
     await user.click(await button("Build resume"));
     await waitFor(() =>
       expect(calls.filter((c) => c.path === path)).toHaveLength(2),
     );
+    expect(calls.filter((c) => c.path.includes("/tailor"))).toMatchObject([
+      { path, method: "POST", body: undefined, keepalive: false },
+      { path, method: "POST", body: undefined, keepalive: false },
+    ]);
+  });
+  it("shows the in-flight master, reports a timeout and waits for an explicit retry", async () => {
+    const path = "/jobs/j/tailor";
+    responses["/master"] = { state: "building", automatic: true };
+    let finish!: (res: Response) => void;
+    responses[path] = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const user = await start();
+    await screen.findByText(/Updating master résumé/);
+    expect(calls.filter((c) => c.path === "/master")).toMatchObject([
+      { method: "GET" },
+    ]);
+    expect(calls.find((c) => c.path === path)?.signal?.aborted).toBe(false);
+    finish(
+      Response.json(
+        {
+          detail:
+            "Deep is updating your master resume. Retry once it finishes.",
+        },
+        { status: 409, headers: { "Retry-After": "3" } },
+      ),
+    );
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Retry once it finishes",
+    );
+    expect(calls.filter((c) => c.path === path)).toHaveLength(1);
+    responses["/master"] = { state: "ready", automatic: true };
+    responses[path] = resume;
+    await user.click(await button("Build resume"));
+    await screen.findByTitle("ATS resume preview");
+    expect(calls.filter((c) => c.path === path)).toHaveLength(2);
+  });
+  it("aborts a waiting build and ignores its late result after switching jobs", async () => {
+    responses["/master"] = { state: "building", automatic: false };
+    let finish!: (value: unknown) => void;
+    responses["/jobs/j/tailor"] = new Promise((resolve) => {
+      finish = resolve;
+    });
+    await start();
+    await screen.findByText(/Updating master résumé/);
+    const request = calls.find((c) => c.path === "/jobs/j/tailor")!;
+    responses["/jobs/other"] = {
+      ...(responses["/jobs/j"] as object),
+      id: "other",
+      title: "Designer",
+    };
+    responses["/jobs/other/variants"] = [];
+    history.pushState(null, "", "/shortlist/other/tailor");
+    fireEvent(window, new PopStateEvent("popstate"));
+    expect(request.signal?.aborted).toBe(true);
+    finish(resume);
+    await screen.findByText("Designer · Lab");
+    await waitFor(() =>
+      expect(screen.queryByText(/Building resume…/)).toBeNull(),
+    );
+    history.back();
+    await screen.findByText("Developer · Lab");
+    await screen.findByText("No versions yet");
+    expect(screen.queryByTitle("ATS resume preview")).toBeNull();
+    expect(calls.filter((c) => c.path.includes("/tailor"))).toHaveLength(1);
+  });
+  it("keeps unsaved selections on cancellation from either action and after an ambiguous request", async () => {
+    const user = await start();
+    await user.click(await screen.findByText(/Review selection ·/));
+    await user.click(screen.getByLabelText("Tested APIs"));
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    await user.click(await button("Build resume"));
+    await user.click(await button("Back to application"));
+    await user.click(await button("Build resume"));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(calls.filter((c) => c.path.includes("/tailor"))).toHaveLength(1);
+    confirm.mockReturnValue(true);
+    responses["/jobs/j/tailor"] = new Response(null, { status: 504 });
+    await user.click(await button("Build resume"));
+    await screen.findByText(/Check resume history and Usage/);
+    expect(screen.getByLabelText<HTMLInputElement>("Tested APIs").checked).toBe(
+      true,
+    );
+    expect(screen.getByTitle("ATS resume preview")).toBeTruthy();
+    expect(calls.filter((c) => c.path.includes("/tailor"))).toHaveLength(2);
   });
   it("opens the latest version locally and removes orphaned stack entries", async () => {
     responses["/jobs/j/variants"] = [resume];
@@ -1107,6 +1372,11 @@ it("drops old endpoint secrets and clears rates when switching providers", async
   await user.click(await link("Settings"));
   await user.click(await button("Models & system"));
   await user.click(await button("Model connection"));
+  expect(
+    await screen.findByText(
+      /paid master résumé refresh if automatic updates are on/,
+    ),
+  ).toBeTruthy();
   await user.click(await button("Configure OpenAI API"));
   const key = await screen.findByLabelText<HTMLInputElement>(/API key/);
   expect(key.value).toBe("");
@@ -1860,6 +2130,101 @@ it("offers authenticated read-only discovery during setup and opens Watch withou
   expect(await button("Test & save")).toBeTruthy();
 });
 
+describe("Inbox scoring and resume builds", () => {
+  const posting = {
+    title: "Engineer",
+    company: "Aspen",
+    description: "Build APIs",
+    url: "https://jobs.lever.co/aspen/1",
+  };
+  const detail = {
+    ...posting,
+    id: "j",
+    extracted_json: {},
+    description_plain: posting.description,
+    score: {
+      final_score: 80,
+      breakdown_json: { filter_reasons: [], unknowns: [] },
+    },
+  };
+  async function inbox() {
+    const user = userEvent.setup();
+    history.replaceState(null, "", "/shortlist");
+    responses["/claims"] = [claim];
+    responses["/sources/listings?view=inbox&offset=0&fit=eligible&sort=fit"] = {
+      items: [
+        {
+          posting,
+          id: "post",
+          source: "Lever",
+          last_seen: "2026-12-01T08:00:00Z",
+        },
+      ],
+      more: false,
+    };
+    render(<App />);
+    await user.click(await button("Engineer"));
+    return user;
+  }
+  it("retains a build through both warning stages without generating on cancel", async () => {
+    const user = await inbox();
+    expect(
+      screen.getByText(/Fast may score the job. Deep uses all résumé-approved/),
+    ).toBeTruthy();
+    responses["/jobs/manual"] = {
+      stage: "preflight",
+      warnings: ["level_excluded"],
+      confirmation: "first",
+    };
+    await user.click(await button("Build resume"));
+    await user.click(await button("Cancel"));
+    await user.click(await button("Build resume"));
+    responses["/jobs/manual"] = {
+      stage: "extracted",
+      warnings: ["canada_ineligible"],
+      confirmation: "second",
+    };
+    await user.click(await button("Score and build resume"));
+    await screen.findByText("canada ineligible");
+    expect(calls.some((c) => c.path.includes("/tailor"))).toBe(false);
+    responses["/jobs/manual"] = detail;
+    await user.click(await button("Score and build resume"));
+    await screen.findByTitle("ATS resume preview");
+    expect(
+      calls
+        .filter((c) => c.path === "/jobs/manual")
+        .map((c) => c.body?.confirmation),
+    ).toEqual([undefined, undefined, "first", "second"]);
+    expect(calls.filter((c) => c.path.includes("/tailor"))).toMatchObject([
+      { path: "/jobs/j/tailor", method: "POST", body: undefined },
+    ]);
+  });
+  it("opens a scored job without building a resume", async () => {
+    const user = await inbox();
+    responses["/jobs/manual"] = detail;
+    await user.click(await button("Score with Fast"));
+    await button("Resume history");
+    expect(
+      calls.some((c) => c.path.includes("/tailor") || c.path === "/master"),
+    ).toBe(false);
+  });
+  it("drops the build intent if navigation leaves while scoring", async () => {
+    const user = await inbox();
+    let finish!: (value: unknown) => void;
+    responses["/jobs/manual"] = new Promise((resolve) => {
+      finish = resolve;
+    });
+    await user.click(await button("Build resume"));
+    await user.click(await link("Experience"));
+    expect(calls.find((c) => c.path === "/jobs/manual")?.signal?.aborted).toBe(
+      true,
+    );
+    finish(detail);
+    await waitFor(() => expect(screen.queryByText(/Scoring job/)).toBeNull());
+    expect(calls.some((c) => c.path.includes("/tailor"))).toBe(false);
+    expect(location.pathname).toBe("/experience");
+  });
+});
 it("opens Digest after setup and starts, archives and reopens a discovered application", async () => {
   const user = userEvent.setup();
   const now = "2026-12-17T07:00:00Z";
@@ -1931,6 +2296,38 @@ it("opens Digest after setup and starts, archives and reopens a discovered appli
       .filter((c) => c.path.endsWith("/application"))
       .map((c) => c.body?.state),
   ).toEqual(["completed", "in_progress"]);
+});
+
+it("distinguishes Full draft writers, master refreshes and archived usage", async () => {
+  history.replaceState(null, "", "/usage");
+  responses["/ops/llm-usage"] = {
+    ...usage,
+    recent_runs: [
+      ["build_master", "v1"],
+      ["tailor_resume", "v9"],
+      ["tailor_resume", "v10"],
+      ["tailor_resume", "v11"],
+      ["tailor_resume:repair", "v12"],
+    ].map(([task_type, prompt_version], id) => ({
+      id,
+      task_type,
+      prompt_version,
+      prompt_template: "Template " + prompt_version,
+      cost_usd: "0.001",
+      model_id: "local",
+      slot: "deep",
+    })),
+  };
+  render(<App />);
+  await screen.findByText("Master resume");
+  expect(screen.getByText("tailor resume")).toBeTruthy();
+  expect(screen.getAllByText("Full draft writer")).toHaveLength(2);
+  expect(screen.getByText("Full draft writer · repair")).toBeTruthy();
+  expect(screen.getByText("Template v9")).toBeTruthy();
+  expect(screen.getByText("Template v12")).toBeTruthy();
+  expect(
+    calls.some((c) => c.path.includes("/tailor") || c.path === "/master"),
+  ).toBe(false);
 });
 
 it("identifies reached limits and shows meters only for positive caps", async () => {

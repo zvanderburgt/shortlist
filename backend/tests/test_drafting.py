@@ -11,7 +11,7 @@ from tests.test_experience_variants import record
 from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as setup
 
-MODE = "/tailor?mode=draft"
+MODE = "/tailor"
 EDIT = ORIGINAL.replace("Built", "Developed")
 
 
@@ -68,10 +68,10 @@ async def test_full_master_scoped_review_and_reversible_export(setup, test_env):
     draft = (await client.post(job + MODE)).raise_for_status().json()
     report = draft["validation_report_json"]
     audit = report["generation"]
-    assert draft["tailoring_plan_json"]["prompt_version"] == "v11"
+    assert draft["tailoring_plan_json"]["prompt_version"] == "v12"
     assert audit["brief_chars"] < audit["job_chars"]
     assert audit["mode"] == "draft" and audit["fallback"] is None, audit
-    assert audit["passes"]["writer"]["prompt_version"] == "v11"
+    assert audit["passes"]["writer"]["prompt_version"] == "v12"
     assert audit["passes"]["reviewer"]["prompt_version"] == "v5"
     assert set(audit["paper_points"]) == {"Letter", "A4"}
     assert report["automatic_suggestions"] == report["reviewed_indices"] == [0]
@@ -116,7 +116,7 @@ async def test_full_master_scoped_review_and_reversible_export(setup, test_env):
     )
     assert restored["rendered_markdown"] == draft["rendered_markdown"]
     versions = (await client.get(job + "/variants")).raise_for_status().json()
-    assert [v["prompt_version"] for v in versions] == ["v11"] * 3
+    assert [v["prompt_version"] for v in versions] == ["v12"] * 3
     async with factory.begin() as db:
         (await db.get(ProfileClaim, "a")).verified_by_user = False
     assert (await client.post(path, json=body)).status_code == 409
@@ -257,7 +257,7 @@ async def test_approved_originals_and_prohibited_edits_do_not_require_review(set
     assert ORIGINAL in draft["rendered_markdown"]
 
 
-@pytest.mark.parametrize("cuts", [[12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2], [99], [2]])
+@pytest.mark.parametrize("cuts", [[12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2], [99], [2], "budget"])
 async def test_deep_chooses_only_needed_cuts_after_verification(setup, test_env, cuts):
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
@@ -282,10 +282,18 @@ async def test_deep_chooses_only_needed_cuts_after_verification(setup, test_env,
             )
             lines.append(bullet(text, key))
     await warm(client, route)
+    if cuts == "budget":
+        # The master and writer consume the cap. Review restores the originals,
+        # but the oversized page still requires an authorized cut decision.
+        test_env[-1].max_daily_requests = 2
     route.mock(
         side_effect=[completion(lines=lines), verdict("unsupported"), completion(remove=cuts)]
     )
     response = await client.post(job + MODE)
+    if cuts == "budget":
+        assert response.status_code == 429 and "page cuts" in response.text
+        assert route.call_count == 1 and not (await client.get(job + "/variants")).json()
+        return
     assert route.call_count == 3
     request = json.loads(route.calls[-1].request.content)
     assert request["model"] == test_env[-1].llm_deep_model
@@ -303,5 +311,228 @@ async def test_deep_chooses_only_needed_cuts_after_verification(setup, test_env,
     assert 1 < len(removed) < len(cuts)
     assert removed == [f"work-{i - 1}" for i in cuts[: len(removed)]]
     assert audit["page_excluded"] == len(removed)
+    assert audit["passes"]["fit"]["prompt_version"] == "v2"
+    assert audit["totals"]["attempts"] == 3
+    assert audit["outcomes"]["page_limit"] == len(removed)
     text = draft["rendered_markdown"]
     assert "Led project 11." not in text and "Led project 1." in text and ORIGINAL in text
+
+
+@pytest.mark.parametrize(
+    "mode", ["standard", "bogus", "", "standard&mode=draft", "draft&mode=draft"]
+)
+async def test_reject_retired_or_ambiguous_modes_before_spending(setup, mode):
+    client, _, job, route, _ = setup
+    assert (await client.post(job + MODE + "?mode=" + mode)).status_code == 422
+    assert not route.calls
+    assert not (await client.get(job + "/variants")).json()
+
+
+async def test_deprecated_draft_alias_reuses_the_same_master(setup):
+    client, _, job, route, _ = setup
+    route.mock(
+        side_effect=[
+            outline("real"),
+            completion(lines=[bullet(ORIGINAL)]),
+            completion(lines=[bullet(ORIGINAL)]),
+        ]
+    )
+    first = (await client.post(job + MODE)).raise_for_status().json()
+    other = (await client.post(job + MODE + "?mode=draft")).raise_for_status().json()
+    assert first["rendered_markdown"] == other["rendered_markdown"]
+    assert first["prompt_hash"] == other["prompt_hash"]
+    assert other["validation_report_json"]["generation"]["master_reused"]
+    assert route.call_count == 3
+
+
+@pytest.mark.parametrize("cached", [True, False])
+@pytest.mark.parametrize("status", [400, 413])
+async def test_context_limit_never_truncates_or_exposes_provider_text(setup, cached, status):
+    import httpx
+
+    client, _, job, route, _ = setup
+    if cached:
+        await warm(client, route)
+    error = {"code": "context_length_exceeded", "message": "PRIVATE INPUT"}
+    route.mock(return_value=httpx.Response(status, json={"error": error}))
+    response = await client.post(job + MODE)
+    assert response.status_code == 422, response.text
+    assert "fewer resume sources" in response.text and "PRIVATE INPUT" not in response.text
+    assert route.call_count == 1
+    assert not (await client.get(job + "/variants")).json()
+
+
+@pytest.mark.parametrize("change", ["none", "posting", "navigation"])
+@pytest.mark.parametrize("test_env", ["concurrent"], indirect=True)
+async def test_build_continues_once_after_join_only_if_still_requested(
+    setup, test_env, monkeypatch, change
+):
+    import asyncio
+
+    from fastapi import Request
+
+    from app.api.master import refresh_due
+    from app.resume import master
+
+    client, _, job, route, _ = setup
+    factory, _, _, cfg = test_env
+    started, joined = asyncio.Event(), asyncio.Event()
+    join = master.join
+
+    async def waiting(*args):
+        joined.set()
+        return await join(*args)
+
+    async def disconnected(self):
+        return change == "navigation" and joined.is_set()
+
+    async def respond(request):
+        if started.is_set():
+            return completion(lines=[bullet(ORIGINAL)])
+        started.set()
+        await joined.wait()
+        if change == "posting":
+            async with factory.begin() as db:
+                posting = await db.get(Job, uuid.UUID(job.split("/")[-1]))
+                posting.description_plain = "Updated posting"
+        return outline("real")
+
+    monkeypatch.setattr(master, "join", waiting)
+    monkeypatch.setattr(master, "POLL_SECONDS", 0.05)
+    monkeypatch.setattr(Request, "is_disconnected", disconnected)
+    route.mock(side_effect=respond)
+    (await client.put("/api/master", json={"enabled": True})).raise_for_status()
+    async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+        group.create_task(refresh_due({"factory": factory, "settings": cfg}))
+        await started.wait()
+        result = await client.post(job + MODE)
+    if change == "none":
+        audit = result.raise_for_status().json()["validation_report_json"]["generation"]
+        assert audit["master_reused"] and audit["unclassified"] == 1
+        assert set(audit["passes"]) == {"writer"} and route.call_count == 2
+        assert audit["totals"]["attempts"] == 1
+    else:
+        assert result.status_code == 409
+        assert route.call_count == 1 and not (await client.get(job + "/variants")).json()
+
+
+@pytest.mark.parametrize("distort", [False, True])
+async def test_project_sentence_and_worker_edits_survive_verification_and_replay(
+    setup, test_env, distort
+):
+    client, _, job, route, doc = setup
+    factory, user, *_ = test_env
+    facts = record("contract", "Studio", "2024 – Present") | record(
+        "workers", "Lake", "2021 – 2023"
+    )
+    facts["contractproject"]["claim_text"] += " · in development"
+    facts["contract"]["claim_text"] = "Protected lookup controllers with contract tests."
+    facts["deploy"] = dict(
+        facts["contract"],
+        id="deploy",
+        claim_text=(
+            "Built a dependency-free web widget and defined infrastructure for three environments "
+            "with Bicep. Used GitHub Actions to build the Docker image and deploy the chat API "
+            "to Azure Container Apps in development."
+        ),
+    )
+    published = (
+        "Protected lookup controllers with contract tests; used GitHub Actions to build the "
+        "Docker image and deploy the chat API to Azure Container Apps in development."
+    )
+    first = (
+        "Built two background workers for email notifications and for retrying publication of "
+        "approved entries on the Blazor intranet. "
+    )
+    facts["workers"]["claim_text"] = first + (
+        "When a sync fails, a background worker retries it with increasing delays so staff "
+        "need not submit the recognition again."
+    )
+    short = first + (
+        "A background worker retries failed syncs with increasing delays so staff "
+        "need not resubmit the recognition."
+    )
+    facts["position"] = dict(
+        id="position",
+        category="role",
+        employer_or_context="Summary",
+        claim_text="Backend developer",
+    )
+    async with factory.begin() as db:
+        for fact in facts.values():
+            db.add(ProfileClaim(**fact, user_id=user.id, verified_by_user=True, provenance="owner"))
+    if distort:
+        published = published.replace("in development", "in production")
+        short = short.replace("increasing delays", "fixed delays")
+    edits = [bullet(published, "contract", "deploy"), bullet(short, "workers"), bullet()]
+    route.mock(
+        side_effect=[
+            outline("contract", "deploy", "workers"),
+            completion(lines=edits),
+            verdict(*(["supported"] if distort else ["supported"] * 3)),
+        ]
+    )
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    report = draft["validation_report_json"]
+    choices = {row["id"]: row for row in report["choices"]}
+    assert report["generation"]["context_only"] == 3
+    for key in ("position", "contractstack", "workersstack"):
+        assert choices[key]["outcome"] == "context_only" and not choices[key]["sent"]
+    assert len(route.calls) == 3
+    assert report["suggestions"] == (edits[2:] if distort else edits)
+    if distort:
+        for proposal in (published, short):
+            assert proposal not in str(draft)
+            assert proposal not in route.calls[2].request.content.decode()
+        for key in ("contract", "deploy", "workers"):
+            assert "restored" in choices[key]["wording_events"]
+        return
+    assert choices["deploy"]["outcome"] == "combined"
+    assert "merged" in choices["contract"]["wording_events"]
+    assert "Built a dependency-free" not in draft["rendered_markdown"]
+    for proposal in (published, short):
+        assert proposal in draft["rendered_markdown"]
+        assert proposal in route.calls[2].request.content.decode()
+    body = dict(
+        selected_claim_ids=draft["tailoring_plan_json"]["selected_claim_ids"],
+        contact_source_doc_id=doc,
+    )
+
+    async def revise(version, indices):
+        reply = await client.post(
+            "/api/variants/" + version["id"] + "/render",
+            json=dict(body, approved_suggestions=indices),
+        )
+        return reply.raise_for_status().json()
+
+    reverted = await revise(draft, [])
+    for key in ("contract", "deploy", "workers"):
+        assert facts[key]["claim_text"] in reverted["rendered_markdown"]
+    restored = await revise(reverted, [0, 1, 2])
+    assert restored["rendered_markdown"] == draft["rendered_markdown"]
+    assert restored["rendered_html"] == draft["rendered_html"]
+    assert route.call_count == 3
+
+
+async def test_attempt_totals_include_writer_repair_and_failed_verifier_only(setup):
+    import httpx
+
+    client, _, job, route, _ = setup
+    await warm(client, route)
+    route.mock(
+        side_effect=[
+            completion(invalid=True),
+            completion(lines=[bullet()]),
+            httpx.Response(400),
+        ]
+    )
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    audit = draft["validation_report_json"]["generation"]
+    assert audit["fallback"] == "source" and audit["review"] == "unavailable"
+    totals = audit["totals"]
+    assert totals["attempts"] == route.call_count == 3 and totals["failed"] == 2
+    assert totals["input_tokens"] == 1200 and totals["output_tokens"] == 500
+    assert totals["latency_ms"] >= 0
+    assert "review_unavailable" in next(
+        r["wording_events"] for r in draft["validation_report_json"]["choices"] if r["id"] == "real"
+    )

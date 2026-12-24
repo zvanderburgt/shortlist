@@ -1,3 +1,4 @@
+import { BuildDisclosure } from "./ResumeBuild";
 import {
   Bookmark,
   ChevronDown,
@@ -1409,11 +1410,7 @@ export function Inbox({
                                   <button onClick={() => build(p)}>
                                     Build resume
                                   </button>
-                                  <small className="w-full">
-                                    Build resume uses Fast for scoring and Deep
-                                    to draft and review your resume. Provider
-                                    charges may apply.
-                                  </small>
+                                  <BuildDisclosure scoring />
                                 </>
                               )}
                             </>

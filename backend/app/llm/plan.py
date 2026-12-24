@@ -19,9 +19,37 @@ class PlanError(HTTPException):
         self.usage = obj(usage)
 
 
+def context_limit(error):
+    return obj(error).get("code") in (
+        "context_length_exceeded",
+        "context_window_exceeded",
+        "context_too_large",
+    )
+
+
+async def oversized(response):
+    """Inspect bounded error codes only. Provider bodies may echo private inputs."""
+    if response.status_code == 413:
+        return True
+    if response.status_code not in (400, 422):
+        return False
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > 16384:
+            return False
+        data.extend(chunk)
+    try:
+        body = obj(json.loads(data))
+    except (ValueError, RecursionError):
+        return False
+    return context_limit(body.get("error", body))
+
+
 def failure(status: int, error=None, usage=None):
     code = obj(error).get("code")
-    if code == "subscription_sharing_usage_limit_exceeded":
+    if context_limit(error):
+        status = 413
+    elif code == "subscription_sharing_usage_limit_exceeded":
         status = 429
     elif code == "subscription_sharing_user_not_eligible":
         status = 403
@@ -32,6 +60,7 @@ def failure(status: int, error=None, usage=None):
         status = 503
     hints = {
         400: "Check the selected model and thinking capability.",
+        413: "Input exceeds the context window. Reduce the input or choose a larger model.",
         401: "Check the account and reconnect ChatGPT.",
         403: "This account, workspace or policy does not permit this request.",
         429: "Plan or app limit reached. Review usage in ChatGPT settings.",
@@ -123,7 +152,7 @@ async def stream(client, token, payload, started=None):
         "POST", RESOURCE + "/responses", headers=headers, json=payload, follow_redirects=False
     ) as response:
         if response.status_code != 200:
-            raise failure(response.status_code)
+            raise failure(413 if await oversized(response) else response.status_code)
         chunks = []
         try:
             async for event in events(response):

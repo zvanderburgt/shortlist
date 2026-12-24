@@ -279,6 +279,8 @@ async def run_turn(rpc, model, mode, messages, schema, *, check_consent=None):
                 raise PlanError(502, UNSAFE)
             if result["status"] != "completed":
                 code = obj(result.get("error")).get("codexErrorInfo")
+                if code == "contextWindowExceeded":
+                    raise PlanError(413, "Codex input exceeds the context window.", usage)
                 if code == "usageLimitExceeded":
                     raise PlanError(429, "ChatGPT Codex usage limit reached.", usage)
                 if code == "unauthorized":

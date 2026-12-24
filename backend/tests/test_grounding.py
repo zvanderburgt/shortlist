@@ -250,3 +250,167 @@ def test_skill_edits_preserve_labels_whole_entries_and_qualifications():
     rows["a"] = row("Used Docker.")
     rows["a"]["originals"][0]["kind"] = "stack"
     assert not safe(edit("Used Docker", "a"), rows)
+
+
+LOOKUP = "Protected lookup controllers with contract tests."
+INFRA = (
+    "Built a dependency-free web widget and defined infrastructure for three environments "
+    "with Bicep."
+)
+DEPLOY = (
+    "Used GitHub Actions to build the Docker image and deploy the chat API to Azure Container Apps "
+    "in development."
+)
+MERGED = (
+    "Protected lookup controllers with contract tests; used GitHub Actions to build the Docker "
+    "image and deploy the chat API to Azure Container Apps in development."
+)
+
+
+@pytest.mark.parametrize("project", ["Portal", "Portal · core developer · in development"])
+def test_intact_development_sentence_stays_with_its_citation_and_project(project):
+    rows = {"a": row(LOOKUP, project), "b": row(f"{INFRA} {DEPLOY}", project)}
+    assert safe(edit(DEPLOY, "b"), rows)
+    assert safe(edit(MERGED, "a", "b"), rows)
+    assert not safe(edit(MERGED, "b", "a"), rows)
+    assert not safe(edit(DEPLOY, "a", "b"), rows)
+    assert not safe(edit(DEPLOY, "b", kind="summary"), rows)
+    assert not safe(edit(INFRA, "b"), rows)
+    for altered in (
+        MERGED.replace(" in development", ""),
+        MERGED.replace("development", "production"),
+        MERGED.replace("GitHub Actions", "Bicep"),
+        MERGED.replace("build the Docker image and ", ""),
+        MERGED.replace("chat API", "lookup controllers"),
+        MERGED.replace("deploy the chat API", "monitor the chat API"),
+        MERGED.replace("; used", " and used"),
+    ):
+        assert not safe(edit(altered, "a", "b"), rows)
+    rows["b"]["supports"][0] = "other"
+    assert not safe(edit(MERGED, "a", "b"), rows)
+
+
+def test_select_requires_an_actual_project_for_combining_sentences():
+    rows = {"a": row(LOOKUP), "b": row(f"{INFRA} {DEPLOY}")}
+    for record in rows.values():
+        del record["originals"][1]
+        del record["supports"][0]
+    assert not safe(edit(MERGED, "a", "b"), rows)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"Proposed a rollout. {DEPLOY}",
+        f"The vendor supplied a scaffold. {DEPLOY}",
+        f"Built a demo with the team. {DEPLOY}",
+        f"Built on a scaffold supplied by a partner. {DEPLOY}",
+        f"{DEPLOY} Did not ship the API.",
+        f"{DEPLOY} Only simulated the deployment.",
+        f"{DEPLOY} A colleague delivered the integration.",
+        f"{DEPLOY} Documented this as a future goal.",
+        f"{DEPLOY} Used it to test the rollout.",
+        f"{DEPLOY} Wrote the proposal for the client.",
+    ],
+)
+def test_nearby_qualifiers_actors_and_references_block_sentence_selection(source):
+    assert not safe(edit(DEPLOY), {"a": row(source)})
+
+
+@pytest.mark.parametrize(
+    "position,field,value",
+    [
+        (0, "employer_or_context", "Planned integration"),
+        (1, "claim_text", "Portal · shared ownership · in development"),
+        (1, "claim_text", "Portal · pilot"),
+        (1, "claim_text", "Portal · not in development"),
+        (1, "date_range", "Proposed 2023"),
+        (2, "employer_or_context", "Unreleased prototype"),
+        (2, "claim_text", "Engineer · in development"),
+    ],
+)
+def test_sentence_selection_retains_heading_and_context_limits(position, field, value):
+    record = row(f"{INFRA} {DEPLOY}")
+    record["originals"][position][field] = value
+    assert not safe(edit(DEPLOY), {"a": record})
+
+
+def test_sentence_selection_blocks_ambiguous_actors_and_referrers_even_without_status_words():
+    assert not safe(
+        edit("Built reports."), {"a": row("Built reports. A vendor supplied the code.")}
+    )
+    for text in ("Used it in development.", "Deployed them.", "Tested the same service."):
+        assert not safe(edit(text), {"a": row(f"Built reports. {text}")})
+    record = row("Built reports. Tested dashboards.", "Portal · in development")
+    assert not safe(edit("Tested dashboards."), {"a": record})
+    other = "Tested billing services in development."
+    assert safe(edit(other), {"a": row(f"{other} Wrote release notes.")})
+
+
+WORK = (
+    "Built two background workers for email notifications and for retrying publication of "
+    "approved entries on the Blazor intranet. "
+)
+WORKERS = (
+    WORK + "When a sync fails, a background worker retries it with increasing delays so staff "
+    "need not submit the recognition again."
+)
+SHORT_WORKERS = (
+    WORK + "A background worker retries failed syncs with increasing delays so staff need not "
+    "resubmit the recognition."
+)
+
+
+def test_retry_compression_is_derived_from_the_entire_record():
+    assert len(SHORT_WORKERS) < len(WORKERS)
+    assert safe(edit(SHORT_WORKERS), {"a": row(WORKERS)})
+    assert not safe(edit(SHORT_WORKERS, kind="summary"), {"a": row(WORKERS)})
+    assert not safe(edit(SHORT_WORKERS), {"a": row(WORKERS, "Prototype")})
+    assert not safe(edit(SHORT_WORKERS), {"a": row(WORKERS + " Only ran in tests.")})
+    assert not safe(edit(WORK.strip()), {"a": row(WORKERS)})
+    source = (
+        "Implemented three background workers for claims. When a job fails, a background worker "
+        "retries it with increasing delays so customers need not submit the claim again."
+    )
+    compact = (
+        "Implemented three background workers for claims. A background worker retries failed "
+        "jobs with increasing delays so customers need not resubmit the claim."
+    )
+    assert safe(edit(compact), {"a": row(source)})
+
+
+@pytest.mark.parametrize(
+    "original,altered",
+    [
+        ("two", "three"),
+        ("approved entries", "entries"),
+        ("email notifications", "publication"),
+        ("A background worker retries", "Both workers retry"),
+        ("A background worker retries", "Staff retry"),
+        ("failed syncs", "all syncs"),
+        ("increasing delays", "exponential backoff"),
+        ("increasing delays", "decreasing delays"),
+        ("increasing delays", "5 minute delays"),
+        ("staff need not", "staff must"),
+        ("staff need not", "customers need not"),
+        (" so staff need not resubmit the recognition", ""),
+        ("resubmit the recognition", "resubmit the recognition, reducing errors by 50%"),
+    ],
+)
+def test_worker_edit_cannot_change_a_fact(original, altered):
+    assert not safe(edit(SHORT_WORKERS.replace(original, altered)), {"a": row(WORKERS)})
+
+
+@pytest.mark.parametrize(
+    "original,altered",
+    [
+        ("a background worker", "a vendor"),
+        ("with increasing delays", "every hour"),
+        ("staff", "they"),
+        ("the recognition", "the recognition and upload a file"),
+    ],
+)
+def test_retry_transformation_requires_an_unambiguous_source(original, altered):
+    source = WORKERS.replace(original, altered)
+    proposal = SHORT_WORKERS.replace(original, altered)
+    assert not safe(edit(proposal), {"a": row(source)})

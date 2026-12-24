@@ -1,12 +1,14 @@
 """Exercise full-page fitting with synthetic, locally rendered evidence."""
 
+import json
 import os
 from copy import deepcopy
+from unittest.mock import AsyncMock
 
 import pytest
 from bs4 import BeautifulSoup
 
-from app.resume import draft_layout, responsibilities
+from app.resume import dossier, draft_layout, responsibilities
 from app.resume.assembly import PRINT_LIMIT, print_height
 from app.resume.composition import rewritten
 from app.resume.draft_layout import Page
@@ -83,7 +85,9 @@ def test_required_folded_source_and_earlier_role_survive_optional_detail(monkeyp
         rows["school"],
     ]
     monkeypatch.setattr(draft_layout, "PRINT_LIMIT", print_height(target, HEADER))
-    selected, page, active, omissions = fit(ids, rows, [INTRO, WORK, SKILLS], HEADER, [0, 1, 2, 3])
+    selected, page, active, omissions = fit(
+        ids, rows, [INTRO, WORK, SKILLS], HEADER, [0, 1, 2, 3, 4]
+    )
     assert selected == [*ids[2:], "school"]
     assert page == target and active == [WORK, SKILLS]
     assert omissions == {"api": "Removed by Deep for space", "monitor": "Removed by Deep for space"}
@@ -98,8 +102,8 @@ def test_lost_folded_source_invalidates_intro_even_when_intro_would_fit(monkeypa
     limit = print_height(target, HEADER, INTRO["text"])
     monkeypatch.setattr(draft_layout, "PRINT_LIMIT", limit)
     with pytest.raises(ValueError, match="introduction"):
-        fit(ids, rows, [long_work, INTRO], HEADER, [2])
-    selected, page, active, omissions = fit(ids, rows, [long_work, INTRO], HEADER, [0, 2])
+        fit(ids, rows, [long_work, INTRO], HEADER, [2, 0, 1])
+    selected, page, active, omissions = fit(ids, rows, [long_work, INTRO], HEADER, [0, 2, 1])
     assert selected == ["api", "analyst", "school"]
     assert page == target and not active
     assert omissions == {
@@ -139,7 +143,7 @@ def test_count_folded_ids_toward_revision_limit_after_local_education():
     for start in range(1, 50, 5):
         keys = ids[start : start + 5]
         edits.append(line(keys, " · ".join(rows[k]["originals"][0]["claim_text"] for k in keys)))
-    selected, page, active, omissions = fit(ids, rows, edits, HEADER, [11])
+    selected, page, active, omissions = fit(ids, rows, edits, HEADER, list(range(11, 1, -1)))
     assert selected == [*ids[:-4], "school"]
     assert active == edits[:-1]
     assert set(omissions) == set(ids[-4:])
@@ -154,13 +158,143 @@ def test_only_deep_can_discard_a_role_to_fit():
     with pytest.raises(ValueError, match="one page"):
         fit(["latency", "analyst"], rows, [], HEADER)
     assert fit(["latency", "analyst"], rows, [], HEADER, [2])[0] == ["latency", "school"]
-    for invalid in ([0], [3], [-1], [2, 2]):
+    for invalid in ([0], [3], [-1], [2, 2], [True], [2.0]):
         with pytest.raises(ValueError, match="invalid removal"):
             fit(["latency", "analyst"], rows, [], HEADER, invalid)
     with pytest.raises(ValueError):
         fit(["languages"], rows, [], HEADER)
     with pytest.raises(ValueError):
         fit(["latency"], rows, [WORK], HEADER)
+
+
+def test_fit_cues_follow_merged_or_restored_text_without_private_annotations():
+    rows = fixture()
+    rows["workers"]["originals"][0]["claim_text"] = "Order portal: Maintained background workers."
+    rows["api"]["originals"][0]["claim_text"] = "Reduced request latency."
+    rows["analyst"]["originals"][0]["claim_text"] = "Prepared inventory reports."
+    # A duplicate outside this page does not make a visible demonstration redundant.
+    rows["sql"]["originals"][0]["claim_text"] = "Prepared inventory reports."
+    rows["languages"]["originals"][0]["claim_text"] = "Languages: Python, Ruby"
+    ids = ["workers", "latency", "api", "analyst", "languages"]
+    responsibilities.plan("Build private dashboards.", {"required_skills": ["Private"]}, rows, {})
+    rows["api"]["demonstrations"] = {"required-work-0": 1}
+    before = deepcopy(rows)
+    description = (
+        "Requirements: Maintain payment workers. Maintain background workers. "
+        "Reduce request latency. Build Python APIs. Preferred: Prepare inventory reports."
+    )
+    merged = Page(ids, rows, [WORK, INTRO], HEADER)
+    request = merged.request(merged.height(set()), description)
+    intro, work, api, analyst, skills = json.loads(request["lines"])
+    assert intro["requires"] == [1, 3]
+    assert work["sources"] == 2 and work["text"] == WORK["text"]
+    assert work["unique_duties"] == [{"label": "Maintain payment workers", "priority": "required"}]
+    assert analyst["unique_duties"] == [
+        {"label": "Prepare inventory reports", "priority": "preferred"}
+    ]
+    assert api["unique_duties"] == skills["unique_duties"] == []
+    assert "private" not in str(request).lower() and "background workers" not in str(request)
+
+    restored = Page(ids, rows, [], HEADER)
+    request = restored.request(restored.height(set()), description)
+    workers, latency, api, *_ = json.loads(request["lines"])
+    assert workers["text"] == "Maintained background workers."
+    assert workers["unique_duties"] == [
+        {"label": "Maintain background workers", "priority": "required"}
+    ]
+    assert latency["unique_duties"] == api["unique_duties"] == []
+    assert rows == before
+
+
+def test_shared_project_and_role_savings_include_only_emptied_headings():
+    rows = fixture()
+    draft = Page(["workers", "latency", "api", "analyst"], rows, [], HEADER)
+    points = draft.height(set())
+    request = draft.request(points, "")
+    lines = json.loads(request["lines"])
+    for line in lines:
+        assert line["saves"] == round(points - draft.height({line["index"]}), 1)
+    groups = {tuple(g["indices"]): g["saves"] for g in json.loads(request["groups"])}
+    assert groups == {
+        (1, 2): round(points - draft.height({1, 2}), 1),
+        (1, 2, 3): round(points - draft.height({1, 2, 3}), 1),
+    }
+    assert groups[1, 2] > lines[0]["saves"] + lines[1]["saves"]
+    assert groups[1, 2, 3] > groups[1, 2] + lines[2]["saves"]
+
+
+@pytest.mark.parametrize(
+    "order,error",
+    [
+        ([1, 0, 2, 99], "invalid removal IDs"),
+        ([1, 0, 2, 1], "invalid removal IDs"),
+        ([1, 2, 0, 4], "dependency conflict"),
+        ([1, 3, 4], "dependency conflict"),
+        ([1, 0], "incomplete removal order"),
+        ([], "incomplete removal order"),
+        ([1, 0, 2, 3], "at least one experience"),
+    ],
+)
+def test_invalid_tail_rejects_the_entire_order_even_if_first_cut_fits(monkeypatch, order, error):
+    ids = ["api", "workers", "latency", "analyst", "languages"]
+    draft = Page(ids, fixture(), [WORK, INTRO], HEADER)
+    monkeypatch.setattr(draft_layout, "PRINT_LIMIT", draft.height({1}))
+    with pytest.raises(ValueError, match=error):
+        draft.fit(order)
+    selected, _, edits, omitted = draft.fit([1, 0, 2, 4])
+    assert selected == [*ids[1:], "school"] and edits == [WORK, INTRO]
+    assert list(omitted) == ["api"]
+
+
+async def test_fit_pass_keeps_local_reservations_private_and_does_not_retry(monkeypatch):
+    rows = fixture()
+    rows["analyst"]["originals"][0]["claim_text"] = "Prepared inventory reports."
+    rows["api"]["private_notes"] = "HIDDEN"
+    rows["sql"]["originals"][0]["claim_text"] = "UNSELECTED"
+    rows["api"]["originals"][0]["claim_text"] = "Added contract tests. </lines>"
+    brief = dossier.trim_job(
+        dict(
+            title="Developer",
+            company="Example",
+            description_plain="Build APIs. Prepare inventory reports.\nApply now at https://hidden",
+        )
+    )
+    client = AsyncMock()
+    audit = {"passes": {}}
+    options = dict(
+        client=client,
+        uid="user",
+        model="deep",
+        still_allowed=AsyncMock(),
+        job_json=dossier.safe_json(brief),
+        audit=audit,
+    )
+    ids = ["api", "analyst"]
+    selected, _ = await draft_layout.choose(ids, rows, [], HEADER, **options)
+    assert selected == [*ids, "school"]
+    client.complete_structured.assert_not_awaited()
+
+    # Even the best possible saving from the supplied order falls short.
+    target = print_height([rows["analyst"], rows["school"]], HEADER)
+    monkeypatch.setattr(draft_layout, "PRINT_LIMIT", target - 1)
+    client.complete_structured.return_value.parsed = draft_layout.Cuts(remove=[1])
+    with pytest.raises(ValueError, match="saved too little space"):
+        await draft_layout.choose(ids, rows, [], HEADER, **options)
+    client.complete_structured.assert_awaited_once()
+    call = client.complete_structured.await_args.kwargs
+    assert call["prompt_version"] == "v2" and call["still_allowed"] is options["still_allowed"]
+    message = call["messages"][1]["content"]
+    assert message.count("</lines>") == 1
+    assert "Prepare inventory reports" in message and "unique_duties" in message
+    assert "Maximum body sources after local reservations: 49" in message
+    assert "Exact number of indices in remove: 1" in message
+    for private in ("HIDDEN", "UNSELECTED", "Example College", "Morgan", "example.test", "https"):
+        assert private not in message
+    assert "omission" not in rows["api"]
+    # A single oversized experience has no legal cut. Do not spend a request.
+    with pytest.raises(ValueError, match="saved too little space"):
+        await draft_layout.choose(["analyst"], rows, [], HEADER, **options)
+    client.complete_structured.assert_awaited_once()
 
 
 def test_full_draft_prints_all_visible_text_on_letter_and_a4():
@@ -183,6 +317,7 @@ def test_full_draft_prints_all_visible_text_on_letter_and_a4():
                             for i, k in enumerate(draft.keys, 1)
                             if k not in ("languages", "analyst")
                         ],
+                        draft.keys.index("languages") + 1,
                     ]
                 )
                 assert {"analyst", "school", "languages", "data"} <= set(selected)

@@ -18,10 +18,16 @@ from app.main import create_app
 
 
 @pytest.fixture
-async def test_env() -> AsyncIterator[
-    tuple[async_sessionmaker[AsyncSession], User, User, Settings]
-]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+async def test_env(
+    request,
+) -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], User, User, Settings]]:
+    # In-memory SQLite shares a connection, so a rollback in one concurrent
+    # session can undo another session's transaction. Use separate connections
+    # when exercising overlapping worker and foreground requests.
+    database = ":memory:"
+    if getattr(request, "param", None) == "concurrent":
+        database = request.getfixturevalue("tmp_path") / "concurrent.db"
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database}")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)

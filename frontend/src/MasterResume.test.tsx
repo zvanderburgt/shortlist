@@ -52,3 +52,29 @@ it("can build the master without enabling background requests", async () => {
   await waitFor(() => expect(request).toHaveBeenCalledWith("/master", {}));
   expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
 });
+
+it("retains automatic scheduling across a failed refresh and reports unclassified facts after a retry", async () => {
+  const request = vi
+    .mocked(api)
+    .mockResolvedValueOnce({ state: "failed", automatic: true })
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({
+      state: "ready",
+      automatic: true,
+      count: 9,
+      unclassified: 2,
+      markdown: "# Recovered",
+    });
+  const user = userEvent.setup();
+  render(<MasterResume data={data} run={run} />);
+  await user.click(screen.getByText("Deep master resume"));
+  expect(screen.getByText(/With updates off/)).toBeTruthy();
+  await user.click(
+    await screen.findByRole("button", { name: "Retry master update" }),
+  );
+  await screen.findByText(/9 records · 2 unclassified/);
+  expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
+  expect(request.mock.calls.filter(([, body]) => body)).toEqual([
+    ["/master", {}],
+  ]);
+});

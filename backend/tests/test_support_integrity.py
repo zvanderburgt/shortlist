@@ -5,12 +5,13 @@ from uuid import UUID
 import pytest
 
 from app.api.support import classify
-from app.api.variants import library
 from app.db.models import ProfileClaim, ResumeVariant
 from app.resume.experience import evidence, limits
+from app.resume.library import library
 from app.resume.validator import PhraseDigest, prohibited
+from tests.test_drafting import bullet, outline, verdict
 from tests.test_support import approve
-from tests.test_variants import completion
+from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as setup
 
 
@@ -141,8 +142,12 @@ async def test_source_rules_survive_edits_and_only_their_own_withdrawal_releases
         for purpose in ("local", "matching", "resume"):
             assert cid not in {c.id for c in await evidence(db, user.id, purpose)}
         assert cid not in (await library(db, user.id))[0]
+    provider.mock(side_effect=[outline("real"), completion(lines=[bullet(ORIGINAL)])])
     assert (await client.post(job + "/tailor")).is_success
-    assert edit["claim_text"] not in provider.calls[0].request.content.decode()
+    assert provider.call_count == 2
+    for call in provider.calls:
+        assert edit["claim_text"] not in call.request.content.decode()
+        assert rule not in call.request.content.decode()
     assert (await client.delete(f"/api/support/{cid}/{version}")).is_success
     async with factory() as db:
         assert cid in (await library(db, user.id))[0]
@@ -154,7 +159,7 @@ async def test_source_rules_survive_edits_and_only_their_own_withdrawal_releases
         assert cid not in (await library(db, user.id))[0]
 
 
-async def test_inherited_rules_block_model_review_local_polish_and_legacy_replay(setup, test_env):
+async def test_inherited_rules_block_review_and_legacy_replay(setup, test_env):
     client, _, job, route, _ = setup
     factory, *_ = test_env
     path = "/api/claims/different/answers"
@@ -162,40 +167,46 @@ async def test_inherited_rules_block_model_review_local_polish_and_legacy_replay
     answer = dict(topic="methods", state="answered", use="resume", facts=[fact])
     cid = (await client.put(path, json=answer)).json()[1]["id"]
     rule = "Used Python to review invoices"
-    route.mock(return_value=completion(selected_claim_ids=[cid]))
-    draft = (await client.post(job + "/tailor")).json()
+    writer = completion(lines=[bullet(rule, cid)])
+    route.mock(side_effect=[outline(cid), writer, verdict("supported")])
+    draft = (await client.post(job + "/tailor")).raise_for_status().json()
+    assert draft["validation_report_json"]["reviewed_indices"] == [0]
     assert rule in draft["rendered_markdown"]
     variant = "/api/variants/" + draft["id"]
-    source = dict(scope_id="different", text="Used Rust", filename="notes.md", restrictions=[rule])
-    result = await approve(client, source)
-    assert result.is_success and rule not in result.text
-    assert (await client.get(variant)).json()["evidence_status"] == "stale"
-    # Legacy exports have no source revision. The wording check must stand alone.
+    replay = dict(selected_claim_ids=[cid], approved_suggestions=[0])
+    # Legacy exports had local polish and no evidence revision. Check that the
+    # same wording replays before the restriction and fails afterwards.
+    copy = (await client.post(variant + "/render", json=replay)).raise_for_status().json()
+    legacy = "/api/variants/" + copy["id"]
     async with factory() as db:
-        record = await db.get(ResumeVariant, UUID(draft["id"]))
+        record = await db.get(ResumeVariant, UUID(copy["id"]))
+        record.tailoring_plan_json = {**record.tailoring_plan_json, "prompt_version": "v9"}
         old = record.validation_report_json
         record.validation_report_json = {
             **old,
+            "reviewed_indices": [],
             "choices": [
                 {k: v for k, v in row.items() if k != "evidence_revision"} for row in old["choices"]
             ],
         }
         await db.commit()
-    assert (await client.get(variant)).json()["evidence_status"] == "stale"
-    replay = dict(selected_claim_ids=[cid], approved_suggestions=[0])
-    assert (await client.post(variant + "/render", json=replay)).status_code == 409
-    edit = dict(kind="bullet", source_ids=[cid], text=rule)
-    route.mock(
-        side_effect=[
-            completion(selected_claim_ids=[cid], composition=[edit]),
-            completion(supported_indices=[], promote_ids=[], gaps=[]),
-        ]
-    )
+    assert (await client.get(legacy)).json()["evidence_status"] == "unknown"
+    before = (await client.post(legacy + "/render", json=replay)).raise_for_status().json()
+    assert rule in before["rendered_markdown"]
+    source = dict(scope_id="different", text="Used Rust", filename="notes.md", restrictions=[rule])
+    result = await approve(client, source)
+    assert result.is_success and rule not in result.text
+    for path in (variant, legacy):
+        assert (await client.get(path)).json()["evidence_status"] == "stale"
+        assert (await client.post(path + "/render", json=replay)).status_code == 409
+    assert route.call_count == 3
+    route.mock(side_effect=[outline(cid), writer])
     result = await client.post(job + "/tailor")
     assert result.is_success, result.text
     assert fact in result.json()["rendered_markdown"] and rule not in result.text
-    assert route.call_count == 3
-    for call in route.calls[1:]:
+    assert result.json()["validation_report_json"]["generation"]["locally_filtered"] == 1
+    assert route.call_count == 5
+    for call in route.calls[3:]:
         assert rule not in call.request.content.decode()
         assert "notes.md" not in call.request.content.decode()
 

@@ -7,8 +7,15 @@ from app.resume import revisions
 from app.resume.assembly import eligible
 from app.resume.constraints import banned_facts
 from app.resume.experience import ancestry, evidence, limits
+from app.resume.export import section
 from app.resume.schemas import ContactHeaderSchema
 from app.resume.writing import qualified_context, summary_safe
+
+
+class LibraryRows(dict):
+    """Keep master authorization metadata out of individual saved résumé choices."""
+
+    master_permissions: str
 
 
 async def library(db, uid, *, lock=False, memory=None):
@@ -35,11 +42,15 @@ async def library(db, uid, *, lock=False, memory=None):
         memory = {}
     claims = await evidence(db, uid, "resume", lock=lock, memory=memory)
     banned = await banned_facts(db, uid)
-    rows = eligible(claims, documents, prefs, banned, names)
+    rows = LibraryRows(eligible(claims, documents, prefs, banned, names))
+    restrictions = {}
     revisions.bind_revisions(rows, memory, documents)
     for key, row in rows.items():
         # Some ownership qualifiers live on nonprinting anchors or citations.
         chain = ancestry(memory[key], memory)
+        if section(row) != "education":
+            for claim in chain:
+                restrictions[claim.id] = (claim.source_doc_id, limits(claim))
         if (
             not summary_safe(row)
             or any(
@@ -50,6 +61,10 @@ async def library(db, uid, *, lock=False, memory=None):
             or any(qualified_context(c.claim_text) for c in chain[1:])
         ):
             row["summary_eligible"] = False
+    allowed = prefs.get("resume_sources")
+    rows.master_permissions = revisions.fingerprint(
+        [sorted(allowed) if allowed is not None else None, sorted(banned), restrictions]
+    )
     contacts = {
         key: d.contact_header_json
         for key, d in documents.items()
@@ -57,7 +72,6 @@ async def library(db, uid, *, lock=False, memory=None):
     }
     default = prefs.get("resume_contact")
     if default is None:
-        allowed = prefs.get("resume_sources")
         default = next((key for key in contacts if allowed is None or key in allowed), None)
     skipped = sum(c.kind != "heading" for c in claims) - len(rows)
     return (

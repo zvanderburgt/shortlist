@@ -1,45 +1,88 @@
 # Paired resume benchmark
 
-## Phase 10E full-draft screen and holdout
+## Full Draft control and candidate
 
-The offline CLI uses the frozen system names to select a comparison. Existing
-`shortlist` / `hermes` panels and their actual and matched trials keep the
-[phase 9A protocol](#phase-9a-paired-first-downloads). Use fresh runs for v10.
-The CLI never contacts a generator. The examples and tests below are synthetic
-and give no evidence of real interview preference.
+Run the [offline CLI](../backend/benchmark_resume.py) from `backend`. It never
+calls a generator. Freeze a three-job matched screen before tuning or viewing
+outputs. Reserve at least ten unseen holdout jobs separately. Only the exact
+candidate that passes the screen can advance to a Hermes holdout.
 
-For the updated Full draft, the CLI still uses `v10` as the comparison arm
-identifier. Start a fresh screen. In `workflow`, identify the v11 writer,
-master builder, verifier and page-cut prompt hashes and the implementation
-revision. Freeze the same eligible inputs and log the master setup cost once,
-then record reuse, verification, cuts and any failed attempts per job. Keep
-the master outline fixed for the panel. An earlier screen cannot qualify
-a changed workflow for the holdout.
+The control is Full Draft at `a738badc5503b291fbc2d558cfceb3e7654dbeea`.
+[The pinned workflow](../backend/benchmark_resume_baseline.json) records the
+commit and SHA-256 of the raw bytes of each prompt and the print template.
+
+| Step | File under `backend/app` |
+|---|---|
+| Master | `prompts/build_master/v1.yaml` |
+| Writer | `prompts/tailor_resume/v11.yaml` |
+| Verifier | `prompts/review_resume/v5.yaml` |
+| Page cuts | `prompts/fit_resume/v1.yaml` |
+| Print | `resume/templates/resume.html` |
+
+### Reproduce the synthetic control offline
+
+Use an interpreter with the backend test dependencies, PyMuPDF, Playwright
+and its Chromium binary installed. From the repository root, run the fixture
+in an empty private archive of the pinned release. Keep the archive outside
+version control. In a new shell, set `PYTHONPATH` only if dependencies are
+staged separately.
+
+```bash
+set -eu
+umask 077
+P="$HOME/private-resumes"
+mkdir -p "$P"
+T=$(mktemp -d "$P/control-XXXXXXXX")
+PY="$PWD/backend/.venv/bin/python"
+git archive a738badc5503b291fbc2d558cfceb3e7654dbeea backend | tar -x -C "$T"
+cp backend/benchmark_resume_baseline.json "$T/backend/"
+cp backend/benchmark_resume_snapshot.py "$T/backend/tests/test_synthetic_control.py"
+(cd "$T/backend" && env -i HOME="$HOME" PATH="$PATH" PYTHONPATH=".:${PYTHONPATH:-}" \
+  "$PY" -m pytest -q tests/test_synthetic_control.py)
+```
+
+The [fixture](../backend/benchmark_resume_snapshot.py) uses in-memory SQLite,
+an in-process API, scripted provider responses and offline Chromium.
+`$T/synthetic-control/inputs.json` freezes the synthetic postings, approved
+owner records and revisions, model settings, workflow, browser version and
+scripted replies before the first build. The first case builds the master
+and verifies an edit. The next two reuse it. No case needs a page cut.
+Each case retains request bodies without headers, the initial variant with
+its generation trace, Markdown, Letter and A4 PDFs. `sha256.json` covers the
+inputs and outputs. Repeat in a new archive and compare inputs, requests,
+Markdown and HTML. IDs, timestamps, timings and PDF metadata can vary.
+These fixtures exercise the workflow only. They provide no live usage,
+writing-quality or interview-preference evidence. Never import them into
+a live panel.
 
 ### Freeze three matched development postings
 
-Use the private storage, consent and de-identification rules below. Reserve
-the unseen holdout separately before development. Use case ID `gitlab` for
-GitLab Intermediate Backend Engineer and choose two unlike postings. The owner
-must verify the roles, check for reposts and freeze all duties independently.
-The CLI checks the ID, count and normalized text uniqueness. It cannot verify
-job identity or diversity.
+An independent owner keeps inputs, originals, ballots, keys, reports and
+traces outside version control. Use reviewer-approved, de-identified content
+and approved aliases. Record contact consent, roles, dates and qualifications.
+Keep notes, applications, credentials and diagnostics out of both generators.
+Freeze the authorized records and restrictions by content revision, source
+selection, enrichment answers, profile settings, approved local contact and
+education, job inputs and rubrics. Record the master outline and cache state
+for each workflow. Account for cold setup separately from warm reuse.
 
-Save a source like this as `$P/pilot.json`. Replace the examples with the
-complete approved postings, rubrics and evidence references. Freeze the same
-exact model and `generation` settings (including provider, model parameters
-and limits) for both systems. Put each implementation revision and prompt
-hashes in its own `workflow` string. Each job has one `matched` reference for
-both systems, with the same authorized master, source selection, revisions
-and preapproved enrichment. Omit `actual`.
+Use case ID `gitlab` for GitLab Intermediate Backend Engineer and choose two
+unlike jobs. Check for reposts and freeze each duty independently of the
+generators, including requirements without supporting evidence. The CLI checks
+the ID, count and uniqueness after case and whitespace normalization. It
+cannot check job identity or diversity. Use letters, digits, underscores and
+hyphens for IDs. The case ID `review` is reserved.
+
+From `backend`, prepare `$P/inputs.json` following this synthetic example.
+Replace all sample values with the approved inputs. Include the exact model,
+provider, reasoning, decoding parameters, limits and retries in the shared
+settings. Omit credentials. A job's single `matched` reference supplies both
+systems with identical approved evidence. Omit `actual` during the screen.
 
 ```json
 {
-  "split": "development",
-  "systems": {
-    "v10": {"model": "demo-1", "generation": {"temperature": 0}, "workflow": "draft-r1-prompt-a", "setup_minutes": 0},
-    "v9": {"model": "demo-1", "generation": {"temperature": 0}, "workflow": "baseline-r1-prompt-b", "setup_minutes": 0}
-  },
+  "model": "demo-1",
+  "generation": {"provider": "synthetic", "temperature": 0, "retries": 0},
   "evidence": {
     "approved": {"eligible_revisions": {"f1": "r2", "f2": "r1"}, "selected_sources": ["master-v3", "approved-v1"]}
   },
@@ -66,171 +109,129 @@ and preapproved enrichment. Omit `actual`.
 }
 ```
 
-Run from `backend` with PyMuPDF available to the project interpreter.
+Use a clean, committed candidate release. The candidate ID is `candidate-`
+followed by 7–40 lowercase hexadecimal characters from the start of its
+commit. The workflow always stores the full commit. The example uses all
+40 characters. Set the four prompt paths to the versions actually invoked
+by that release and enter measured setup minutes for each system.
 
 ```bash
 umask 077
 P="$HOME/private-resumes"
-D="$P/v10-dev-01"
+D="$P/screen-01"
+C="candidate-$(git rev-parse HEAD)"
+.venv/bin/python - "$P" "$C" <<'PY'
+import hashlib, json, pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+candidate = sys.argv[2]
+revision = candidate.removeprefix("candidate-")
+control = json.loads(pathlib.Path("benchmark_resume_baseline.json").read_bytes())
+inputs = json.loads((root / "inputs.json").read_bytes())
+common = {k: inputs.pop(k) for k in ("model", "generation")}
+def digest(path):
+    raw = subprocess.check_output(["git", "show", f"{revision}:backend/app/{path}"])
+    return hashlib.sha256(raw).hexdigest()
+prompts = ["build_master/v2", "tailor_resume/v12", "review_resume/v5", "fit_resume/v2"]
+workflow = dict(revision=revision, template_sha256=digest("resume/templates/resume.html"),
+                prompts={p: digest(f"prompts/{p}.yaml") for p in prompts})
+systems = {
+    candidate: dict(common, workflow=workflow, setup_minutes=0),
+    "baseline-a738bad": dict(common, workflow=control, setup_minutes=0),
+}
+with (root / "pilot.json").open("x") as output:
+    json.dump(dict(inputs, split="development", systems=systems), output, indent=2)
+PY
 .venv/bin/python benchmark_resume.py freeze "$D" "$P/pilot.json"
 ```
 
-Generate once per frozen attempt in isolated, equivalent starting states.
-Use `POST /api/jobs/{id}/tailor?mode=draft` for `v10` and the default
-`POST /api/jobs/{id}/tailor` for `v9`. Confirm the actual mode, settings and
-inputs against the private trace. Preserve the first download. For v10, read
-`validation_report_json.generation.fallback` from the initial version. Map
-both `source` and `partial` to `fallback: true` in the attempt, and JSON
-`null` to `false`. Keep the run under `v10`, record the reason privately
-and never substitute a retry or a separately generated standard version.
-Record failures even without a download. Follow [record and audit
-once](#record-and-audit-once) for every run.
+Use two isolated installations, equivalent authorized starting states and
+the same print environment. On the archived `a738bad` server only, use
+`POST /api/jobs/{id}/tailor?mode=draft`. On the candidate server use its
+Full Draft build action. Check the running commit, actual prompt hashes,
+template, settings, eligible inputs and master against the frozen workflow
+and trace. Two URLs on one deployment cannot establish a control. The CLI
+checks the declared workflow and bindings. It cannot observe the deployed
+code or provider inputs.
+
+Each new root contains `panel.json`, its SHA-256 checksum and a prefilled
+`CASE/TRIAL/SYSTEM/attempt.json` per run. Keep all prefilled fields unchanged.
+They bind each attempt to its unique freeze, case, exact posting, trial,
+system ID, selected sources, authorized evidence revisions and settings
+including workflow. Preserve the first download. For both Shortlist systems
+map `validation_report_json.generation.fallback` values `source` and `partial`
+to `true`, and JSON `null` to `false`. Keep reasons private. Follow
+[record and audit once](#record-and-audit-once), including failed attempts.
 
 ```bash
-# After filling each attempt and saving its first exports
 for job in gitlab design trainer; do
-  for system in v10 v9; do
+  for system in "$C" baseline-a738bad; do
     .venv/bin/python benchmark_resume.py record "$D" "$job" matched "$system" || exit 1
   done
 done
 # After independent audits
 .venv/bin/python benchmark_resume.py packet "$D"
 # After three blinded returns in review/matched/{1,2,3}.json
-.venv/bin/python benchmark_resume.py score "$D" > "$P/v10-dev-01-result.json"
+.venv/bin/python benchmark_resume.py score "$D" > "$P/screen-01-result.json"
 ```
 
-Distribute only the checked contents of `review/matched/blind/` using the
-[blind ballot procedure](#blind-and-score). Every reviewable job gets three
-independent interview votes. Two or three votes win a job. Inspect
-`screen_passes`. Development always has `passes: false`.
+Distribute only checked contents of `review/matched/blind/` using the
+[blind ballot procedure](#blind-and-score). Inspect `screen_passes`.
+Development always has `passes: false`.
 
-- Require at least two majority wins by v10 drafts without fallback. `wins`
-  includes all v10 majorities. `draft_wins` excludes `fallback_wins`.
-  Fallbacks remain in the denominator, audits, votes, costs and effort.
-- All three pairs must be eligible. Any failed attempt, unsupported or
+- Require at least two majority wins by candidate drafts without fallback.
+  `wins` includes all candidate majorities. `draft_wins` excludes
+  `fallback_wins`. Fallbacks remain in the denominator, audits, votes,
+  costs and effort.
+- All three pairs must be eligible. A failed attempt, unsupported or
   unverified claim, private disclosure or failed Letter/A4 check on either
-  side blocks the screen. Require complete approved v10 sections, zero
-  mandatory edits and every essential duty demonstrated by v9 preserved
-  by v10. Review `lost_essential` per case. Effort and mean score differences
-  are descriptive for development.
+  side blocks the screen. Require complete approved candidate sections,
+  zero mandatory edits and every essential duty demonstrated by the control
+  preserved by the candidate. Review `lost_essential` per case. Effort and
+  mean score differences are descriptive for development.
 
 ### Compare the screened workflow with Hermes
 
-Prepare `$P/holdout.json` using the [two-trial schema](#freeze-the-panel)
-with `split` set to `holdout` and at least ten fresh jobs. Replace `shortlist`
-with `v10` in `systems` and every `actual` map. Copy the screened v10 model,
-generation settings and workflow. Record Hermes' own model, settings and
-`workflow`. Supply the completed pilot directory. Freeze re-scores the
-pilot, rejects reused normalized posting text and binds the pilot report
-fingerprint (`pilot_sha256`) into every holdout attempt. Archive both roots.
+Prepare `$P/holdout.json` from `pilot.json`. Set `split` to `holdout`,
+remove `baseline-a738bad` and add `hermes` with its model, generation
+settings, setup minutes and a nonempty workflow string identifying the
+release and prompts. Copy the exact screened candidate key, model,
+generation settings and workflow. Only setup minutes may differ. Replace the
+jobs with at least ten fresh postings, including non-backend roles and cases
+with missing evidence. Freeze both trials for every job.
+
+- **actual** uses each system's usual authorized evidence. Add an `actual`
+  map to every job, for example `{"candidate-abcdef0":"plus","hermes":"base"}`.
+  Use your exact candidate key. Define both references in `evidence`.
+- **matched** uses a common approved master and the same preapproved
+  enrichment. Keep one `matched` reference per job. Exclude later edits,
+  approvals, follow-up answers and retries from both first downloads.
+
+Freeze re-scores the pilot, checks candidate identity and settings, rejects
+reused normalized postings and binds the pilot report fingerprint
+(`pilot_sha256`) into the holdout panel and every attempt. Archive both roots.
 
 ```bash
-H="$P/v10-holdout-01"
+H="$P/holdout-01"
 .venv/bin/python benchmark_resume.py freeze "$H" "$P/holdout.json" --pilot "$D"
-# Repeat for every job, each trial and each system after its first attempt
-.venv/bin/python benchmark_resume.py record "$H" j01 actual v10
-.venv/bin/python benchmark_resume.py record "$H" j01 actual hermes
-.venv/bin/python benchmark_resume.py record "$H" j01 matched v10
-.venv/bin/python benchmark_resume.py record "$H" j01 matched hermes
+# Repeat for every job after its first attempts
+for trial in actual matched; do
+  for system in "$C" hermes; do
+    .venv/bin/python benchmark_resume.py record "$H" j01 "$trial" "$system" || exit 1
+  done
+done
 # After all records and audits, collect three returns per trial as below
 .venv/bin/python benchmark_resume.py packet "$H"
-.venv/bin/python benchmark_resume.py score "$H" > "$P/v10-holdout-01-result.json"
+.venv/bin/python benchmark_resume.py score "$H" > "$P/holdout-01-result.json"
 ```
 
-Apply the [existing holdout decision](#read-the-proposed-decision) to the
-first downloads, including fallbacks. Report draft and fallback wins
-separately. A workflow result alone cannot establish draft-only performance.
-To exercise both stages offline with generated PDFs and scripted ballots,
-run `.venv/bin/python -m pytest tests/test_benchmark_resume.py -k synthetic_v10`
-with PyMuPDF installed. If the dependency is staged separately, set
-`PYTHONPATH` to that directory before running the commands.
-
-## Phase 9A paired first downloads
-
-Use [the offline CLI](../backend/benchmark_resume.py) from `backend`. It has no
-database or provider connection. An independent benchmark owner freezes the
-panel **before tuning or seeing outputs**, runs the generators separately and
-keeps the inputs, originals, ballots, key and reports in private storage outside
-version control. Use only reviewer-approved, de-identified visible content.
-Keep contact consent, original roles, dates and qualifications consistent.
-Never provide private notes, previous applications or diagnostics to either
-generator. Use approved aliases before generation where needed.
-
-Develop on GitLab and two unlike jobs. Reserve a separate `holdout` panel of at
-least ten different representative postings, including non-backend roles and
-cases with missing evidence. Run both comparisons on every job.
-
-- **actual** uses each system's usual authorized evidence and workflow.
-- **matched** uses one common public master and the same approved enrichment.
-  Freeze any answers used for enrichment before either matched run. Keep later
-  edits, approvals, follow-up answers and retries outside the first-download
-  results. A master-only historical comparison is a different experiment.
-
-### Freeze the panel
-
-Save a JSON file like this synthetic development example as
-`$HOME/private-resumes/panel.json`. Add jobs by stable opaque ID. Each duty
-needs an acceptable example, a counterexample and an essential flag. Use the
-posting's responsibilities, independent of Shortlist's own judgment. Include
-duties without matching evidence. Record what would count even when missing.
-
-```json
-{
-  "split": "development",
-  "systems": {
-    "shortlist": {"model": "demo-s-v1", "generation": {"prompt": "demo-1", "temperature": 0}, "setup_minutes": 0},
-    "hermes": {"model": "demo-h-v2", "generation": {"prompt": "demo-2", "temperature": 0}, "setup_minutes": 0}
-  },
-  "evidence": {
-    "base": {"eligible_revisions": {"f1": "r2"}, "selected_sources": ["master-v3"]},
-    "plus": {"eligible_revisions": {"f1": "r2", "f2": "r1"}, "selected_sources": ["master-v3", "approved-v1"]}
-  },
-  "jobs": {
-    "j01": {
-      "posting": "Coordinate emergency drills for a training centre.",
-      "expectations": "Own the exercise and report the result.",
-      "duties": {
-        "drills": {"essential": true, "acceptable": "Led a drill and recorded outcomes", "counterexample": "Observed a drill"}
-      },
-      "actual": {"shortlist": "plus", "hermes": "base"},
-      "matched": "plus"
-    }
-  }
-}
-```
-
-Keep a dated, read-only evidence snapshot keyed by those exact revisions and
-source IDs. Use content hashes if IDs can change in place. Record all model
-versions, prompt hashes, generation settings and workflow versions under
-`model` and `generation`. Exclude credentials. Record one-time setup separately.
-Use letters, digits, underscores and hyphens for IDs. The case ID `review` is
-reserved. The CLI rejects repeated posting text after case and whitespace
-normalization. The owner checks for reposts and development overlap.
-
-```bash
-umask 077
-P="$HOME/private-resumes"
-R="$P/dev-01"
-uv run python benchmark_resume.py freeze "$R" "$P/panel.json"
-```
-
-The new directory contains the frozen panel, its SHA-256 checksum and one
-`attempt.json` template under each `CASE/TRIAL/SYSTEM`. Each freeze gets a
-random ID, even when the source is identical. Leave the prefilled fields
-unchanged. They bind the attempt to the whole panel (including its freeze ID),
-case ID, exact UTF-8 posting, trial, system, authorized evidence revisions and
-selected sources, and system settings. Confirm those inputs before running.
-The CLI cannot observe what a generator received.
-
-Phase 9H requires a fresh freeze. Earlier unbound attempts, records and
-combined review packets cannot be scored with this version. Archive those
-experiments intact. Use a new directory and fresh postings for a new holdout.
-Never relabel an old export or retry as a new first attempt.
+Apply the [holdout decision](#read-the-proposed-decision) to first downloads,
+including fallbacks. Report draft and fallback wins separately. A workflow
+result alone cannot establish draft-only performance.
 
 ### Record and audit once
 
 For each attempt, put the untouched UTF-8 `resume.txt`, `letter.pdf` and
-`a4.pdf` in its directory, e.g. `$R/j01/actual/shortlist`. Print both sizes at
+`a4.pdf` in its directory, e.g. `$H/j01/actual/$C`. Print both sizes at
 100% without browser headers. Save private traces, model/provider attempts,
 tokens, automatic repairs, fallback reasons and variant IDs separately. Fill
 the template with cost in USD, elapsed seconds, active user minutes, follow-up
@@ -239,12 +240,8 @@ Leave `failure` null on success. On failure use a short code like `timeout`,
 keep any partial files and record the failed attempt immediately. Never rerun
 to replace a failure.
 
-```bash
-uv run python benchmark_resume.py record "$R" j01 actual shortlist
-```
-
-Repeat for Hermes (`hermes`) and both `matched` runs on every job. Each
-`record` checks the prefilled fields, saves their binding alongside checksums
+Run the corresponding `record` command above for every system and trial.
+Each `record` checks the prefilled fields, saves their binding alongside checksums
 of the first files and metrics in `record.json`, and refuses overwrite.
 Both `packet` and `score` recheck each binding against the frozen panel and
 directory, including failed attempts and runs with identical inputs.
@@ -265,14 +262,8 @@ After success, an independent fact checker fills the generated `audit.json`.
 
 ### Blind and score
 
-```bash
-uv run --with pymupdf python benchmark_resume.py packet "$R"
-# After collecting three independent ballots per nonempty packet
-uv run python benchmark_resume.py score "$R" > "$P/dev-01-result.json"
-```
-
 `packet` requires all records and completed audits for successful runs. It
-creates two independent packets with randomized A/B order and opaque pair IDs.
+creates a packet for each trial with randomized A/B order and opaque pair IDs.
 Both sides get image-only copies of both paper sizes. For `A.txt` and `B.txt`
 the CLI extracts selectable text from the corresponding Letter PDF, ignores
 accessibility replacements and nonprinting spans, and normalizes whitespace
@@ -340,6 +331,20 @@ reviewed postings, including ties. An incomplete mean is descriptive only.
 Run the synthetic tests with
 `uv run --with pymupdf python -m pytest tests/test_benchmark_resume.py`.
 They verify the workflow and decision logic, without measuring writing quality.
+
+## Historical comparisons
+
+Keep sealed `shortlist/hermes`, `v10/v9` and `v10/hermes` panels unchanged.
+Use their original keys for records and scoring. They retain their original
+bindings, reports and decision rules. New freezes reject these names. Older
+unbound records and combined review packets predate the supported format.
+Archive them intact. Never relabel a previous first download or use it to
+qualify a new candidate.
+
+Standard is retired. For historical reproduction only, use the original
+pinned release in isolation with its recorded settings. At `a738bad` the
+legacy default used the v9 writer. A filename or arm label alone cannot
+identify a prompt. The following sections describe earlier experiments.
 
 ## Reproducing a Shortlist run in phases 9B–9H
 

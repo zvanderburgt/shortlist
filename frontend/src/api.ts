@@ -275,6 +275,16 @@ export interface Variant extends Summary {
       fallback?: "source" | "partial" | null;
       master_chars?: number;
       master_reused?: boolean;
+      unclassified?: number;
+      context_only?: number;
+      totals?: {
+        attempts: number;
+        failed: number;
+        input_tokens: number;
+        output_tokens: number;
+        latency_ms: number;
+        cost_usd: string;
+      };
       before_cut_points?: number;
       removed_intro?: boolean;
       removed_sources?: string[];
@@ -320,6 +330,7 @@ export interface Variant extends Summary {
       id: string;
       originals: Claim[];
       sent?: boolean;
+      context_only?: boolean;
       ranked?: boolean;
       promoted?: boolean;
       reason?: string;
@@ -461,7 +472,7 @@ export async function api<T>(
     method,
     signal,
     // Let bodyless queue submissions finish even when the document unloads.
-    keepalive: method === "POST" && body === undefined,
+    keepalive: method === "POST" && body === undefined && !signal,
     headers: {
       "X-Shortlist-Client": "web",
       ...(passcode ? { "X-Shortlist-Passcode": passcode } : {}),
@@ -498,7 +509,9 @@ export async function api<T>(
           : res.status === 429 && !String(detail).includes("ChatGPT")
             ? path === "/connection"
               ? detail || "Test budget reached. Review the limits."
-              : "Model budget reached. Review limits in Usage before trying again."
+              : (path.endsWith("/tailor") || path === "/master") && detail
+                ? detail + " Review your budget in Usage before trying again."
+                : "Model budget reached. Review limits in Usage before trying again."
             : res.status === 401
               ? "Enter your workspace passcode."
               : detail || "Unable to load workspace. Check the API connection.",

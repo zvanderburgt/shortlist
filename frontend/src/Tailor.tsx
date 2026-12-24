@@ -1,4 +1,4 @@
-import { ResumeMode, tailorPath } from "./ResumeMode";
+import { BuildDisclosure, isFullDraft } from "./ResumeBuild";
 import { useEffect, useRef, useState } from "react";
 import { GenerationDetails, wordingEvent } from "./GenerationDetails";
 import { answered, EvidenceQuestion } from "./EvidenceQuestion";
@@ -25,7 +25,7 @@ const dispositions: Record<string, string> = {
 const omissionReasons: Record<string, string> = {
   page_fit: "Page limit",
   truncation: "Outside candidate limit",
-  ranking: "Omitted from the model’s ranking",
+  ranking: "Not selected by the writer",
   duplicate: "Similar work already included",
   wording: "Wording changed",
   selection: "Outside the saved selection",
@@ -58,7 +58,11 @@ function Coverage({ report }: { report: Variant["validation_report_json"] }) {
         {[...omitted, ...rest].map((item) => (
           <details key={item.id} className="inset">
             <summary>
-              {item.label} · {dispositions[item.displayed] ?? item.displayed}
+              {item.label} ·{" "}
+              {item.displayed === "missing" &&
+              ["demonstrated", "mentioned"].includes(item.available)
+                ? "Available but not shown"
+                : (dispositions[item.displayed] ?? item.displayed)}
             </summary>
             <p>
               {item.priority === "optional_tool"
@@ -135,6 +139,13 @@ function Export({ variant }: { variant: Variant }) {
   );
 }
 
+function savedEdits(report?: Variant["validation_report_json"]) {
+  // Earlier verified exports stored automatic edits without a generation report.
+  if (report?.generation || !report?.approved_suggestions)
+    return report?.automatic_suggestions ?? [];
+  return report.approved_suggestions;
+}
+
 function historyEntry(v: Variant): Summary {
   return { ...v, prompt_version: v.tailoring_plan_json?.prompt_version };
 }
@@ -148,11 +159,13 @@ export function Tailor({
   jobs,
   markBuilt,
   retainDraft,
+  buildResume,
   building,
   built,
   consume,
 }: {
   updateClaims: (claims: Claim[]) => void;
+  buildResume: (id: string) => Promise<void>;
   building: boolean;
   built?: Variant;
   consume: () => void;
@@ -164,7 +177,6 @@ export function Tailor({
   active: boolean;
   jobs: () => void;
 }) {
-  const [fullDraft, setFullDraft] = useState(false);
   const [historyState, setHistoryState] = useState<
     "loading" | "ready" | "failed"
   >("loading");
@@ -177,9 +189,6 @@ export function Tailor({
   const [approved, approve] = useState<number[]>([]);
   const report = variant?.validation_report_json;
   const generation = report?.generation;
-  const savedEdits = generation
-    ? report.automatic_suggestions
-    : report?.approved_suggestions;
   const suggestions = report?.suggestions ?? [];
   const choices = report?.choices ?? [];
   const byId = new Map(choices.map((c) => [c.id, c]));
@@ -194,7 +203,8 @@ export function Tailor({
     combined.set(s.source_ids[0], s.source_ids);
     s.source_ids.slice(1).forEach((id) => folded.add(id));
   }
-  const selected = ids.map((id) => byId.get(id)!);
+  // Read-only exports can retain selected IDs without an editable snapshot.
+  const selected = ids.flatMap((id) => byId.get(id) ?? []);
   const source = report?.summary_source;
   const canMove =
     source &&
@@ -235,7 +245,7 @@ export function Tailor({
     !availableContact(report.contact_source_doc_id),
   );
   const dirty =
-    applicable.join() !== (savedEdits ?? []).join() ||
+    applicable.join() !== savedEdits(report).join() ||
     ids.join() !== saved.join() ||
     activeContact !== availableContact(report?.contact_source_doc_id);
   const [notice, setNotice] = useState("");
@@ -297,12 +307,7 @@ export function Tailor({
   );
   function open(v?: Variant) {
     setNotice("");
-    const nextReport = v?.validation_report_json;
-    approve(
-      (nextReport?.generation
-        ? nextReport.automatic_suggestions
-        : nextReport?.approved_suggestions) ?? [],
-    );
+    approve(savedEdits(v?.validation_report_json));
     setVariant(v);
     select(v?.tailoring_plan_json?.selected_claim_ids ?? []);
     setContact(v?.validation_report_json.contact_source_doc_id ?? "");
@@ -394,13 +399,11 @@ export function Tailor({
       <section className="card stack">
         {job && (
           <>
-            <p>
-              {verified
-                ? "The Deep model writes a draft from verified evidence. A second request checks new wording and job coverage. Both can incur charges. Check applied edits before sharing. Contact details stay local."
-                : "Confirm an experience bullet in Experience to build a resume."}
-            </p>
-            {verified && (
-              <ResumeMode checked={fullDraft} change={setFullDraft} />
+            <BuildDisclosure />
+            {!verified && (
+              <p>
+                Confirm an experience bullet in Experience to build a resume.
+              </p>
             )}
             {verified &&
               !contacts.length &&
@@ -423,12 +426,7 @@ export function Tailor({
             <div className="spread">
               <button
                 disabled={!verified || historyState === "loading"}
-                onClick={() =>
-                  canReplace() &&
-                  run("Tailoring resume", async () =>
-                    store(await api<Variant>(tailorPath(job, fullDraft), {})),
-                  )
-                }
+                onClick={() => run("Building resume", () => buildResume(job))}
               >
                 Build resume <ArrowRight size={16} />
               </button>
@@ -459,10 +457,8 @@ export function Tailor({
                   {history.map((v) => (
                     <option key={v.id} value={v.id}>
                       v{v.version_num} ·{" "}
-                      {["v10", "v11"].includes(v.prompt_version ?? "")
-                        ? "Full draft"
-                        : v.kind}{" "}
-                      · {date(v.created_at)}
+                      {isFullDraft(v.prompt_version) ? "Full draft" : v.kind} ·{" "}
+                      {date(v.created_at)}
                     </option>
                   ))}
                 </select>
@@ -489,9 +485,8 @@ export function Tailor({
             {variant.version_num}
           </h2>
           <p>
-            {["v10", "v11"].includes(
-              variant.tailoring_plan_json?.prompt_version ?? "",
-            ) && "Full draft · "}
+            {isFullDraft(variant.tailoring_plan_json?.prompt_version) &&
+              "Full draft · "}
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
           {variant.evidence_status === "stale" && (
@@ -537,9 +532,11 @@ export function Tailor({
                 Generation report · {saved.length} entries included
               </summary>
               <p>
-                {choices.length} eligible · {generation.sent} sent to the model
-                · {generation.ranked} ranked · {generation.page_excluded}{" "}
-                excluded for space
+                {choices.length} eligible ·{" "}
+                {generation.context_only != null
+                  ? `${generation.sent} citable · ${generation.context_only} for context · ${generation.ranked} selected by the writer`
+                  : `${generation.sent} sent to the model · ${generation.ranked} ranked`}{" "}
+                · {generation.page_excluded} excluded for space
               </p>
               <p>
                 {generation.mode === "draft"
@@ -547,12 +544,14 @@ export function Tailor({
                   : "Education and project stacks are attached locally. Shortlist can restore matching roles and skills."}{" "}
                 See Review selection for individual omissions.
               </p>
-              <p>
-                {generation.proposed} model suggestions · {generation.local}{" "}
-                local edits · {report?.rejected_suggestions ?? 0} filtered or
-                superseded · {report?.automatic_suggestions?.length ?? 0}{" "}
-                applied automatically
-              </p>
+              {generation.mode !== "draft" && (
+                <p>
+                  {generation.proposed} model suggestions · {generation.local}{" "}
+                  local edits · {report?.rejected_suggestions ?? 0} filtered or
+                  superseded · {report?.automatic_suggestions?.length ?? 0}{" "}
+                  applied automatically
+                </p>
+              )}
               {generation.review && (
                 <p>
                   {generation.composed} draft edits ·{" "}
@@ -560,8 +559,10 @@ export function Tailor({
                   {generation.review === "complete" && (
                     <>
                       {" "}
-                      · {generation.supported} supported by review ·{" "}
-                      {generation.promoted} entries prioritized
+                      · {generation.supported} supported by review
+                      {generation.mode !== "draft" && (
+                        <> · {generation.promoted} entries prioritized</>
+                      )}
                     </>
                   )}
                 </p>
@@ -808,6 +809,7 @@ export function Tailor({
                             promoted,
                             ranked,
                             sent,
+                            context_only,
                           },
                           i,
                         ) => {
@@ -853,13 +855,19 @@ export function Tailor({
                                         : reason,
                                   !checked && omission,
                                   ...(wording_events ?? []).map(wordingEvent),
-                                  promoted
-                                    ? "Prioritized during review"
-                                    : ranked
-                                      ? "Ranked by model"
+                                  context_only != null
+                                    ? ranked
+                                      ? "Selected by the writer"
                                       : sent && checked
-                                        ? "Added during fitting"
-                                        : null,
+                                        ? "Added in Review selection"
+                                        : null
+                                    : promoted
+                                      ? "Prioritized during review"
+                                      : ranked
+                                        ? "Ranked by model"
+                                        : sent && checked
+                                          ? "Added during fitting"
+                                          : null,
                                 ]
                                   .filter(Boolean)
                                   .join(" · ")}

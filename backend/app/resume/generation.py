@@ -3,6 +3,9 @@
 from collections import Counter
 from time import monotonic
 
+from sqlalchemy import select
+
+from app.db.models import LlmRun
 from app.resume.assembly import print_height
 from app.resume.export import section
 from app.resume.revisions import fingerprint
@@ -20,6 +23,21 @@ def usage(result, prompt):
         "output_tokens": result.output_tokens,
         "cost_usd": str(result.cost_usd),
         "latency_ms": result.latency_ms,
+    }
+
+
+async def totals(db, uid, attempts):
+    """Only charge this build with attempts it started, never a worker it joined."""
+    runs = list(
+        await db.scalars(select(LlmRun).where(LlmRun.user_id == uid, LlmRun.id.in_(attempts)))
+    )
+    return {
+        "attempts": len(runs),
+        "failed": sum(run.status != "succeeded" for run in runs),
+        "input_tokens": sum(run.input_tokens for run in runs),
+        "output_tokens": sum(run.output_tokens for run in runs),
+        "latency_ms": sum(run.latency_ms or 0 for run in runs),
+        "cost_usd": str(sum(run.cost_usd for run in runs)),
     }
 
 
@@ -51,6 +69,8 @@ def outcome(row, selected, display, moved):
         return "duplicate"
     if row.get("omission") in ("Page limit", "Removed by Deep for space"):
         return "page_limit"
+    if row.get("context_only"):
+        return "context_only"
     if section(row) in ("stack", "education"):
         return "local_detail"
     if not row["sent"]:
@@ -68,7 +88,8 @@ def finish(diagnostics, rows, selected, display, moved, header, summary, started
         row["outcome"] = code
         counts[code] += 1
     diagnostics.update(
-        version=1,
+        version=2,
+        context_only=sum(r["context_only"] for r in rows.values()),
         elapsed_ms=round((monotonic() - started) * 1000),
         outcomes=dict(counts),
         omitted_promotions=sum(r["promoted"] and k not in selected for k, r in rows.items()),

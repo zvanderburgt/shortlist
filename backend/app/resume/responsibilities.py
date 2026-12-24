@@ -612,6 +612,8 @@ def report(plan: list[dict], rows: dict, display: list[dict], summary: str | Non
             reason = "needs_review"
         elif source != visible:
             reason = {
+                "Removed by Deep for space": "page_fit",
+                "Not selected by the writer": "ranking",
                 "Page limit": "page_fit",
                 "Outside candidate limit": "truncation",
                 "Not ranked by model": "ranking",

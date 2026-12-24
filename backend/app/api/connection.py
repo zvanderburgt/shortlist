@@ -34,6 +34,7 @@ from app.llm.ledger import LlmBudgetLedger
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.siwc import Grant
 from app.llm.vault import cipher
+from app.resume import master
 
 router = APIRouter(prefix="/api/connection", tags=["connection"])
 
@@ -164,6 +165,7 @@ async def connect(
     factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
 ):
     body = await parse(request, Connection)
+    original = user.provider_ciphertext
     current, problem = resolve(user, base)
     cfg = candidate(current, body)
     old, new = library(current), library(cfg)
@@ -262,10 +264,15 @@ async def connect(
             raise HTTPException(502, f"{slot.title()} model test failed. {hint}") from None
         except (ValueError, httpx.HTTPError):
             raise HTTPException(502, "Check provider URL and header settings.") from None
-    await db.execute(
+    saved = await db.scalar(
         update(User)
-        .where(User.id == user.id)
+        .where(User.id == user.id, User.provider_ciphertext == original)
         .values(provider_ciphertext=encrypted, rejected_provider=None)
+        .returning(User.id)
     )
+    if not saved:
+        raise HTTPException(409, "Connection changed during testing. Refresh setup and retry.")
+    if master.deep_revision(current) != master.deep_revision(cfg):
+        await master.invalidate(db, user.id)
     await db.commit()
     return public(cfg, None) | provider_list(cfg, user.id)

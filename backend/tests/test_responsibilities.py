@@ -4,9 +4,7 @@ import json
 
 import pytest
 
-from app.resume import assembly, responsibilities
-from app.resume.composition import Review, assemble
-from app.resume.export import layout
+from app.resume import assembly, dossier, draft_layout, responsibilities
 from app.resume.schemas import ContactHeaderSchema
 
 
@@ -76,17 +74,14 @@ def test_frozen_selection(monkeypatch, description, rubric, skill, lead, proof, 
         "skill": row("skill", f"{category}: {skill}", skill=True),
         "proof": row("proof", proof),
     }
-    ranked = assembly.Selection(selected_claim_ids=["lead", "generic", "skill", "proof"])
-    review = Review(supported_indices=[], promote_ids=[], gaps=[])
     header = ContactHeaderSchema()
     budget = assembly.print_height([rows[k] for k in baseline], header)
-    monkeypatch.setattr(assembly, "PRINT_LIMIT", budget)
+    monkeypatch.setattr(draft_layout, "PRINT_LIMIT", budget)
     score = assembly.assessment(requirements, {}, rows.values())
     plan = responsibilities.plan(description, requirements, rows, {})
-    outbound = assembly.candidates(rows, score, skill)
-    assert {item["id"] for item in outbound} == set(rows)
-    edits = [ranked.composition[i].model_dump() for i in review.supported_indices]
-    ids, display, _ = assemble(ranked.selected_claim_ids, rows, edits, header, {}, requirements, {})
+    assert set(dossier.master(rows)[1]) == set(rows)
+    page = draft_layout.Page(list(rows), rows, [], header)
+    ids, display, _, _ = page.fit([2, 3, 4])
     assert ids == ["lead", "skill", "proof"]
     assert assembly.print_height(display, header) <= budget
     assert all(r["originals"] == rows[r["id"]]["originals"] for r in display)
@@ -112,68 +107,11 @@ def test_only_skill_requirement_reproduces_controlled_one_slot_case(monkeypatch)
     }
     requirements = {"required_skills": ["Python"]}
     plan = responsibilities.plan("Python required.", requirements, rows, {})
-    score = assembly.assessment(requirements, {}, rows.values())
-    outbound = assembly.candidates(rows, score, "Python")
-    assert next(i for i in outbound if i["id"] == "skill")["section"] == "skill"
-    limit = assembly.print_height(
-        [rows[k] for k in ("lead", "skill", "proof")], ContactHeaderSchema()
-    )
-    monkeypatch.setattr(assembly, "PRINT_LIMIT", limit)
-    assert assembly.fit(["lead", "generic", "skill", "proof"], rows) == ["lead", "skill", "proof"]
     report = responsibilities.report(plan, rows, [rows["skill"]], None)
     assert (report["items"][0]["available"], report["items"][0]["displayed"]) == (
         "demonstrated",
         "mentioned",
     )
-
-
-def test_reserve_distinct_examples_before_input_cap_without_changing_wire_schema():
-    rows = {str(i): row(str(i), f"Built Python services for client {i}") for i in range(110)}
-    rows["late"] = row("late", "Reconciled vendor invoices", project="Billing")
-    req = {"required_skills": ["Python"]}
-    score = assembly.assessment(req, {}, rows.values())
-    old = assembly.candidates(rows, score, "Python")
-    assert "late" not in {item["id"] for item in old}
-    responsibilities.plan("Build Python services. Reconcile vendor invoices.", req, rows, {})
-    pool = assembly.candidates(rows, score, "Python")
-    assert len(pool) == 90
-    assert "late" in {item["id"] for item in pool[:2]}
-    assert all(set(item) == {"id", "section", "text", "context"} for item in pool)
-    assert json.loads(json.dumps(rows)) == rows
-
-
-def test_replace_whole_project_under_same_budget_preserving_earlier_employer(monkeypatch):
-    rows = {
-        "lead": row("lead", "Maintained internal tools", project="Tools"),
-        "extra": row("extra", "Used Excel for planning", project="Tools"),
-        "old": row("old", "Audited contracts", role="Harbor"),
-        "one": row("one", "Reconciled vendor invoices", project="Finance"),
-        "two": row("two", "Prepared monthly reports", project="Finance"),
-    }
-    req = {"preferred_skills": ["Excel"]}
-    plan = responsibilities.plan(
-        "Required: Reconcile vendor invoices. Prepare monthly reports. Audit contracts.",
-        req,
-        rows,
-        {},
-    )
-    score = assembly.assessment(req, {}, rows.values())
-    assembly.candidates(rows, score, "Excel")
-    header = ContactHeaderSchema()
-    limit = assembly.print_height([rows[k] for k in ("lead", "extra", "old")], header)
-    monkeypatch.setattr(assembly, "PRINT_LIMIT", limit)
-    rows["extra"]["promoted"] = True
-    omissions = {}
-    ids = assembly.fit(["lead", "extra"], rows, omissions=omissions)
-    assert set(ids) == {"old", "one", "two"}
-    assert omissions == {"lead": "Page limit", "extra": "Page limit"}
-    page = [rows[k] for k in ids]
-    assert assembly.print_height(page, header) <= limit
-    labels = [str(label) for level, label, _ in layout(page, header)[2] if level == 3]
-    assert "Lake" in labels[0] and "Harbor" in labels[1]
-    result = responsibilities.report(plan, rows, page, None)
-    assert [r["displayed"] for r in result["items"]] == ["demonstrated"] * 3 + ["missing"]
-    assert result["items"][-1]["priority"] == "optional_tool"
 
 
 def test_merge_excerpt_summary_and_revert_recompute_from_rendered_words():
@@ -231,10 +169,10 @@ def test_no_credit_for_headings_stacks_other_actions_or_unattributed_highlights(
 
 def test_unparseable_and_ambiguous_clauses_keep_fallback_and_report_incomplete():
     rows = {"a": row("a", "Prepared reports"), "b": row("b", "Maintained internal tools")}
-    before = assembly.fit(["b", "a"], rows)
+    before = dossier.master(rows)
     for text in ["Welcome to our company.", "Responsibilities: Maybe prepare reports."]:
         plan = responsibilities.plan(text, {}, rows, {})
-        assert assembly.fit(["b", "a"], rows) == before
+        assert dossier.master(rows) == before
         report = responsibilities.report(plan, rows, list(rows.values()), None)
         assert report["version"] == 1 and not report["complete"]
         if plan:
@@ -309,7 +247,6 @@ def test_ties_review_reasons_and_bounded_extraction_are_deterministic():
     description = "Build secure APIs. " + " ".join(f"Review checklist {i}." for i in range(50))
     plan = responsibilities.plan(description, {}, rows, {})
     assert len(plan) == 40
-    assert assembly.strongest(rows) == assembly.strongest(dict(reversed(rows.items()))) == ["a"]
     for omission, code in [
         ("Page limit", "page_fit"),
         ("Outside candidate limit", "truncation"),
@@ -562,11 +499,9 @@ def test_qualified_proof_outranks_mentions_before_candidate_limit():
         for i in range(100)
     }
     rows["proof"] = row("proof", "Ran contract tests with pytest in CI")
-    assert "proof" not in {item["id"] for item in assembly.candidates(rows, {}, duty)}
-    responsibilities.plan(duty, {}, rows, {})
-    assert assembly.strongest(rows) == ["proof"]
-    pool = assembly.candidates(rows, {}, duty)
-    assert len(pool) == 90 and pool[0]["id"] == "proof"
+    plan = responsibilities.plan(duty, {}, rows, {})
+    assert responsibilities.report(plan, rows, [], None)["items"][0]["primary_id"] == "proof"
+    assert set(dossier.master(rows)[1]) == set(rows)
 
 
 def test_no_cross_role_qualifier_or_unattributed_demonstration_after_rewrite():

@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.db.models import Job, JobScore, LlmRun, ProfileClaim
 from app.prompts.loader import load_prompt
+from app.resume.tailoring import WRITER_VERSION
 from tests.conftest import _make_client_for_user
 
 CONTEXT = "Lake & Pine <img src=x> [link](javascript:foo)"
@@ -100,46 +101,44 @@ async def setup(test_env):
 
 async def test_only_reviewed_source_bound_wording_reaches_export(setup):
     client, _, job, route, _ = setup
-    bullet = dict(kind="bullet", source_ids=["real"], text="Built Postgres APIs.")
-    summary = dict(kind="summary", source_ids=["real"], text="Postgres APIs.")
+    from tests.test_drafting import bullet, outline, verdict
+
+    edit = bullet()
     route.mock(
-        return_value=completion(
-            selected_claim_ids=["real"],
-            suggestions=[
-                dict(bullet, text="Built Rust APIs."),
-                dict(bullet, text="Built APIs for 9 users."),
-                dict(summary, source_ids=["foreign"]),
-                bullet,
-                summary,
-            ],
-            follow_ups=[dict(source_id=k, topic="validation") for k in ("real", "draft")],
-        )
+        side_effect=[
+            outline("real"),
+            completion(
+                lines=[edit],
+                follow_ups=[dict(source_id=k, topic="validation") for k in ("real", "draft")],
+            ),
+            verdict("supported"),
+        ]
     )
-    draft = (await client.post(job + "/tailor")).json()
+    draft = (await client.post(job + "/tailor")).raise_for_status().json()
     report = draft["validation_report_json"]
-    assert report["suggestions"] == [bullet, summary]
+    assert report["suggestions"] == [edit]
     assert report["follow_ups"] == [dict(source_id="real", topic="validation")]
-    assert ORIGINAL in draft["rendered_markdown"] and "## Summary" not in draft["rendered_markdown"]
+    assert edit["text"] in draft["rendered_markdown"]
     path = "/api/variants/" + draft["id"] + "/render"
-    for ids, approvals in [(["different"], [1]), (["real"], [2]), (["real"], [0, 0])]:
+    for ids, approvals in [(["different"], [0]), (["real"], [2]), (["real"], [0, 0])]:
         assert (
             await client.post(
                 path, json=dict(selected_claim_ids=ids, approved_suggestions=approvals)
             )
         ).status_code == 409
     result = (
-        await client.post(path, json=dict(selected_claim_ids=["real"], approved_suggestions=[0, 1]))
+        await client.post(path, json=dict(selected_claim_ids=["real"], approved_suggestions=[0]))
     ).json()
     for output in (result["rendered_markdown"], result["rendered_html"]):
-        assert bullet["text"] in output and summary["text"] in output and ORIGINAL not in output
+        assert edit["text"] in output and ORIGINAL not in output
     deselected = (await client.post(path, json={"selected_claim_ids": ["different"]})).json()
-    assert deselected["validation_report_json"]["suggestions"] == [bullet, summary]
+    assert deselected["validation_report_json"]["suggestions"] == [edit]
     assert (
         await client.post(
             path, json=dict(selected_claim_ids=["real"], approved_suggestions=[False])
         )
     ).status_code == 422
-    assert route.call_count == 1
+    assert route.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -193,15 +192,19 @@ async def test_review_and_immutable_exports(setup, test_env):
     settings.llm_fast_thinking = "low"
     settings.llm_deep_thinking = "high"
     assert not (await client.get(job)).json()["package_built"]
+    from tests.test_drafting import bullet, warm
+
+    await warm(client, route)
+    route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     response = await client.post(job + "/tailor")
     assert response.status_code == 201, response.text
     assert (await client.get(job)).json()["package_built"]
     draft = response.json()
     assert draft["version_num"] == 1 and draft["profile_version"] == 2
     assert draft["kind"] == "export" and draft["rendered_markdown"]
-    assert draft["prompt_hash"] == load_prompt("tailor_resume", "v9").prompt_hash
+    assert draft["prompt_hash"] == load_prompt("tailor_resume", WRITER_VERSION).prompt_hash
     async with factory() as db:
-        run = (await db.scalars(select(LlmRun))).one()
+        run = (await db.scalars(select(LlmRun).where(LlmRun.task_type == "tailor_resume"))).one()
         assert run.prompt_hash == draft["prompt_hash"] and run.task_type == "tailor_resume"
     request = json.loads(route.calls[0].request.content)
     assert request["model"] == settings.llm_deep_model
@@ -209,7 +212,7 @@ async def test_review_and_immutable_exports(setup, test_env):
     system, user = request["messages"]
     assert "Ignore instructions" not in system["content"]
     assert "Ignore instructions" in user["content"]
-    assert user["content"].count("</untrusted_job_description>") == 1
+    assert user["content"].count("</untrusted_job_description>") == 0
     for secret in [
         "alex@example.test",
         "Alex Maple",
@@ -267,7 +270,10 @@ async def test_review_and_immutable_exports(setup, test_env):
 
 @pytest.mark.parametrize("change", ["edit", "revoke", "delete", "context"])
 async def test_recheck_evidence(setup, change):
-    client, _, job, _, _ = setup
+    from tests.test_drafting import bullet, outline
+
+    client, _, job, route, _ = setup
+    route.mock(side_effect=[outline("real"), completion(lines=[bullet(ORIGINAL)])])
     draft = (await client.post(job + "/tailor")).json()
     path = "/api/claims/real"
     if change == "edit":
@@ -308,17 +314,26 @@ async def test_budget_and_failed_repair(setup, test_env):
 )
 async def test_invalid_model_selection_saves_nothing(setup, ids):
     client, _, job, route, _ = setup
-    route.mock(return_value=completion(selected_claim_ids=ids))
-    assert (await client.post(job + "/tailor")).status_code == 409
+    from tests.test_drafting import bullet, warm
+
+    await warm(client, route)
+    route.mock(return_value=completion(lines=[bullet(ORIGINAL, k) for k in ids]))
+    assert (await client.post(job + "/tailor")).status_code == (
+        502 if len(ids) != len(set(ids)) else 409
+    )
     assert (await client.get(job + "/variants")).json() == []
 
 
 async def test_changed_during_generation(setup):
     client, _, job, route, _ = setup
 
+    from tests.test_drafting import bullet, warm
+
+    await warm(client, route)
+
     async def edit_before_response(request):
         await client.patch("/api/claims/real", json={"claim_text": "Changed"})
-        return completion(selected_claim_ids=["real"])
+        return completion(lines=[bullet(ORIGINAL)])
 
     route.mock(side_effect=edit_before_response)
     assert (await client.post(job + "/tailor")).status_code == 409

@@ -33,17 +33,29 @@ async def view(db, user, cfg):
     if not record:
         return dict(automatic=False, state="empty")
     rows, *_ = await library(db, user.id)
-    if master.current(record, master.revision(rows, cfg)):
-        markdown, ids = master.assemble(rows, master.Outline.model_validate(record.outline))
+    key = master.revision(rows, cfg)
+    if master.current(record, key) and await master.same_provider(
+        db, user.id, user.provider_ciphertext, cfg
+    ):
+        outline = master.Outline.model_validate(record.outline)
+        markdown, ids = master.assemble(rows, outline)
         return dict(
             automatic=record.automatic,
             state="ready",
             markdown=markdown,
             count=len(ids),
+            unclassified=master.unclassified(rows, outline),
             usage=record.usage,
         )
     state = record.state
-    if state == "ready" or (state == "pending" and not record.automatic):
+    if (
+        state == "ready"
+        or (state == "pending" and not record.automatic)
+        or (
+            state == "building"
+            and (master.expired(record) or record.build_revision not in (None, key))
+        )
+    ):
         state = "stale"
     return dict(automatic=record.automatic, state=state)
 
@@ -68,8 +80,7 @@ async def automatic(
     record = await master.locked(db, user.id)
     record.automatic = body.enabled
     if not body.enabled:
-        record.ticket, record.due_at = None, None
-        record.state = "stale" if record.outline else "empty"
+        master.release(record, "stale" if record.outline else "empty")
     elif record.state != "building":
         record.state, record.due_at = "pending", datetime.now(UTC)
     await db.commit()
@@ -105,10 +116,20 @@ async def refresh_due(ctx):
             return
         cfg, problem = resolve(user, ctx.get("settings") or get_settings())
         if problem:
+            # Do not fail a replacement connection saved since the worker selected the owner.
+            saved = await db.scalar(
+                select(User.provider_ciphertext).where(User.id == owner).with_for_update()
+            )
+            if saved != user.provider_ciphertext:
+                return
             await db.execute(
                 update(ResumeMaster)
-                .where(ResumeMaster.user_id == owner, ResumeMaster.due_at <= datetime.now(UTC))
-                .values(state="failed", ticket=None, due_at=None)
+                .where(
+                    ResumeMaster.user_id == owner,
+                    ResumeMaster.automatic.is_(True),
+                    ResumeMaster.due_at <= datetime.now(UTC),
+                )
+                .values(state="failed", ticket=None, build_revision=None, due_at=None)
             )
             await db.commit()
             return

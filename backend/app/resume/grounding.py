@@ -7,7 +7,14 @@ from functools import cache
 from app.resume import pages
 from app.resume.composition import shared_action
 from app.resume.export import section
-from app.resume.writing import ACTIVITIES, Suggestion, polish, qualified_context, summary_safe
+from app.resume.writing import (
+    ACTIVITIES,
+    OUTCOMES,
+    Suggestion,
+    polish,
+    qualified_context,
+    summary_safe,
+)
 
 # Never compress through an actor, a caveat or a change in status. In particular
 # the second sentence can qualify an apparently independent first sentence.
@@ -79,10 +86,85 @@ _OBJECT_END = re.compile(
     r"(?:[,;:] | (?:and|to|from|for|in|of|on|via|by|using|with|through|across|"
     r"that|which|while|before|after|ingesting|serving|handling|supporting|including) )"
 )
+# Sentence selection needs a direct action on both sides of a period. A word
+# ending in "ed" alone could be a name, an adjective or a reporting verb.
+_DIRECT = (
+    ACTIVITIES.keys()
+    | OUTCOMES
+    | set(
+        "Added Configured Created Defined Deployed Documented Migrated Protected Used Wrote".split()
+    )
+)
+_DEPENDENT = re.compile(
+    r"\b(?:I|my|me|us|he|she|it|its|them|their|this|that|these|those|both|"
+    r"former|latter|same|above|below|there|then|also|elsewhere|otherwise|"
+    r"by|despite|while|when|where|which|subject to|pending|awaiting|"
+    r"plans?|goals?|targets?|proposals?|future|intention|simulat\w*|"
+    r"scaffold\w*|vendor|contractors?|another|others?|externally)\b|[;:!?()]",
+    re.I,
+)
+_RETRY = re.compile(
+    r"((?:Built|Developed|Implemented) (?:two|three|four|five|[2-9]|[1-9]\d+) "
+    r"background workers for [\w -]+)\. When a (sync|job|request|transfer|upload) fails, "
+    r"a background worker retries it with increasing delays so ([a-z]+) need not "
+    r"submit the ([a-z]+) again\.?"
+)
 
 
 def _limited(text):
     return qualified_context(text) or bool(_LIMIT.search(text))
+
+
+def _independent(sentence):
+    verb, _, body = sentence.partition(" ")
+    return verb in _DIRECT and bool(body) and not (_limited(sentence) or _DEPENDENT.search(body))
+
+
+def _clear_context(record, keeps_development):
+    for fact in record["originals"]:
+        if any(_limited(fact.get(field) or "") for field in ("employer_or_context", "date_range")):
+            return False
+        if fact.get("kind") == "heading":
+            heading = fact["claim_text"]
+            if keeps_development and fact.get("category") == "project":
+                heading = heading.removesuffix(" · in development")
+            if _limited(heading) or _DEPENDENT.search(heading):
+                return False
+    return True
+
+
+def _selected_sentences(text, sources):
+    """Keep one intact sentence per citation, in order, without pooling their words."""
+    clauses = re.split(r"[.;] +", text.removesuffix("."))
+    if len(clauses) != len(sources):
+        return False
+    for clause, source in zip(clauses, sources, strict=True):
+        found = False
+        for sentence in source.removesuffix(".").split(". "):
+            if sentence and clause in (sentence, sentence[0].lower() + sentence[1:]):
+                # The environment is safe only because it survives verbatim.
+                sentence = sentence.removesuffix(" in development")
+                found = True
+            if not _independent(sentence):
+                return False
+        if not found:
+            return False
+    return True
+
+
+def _retry_edit(text, source):
+    # Generate the complete result. Neither sentence can be selected alone or
+    # reused as evidence for another rewrite.
+    match = _RETRY.fullmatch(source)
+    if not match:
+        return False
+    work, task, users, obj = match.groups()
+    if not _independent(work) or _limited(users) or _DEPENDENT.search(users):
+        return False
+    return text.removesuffix(".") == (
+        f"{work}. A background worker retries failed {task}s with increasing delays "
+        f"so {users} need not resubmit the {obj}"
+    )
 
 
 def _clean(text):
@@ -200,6 +282,8 @@ def _claim(proposal, source, summary, nouns):
         return True
     if _limited(source) or _limited(proposal) or _PASSIVE.match(source):
         return False
+    if ". " in source and not all(map(_independent, source.split(". "))):
+        return False
     # Never promote an attributed action or a goal to the candidate's own verb.
     if not re.match(rf"^{_VERB} ", source, re.I):
         return False
@@ -287,19 +371,29 @@ def safe(item: Suggestion, rows: dict) -> bool:
     elif len(keys) > 1:
         # A legacy context such as an employer name can't prove two facts
         # belong to the same project. Require an actual shared heading.
-        if (
-            len(records[0]["originals"]) < 2
-            or not records[0].get("supports")
-            or any(
-                section(r) != "experience"
-                or r["group"] != records[0]["group"]
-                or r.get("supports") != records[0]["supports"]
-                for r in records
-            )
+        if not records[0].get("supports") or any(
+            section(r) != "experience"
+            or len(r["originals"]) < 2
+            or r["group"] != records[0]["group"]
+            or r.get("supports") != records[0]["supports"]
+            for r in records
         ):
             return False
         if not any(map(_limited, sources)) and shared_action(text.removesuffix("."), records):
             return True
     elif section(records[0]) not in ("experience", "highlights"):
         return False
+    if not summary and any(". " in source for source in sources) and sources != [text]:
+        if len(records) > 1 and any(
+            r["originals"][1].get("category") != "project"
+            or r["originals"][1].get("kind") != "heading"
+            for r in records
+        ):
+            return False
+        selected = _selected_sentences(text, sources)
+        keeps_development = selected and text.removesuffix(".").endswith(" in development")
+        if not all(_clear_context(r, keeps_development) for r in records):
+            return False
+        if selected or (len(records) == 1 and _retry_edit(text, sources[0])):
+            return True
     return _bound(text, sources, summary, nouns)

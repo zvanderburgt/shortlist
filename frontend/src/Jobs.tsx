@@ -1,4 +1,4 @@
-import { ResumeMode } from "./ResumeMode";
+import { BuildDisclosure } from "./ResumeBuild";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import type { Navigate } from "./hooks/useNavigation";
@@ -6,7 +6,7 @@ import { FeedbackReport, HistoryEditor, latestMilestone } from "./Outcomes";
 import { JobDescription } from "./JobDescription";
 import { Evidence, Rating } from "./Assessment";
 import { Inbox } from "./Inbox";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,7 +30,7 @@ export function Jobs({
   data,
   patch,
   run,
-  tailor,
+  buildResume,
 }: {
   data: Data;
   active?: boolean;
@@ -39,11 +39,10 @@ export function Jobs({
   navigate: Navigate;
   patch: (p: Partial<Data>) => void;
   run: Run;
-  tailor: (id: string, build?: boolean, fullDraft?: boolean) => Promise<void>;
+  buildResume: (id: string) => Promise<void>;
 }) {
   const section = path.split("#")[0].split("/")[2] || "discovered";
   const adding = section === "add";
-  const [draftFor, setDraftFor] = useState("");
   const [dirty, markDirty] = useState(false);
   useUnsaved(dirty);
   const inbox = section === "discovered";
@@ -113,41 +112,63 @@ export function Jobs({
     Warning & {
       posting: object;
       form?: HTMLFormElement;
-      build: boolean;
+      intent: "score" | "build";
       origin: string;
     }
   >();
   useEffect(() => {
     const el = dialog.current;
-    if (!active || pending?.origin !== path || !el || el.open) return;
+    if (!active || pending?.origin !== path) {
+      if (pending?.intent === "build") confirm(undefined);
+      return;
+    }
+    if (!el || el.open) return;
     if (el.showModal) el.showModal();
     else el.open = true;
     return () => el.close?.();
   }, [pending, active, path]);
+  const scoring = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    return () => scoring.current?.abort();
+  }, [active, path]);
   function score(
     posting: object,
     form?: HTMLFormElement,
     confirmation?: string,
-    build = false,
+    intent: "score" | "build" = "score",
   ) {
-    run(build ? "Scoring job and building resume" : "Scoring job", async () => {
+    run("Scoring job", async () => {
       confirm(undefined);
-      const result = await api<JobDetail | Warning>("/jobs/manual", {
-        ...posting,
-        confirmation,
-      });
+      const controller = new AbortController();
+      if (intent === "build") scoring.current = controller;
+      let result: JobDetail | Warning;
+      try {
+        result = await api<JobDetail | Warning>(
+          "/jobs/manual",
+          {
+            ...posting,
+            confirmation,
+          },
+          "POST",
+          controller.signal,
+        );
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        throw error;
+      }
+      if (controller.signal.aborted) return;
       if ("warnings" in result) {
-        confirm({ ...result, posting, form, build, origin: path });
+        confirm({ ...result, posting, form, intent, origin: path });
         return;
       }
       form?.reset();
       show(result);
       patch({ jobs: [result, ...data.jobs.filter((j) => j.id !== result.id)] });
       if (
-        build &&
+        intent === "build" &&
         (result.application_state ?? "in_progress") === "in_progress"
       )
-        await tailor(result.id, true);
+        await buildResume(result.id);
       else navigate("/shortlist/" + result.id);
     });
   }
@@ -203,18 +224,20 @@ export function Jobs({
                 >
                   Mark complete
                 </button>
-                <button className="secondary" onClick={() => tailor(job.id)}>
+                <button
+                  className="secondary"
+                  onClick={() => navigate("/shortlist/" + job.id + "/tailor")}
+                >
                   Resume history
                 </button>
                 <button
                   onClick={() =>
-                    run("Building resume", () =>
-                      tailor(job.id, true, draftFor === job.id),
-                    )
+                    run("Building resume", () => buildResume(job.id))
                   }
                 >
                   Build resume <ArrowRight size={16} />
                 </button>
+                <BuildDisclosure />
               </div>
             )}
           </div>
@@ -230,12 +253,6 @@ export function Jobs({
               </div>
               <Rating assessment={b} fit={job.score.final_score} />
             </div>
-            {!archive && (
-              <ResumeMode
-                checked={draftFor === job.id}
-                change={(on) => setDraftFor(on ? job.id : "")}
-              />
-            )}
             {(job.package_built ||
               data.jobs.find((item) => item.id === job.id)?.package_built) && (
               <span className="tag">Package built</span>
@@ -408,6 +425,7 @@ export function Jobs({
                 <li key={w}>{readable(w)}</li>
               ))}
             </ul>
+            {pending.intent === "build" && <BuildDisclosure scoring />}
             <div className="end">
               <button className="ghost" onClick={() => confirm(undefined)}>
                 Cancel
@@ -418,11 +436,13 @@ export function Jobs({
                     pending.posting,
                     pending.form,
                     pending.confirmation,
-                    pending.build,
+                    pending.intent,
                   )
                 }
               >
-                Score anyway
+                {pending.intent === "build"
+                  ? "Score and build resume"
+                  : "Score anyway"}
               </button>
             </div>
           </dialog>
@@ -436,7 +456,7 @@ export function Jobs({
             updateQuery={(query) =>
               navigate("/shortlist" + (query ? "#" + query : ""), true)
             }
-            build={(posting) => score(posting, undefined, undefined, true)}
+            build={(posting) => score(posting, undefined, undefined, "build")}
             openRanked={(id) => navigate("/shortlist/" + id)}
             score={(posting) => score(posting)}
           />

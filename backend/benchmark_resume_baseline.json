@@ -1,0 +1,10 @@
+{
+  "revision": "a738badc5503b291fbc2d558cfceb3e7654dbeea",
+  "prompts": {
+    "build_master/v1": "36553d1759b87324294d59b1811dc2e327388ce76afe56c40c5e352f9a9ec86a",
+    "tailor_resume/v11": "a00f783d0f9f1cc058e3fcb5d8a3c4540ff0af6919e99732bda7f4e86084de34",
+    "review_resume/v5": "2ef69e79180909f5d0992803bef93b7dffc75200100ada30e430174d6c138fcc",
+    "fit_resume/v1": "88d70aa59e2e40b95eeffd1f135edf47cd61c0c735fd892e0bc7cfaca802db38"
+  },
+  "template_sha256": "d22bd41e3e0cb597a07bd900d6874508852ef06d80604ea2cd0c4ba99dd82a8e"
+}

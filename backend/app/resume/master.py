@@ -1,21 +1,26 @@
 """A reusable, extractive Deep master. Never persist a second copy of the person's prose."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import Field, model_validator
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 
 from app.db.models import ResumeMaster, User
+from app.llm.connection import resolve
 from app.llm.errors import BudgetExceededError, LLMError
+from app.llm.plan import PlanError
 from app.prompts.loader import load_prompt
 from app.resume import dossier, generation, revisions
 from app.resume.export import section
 from app.resume.library import library
 from app.resume.tailoring import ClaimId, Contract
 from app.resume.writing import summary_safe
+
+MASTER_VERSION = "v2"
 
 
 class Story(Contract):
@@ -68,15 +73,45 @@ def assemble(rows, plan):
     return "\n".join([*lines, markdown]), ordered_ids
 
 
-def revision(rows, settings):
-    prompt = load_prompt("build_master", "v1")
+def unclassified(rows, outline):
+    """Count citable facts retained without a model-assigned theme."""
+    _, ids = dossier.master(rows)
+    plan = Outline.model_validate(outline)
+    assigned = {k for story in plan.stories for k in story.source_ids}
+    return len(set(ids) - assigned)
+
+
+async def unclassified_count(db, uid, rows, settings):
+    record = await db.get(ResumeMaster, uid, populate_existing=True)
+    if not current(record, revision(rows, settings)):
+        raise changed()
+    return unclassified(rows, record.outline)
+
+
+def deep_revision(settings):
+    """Compare only the effective Deep route. Keep credentials out of storage and logs."""
     deep = settings.for_slot("deep")
     return revisions.fingerprint(
         [
-            prompt.prompt_hash,
             deep.llm_deep_model,
             deep.llm_deep_thinking,
             deep.llm_base_url,
+            deep.llm_keyless_local,
+            deep.plan_slot,
+            deep.codex_device,
+            deep.llm_api_key,
+            deep.llm_custom_headers_json,
+        ]
+    )
+
+
+def revision(rows, settings):
+    prompt = load_prompt("build_master", MASTER_VERSION)
+    return revisions.fingerprint(
+        [
+            prompt.prompt_hash,
+            deep_revision(settings),
+            rows.master_permissions,
             sorted(
                 (k, r["evidence_revision"], summary_safe(r))
                 for k, r in rows.items()
@@ -86,14 +121,24 @@ def revision(rows, settings):
     )
 
 
-async def commit_experience(db, uid):
-    """Coalesce imports, individual confirmations and revocations in the same transaction."""
-    await db.flush()
+async def invalidate(db, uid):
+    """Revoke the ticket and debounce opted-in work in the caller's transaction."""
     await db.execute(
         update(ResumeMaster)
         .where(ResumeMaster.user_id == uid)
-        .values(ticket=None, state="pending", due_at=datetime.now(UTC) + timedelta(seconds=15))
+        .values(
+            ticket=None,
+            build_revision=None,
+            state=case((ResumeMaster.automatic, "pending"), else_="stale"),
+            due_at=case((ResumeMaster.automatic, datetime.now(UTC) + timedelta(seconds=15))),
+        )
     )
+
+
+async def commit_experience(db, uid):
+    """Coalesce imports, individual confirmations and revocations in the same transaction."""
+    await db.flush()
+    await invalidate(db, uid)
     await db.commit()
 
 
@@ -114,6 +159,76 @@ def expired(record):
     return record.due_at is None or record.due_at.replace(tzinfo=UTC) <= datetime.now(UTC)
 
 
+def release(record, state):
+    record.state = state
+    record.due_at = record.ticket = record.build_revision = None
+
+
+def changed():
+    return HTTPException(409, "Experience or settings changed. Refresh the master resume.")
+
+
+async def same_provider(db, uid, provider, settings, *, lock=False):
+    query = select(User.id, User.provider_ciphertext, User.rejected_provider).where(User.id == uid)
+    owner = (await db.execute(query.with_for_update() if lock else query)).one_or_none()
+    if owner is None:
+        return False
+    if owner.provider_ciphertext == provider:
+        return True
+    # A save always re-encrypts the connection, even for a Fast-only or pricing edit.
+    if not owner.provider_ciphertext:
+        return False
+    latest, problem = resolve(owner, settings)
+    return not problem and deep_revision(latest) == deep_revision(settings)
+
+
+JOIN_SECONDS = 20
+POLL_SECONDS = 0.5
+
+
+def updating():
+    return HTTPException(
+        409,
+        "Deep is updating your master resume. Retry once it finishes.",
+        headers={"Retry-After": "3"},
+    )
+
+
+async def join(db, uid, provider, settings, rows, key, ticket):
+    """Only consume the matching result. Never retry a failed owner's paid request."""
+    try:
+        async with asyncio.timeout(JOIN_SECONDS):
+            while True:
+                await asyncio.sleep(POLL_SECONDS)
+                record = await db.get(ResumeMaster, uid, populate_existing=True)
+                if current(record, key):
+                    latest, *_ = await library(db, uid)
+                    if revision(latest, settings) != key or not await same_provider(
+                        db, uid, provider, settings
+                    ):
+                        raise changed()
+                    data = assemble(rows, Outline.model_validate(record.outline))
+                    await db.commit()
+                    return *data, None
+                if (
+                    not record
+                    or record.ticket != ticket
+                    or record.build_revision != key
+                    or expired(record)
+                ):
+                    raise HTTPException(409, "The master update stopped. Retry the build.")
+                await db.commit()
+    except TimeoutError as exc:
+        raise updating() from exc
+
+
+def lease_deadline(settings):
+    # Each attempt, including schema repair, renews before sending. Cover one bounded
+    # request, the gateway's maximum retry backoff and time to finalize the ledger.
+    backoff = 10 if settings.llm_max_retries else 0
+    return datetime.now(UTC) + timedelta(seconds=settings.llm_timeout_seconds + backoff + 15)
+
+
 async def refresh(db, user, settings, client, rows, *, background=False):
     """Claim a build, release locks for the call, and publish only for the same inputs."""
     uid, provider = user.id, user.provider_ciphertext
@@ -124,43 +239,62 @@ async def refresh(db, user, settings, client, rows, *, background=False):
     ):
         await db.commit()
         return None
+
+    # Inputs were loaded before locking. A stale caller must not cancel a newer ticket,
+    # clear a successor's cache or claim work against an old connection.
+    latest, *_ = await library(db, uid)
+    if revision(latest, settings) != key or not await same_provider(db, uid, provider, settings):
+        await db.commit()
+        raise changed()
+    if record.state == "building" and not expired(record):
+        # A pre-migration worker may still own the request. Do not guess its revision.
+        if record.build_revision is None:
+            await db.commit()
+            raise updating()
+        if record.build_revision == key:
+            ticket = record.ticket
+            await db.commit()
+            return await join(db, uid, provider, settings, rows, key, ticket)
     if current(record, key):
-        record.state, record.due_at, record.ticket = "ready", None, None
+        release(record, "ready")
         data = assemble(rows, Outline.model_validate(record.outline))
         await db.commit()
         return *data, None
     raw, ids = dossier.master(rows)
-    if not ids:
-        record.state, record.due_at, record.ticket = "empty", None, None
+    if not any(section(rows[k]) == "experience" for k in ids):
+        release(record, "empty")
         record.revision, record.outline, record.usage = None, None, None
         await db.commit()
         return None
-    if record.state == "building" and not expired(record):
-        raise HTTPException(409, "Deep is updating your master resume. Retry once it finishes.")
     ticket = uuid.uuid4()
-    record.state, record.ticket = "building", ticket
-    record.due_at = datetime.now(UTC) + timedelta(minutes=20)
+    record.state, record.ticket, record.build_revision = "building", ticket, key
+    record.due_at = lease_deadline(settings)
     await db.commit()
 
-    async def permitted(lock=False):
+    owned = update(ResumeMaster).where(
+        ResumeMaster.user_id == uid,
+        ResumeMaster.ticket == ticket,
+        ResumeMaster.build_revision == key,
+    )
+
+    async def permitted(*, lock=False):
         latest, *_ = await library(db, uid, lock=lock)
-        owner = select(User.provider_ciphertext).where(User.id == uid)
-        query = select(ResumeMaster.ticket).where(ResumeMaster.user_id == uid)
-        if lock:
-            owner, query = owner.with_for_update(), query.with_for_update()
-        valid = (
-            await db.scalar(owner) == provider
-            and await db.scalar(query) == ticket
-            and revision(latest, settings) == key
+        return revision(latest, settings) == key and await same_provider(
+            db, uid, provider, settings, lock=lock
         )
-        if not lock:
-            await db.commit()
-        return valid
 
     async def still_allowed():
-        return await permitted()
+        valid = (
+            await permitted()
+            and await db.scalar(
+                owned.values(due_at=lease_deadline(settings)).returning(ResumeMaster.ticket)
+            )
+            == ticket
+        )
+        await db.commit()
+        return valid
 
-    prompt = load_prompt("build_master", "v1")
+    prompt = load_prompt("build_master", MASTER_VERSION)
     try:
         result = await client.complete_structured(
             user_id=uid,
@@ -170,6 +304,7 @@ async def refresh(db, user, settings, client, rows, *, background=False):
             messages=prompt.render_messages(records=raw),
             response_schema=Outline,
             still_allowed=still_allowed,
+            timeout_seconds=settings.llm_timeout_seconds,
             prompt_hash=prompt.prompt_hash,
             prompt_version=prompt.version,
         )
@@ -180,36 +315,41 @@ async def refresh(db, user, settings, client, rows, *, background=False):
                 502, "Deep cited unavailable master evidence. Retry the build."
             ) from exc
         if not await permitted(lock=True):
-            raise HTTPException(409, "Experience or settings changed. Refresh the master resume.")
+            raise changed()
         usage = generation.usage(result, prompt)
-        await db.execute(
-            update(ResumeMaster)
-            .where(ResumeMaster.user_id == uid, ResumeMaster.ticket == ticket)
-            .values(
+        published = await db.scalar(
+            owned.values(
                 state="ready",
                 ticket=None,
+                build_revision=None,
                 due_at=None,
                 revision=key,
                 outline=result.parsed.model_dump(),
                 usage=usage,
-            )
+            ).returning(ResumeMaster.user_id)
         )
+        if published != uid:
+            raise changed()
         await db.commit()
         return document, ordered_ids, usage
     except Exception as exc:
         await db.rollback()
         await db.execute(
-            update(ResumeMaster)
-            .where(ResumeMaster.user_id == uid, ResumeMaster.ticket == ticket)
-            .values(state="failed", ticket=None, due_at=None)
+            owned.values(state="failed", ticket=None, build_revision=None, due_at=None)
         )
         await db.commit()
+        if isinstance(exc, PlanError):
+            raise HTTPException(
+                exc.status_code, f"Deep could not build the master resume. {exc.detail}"
+            ) from exc
         if isinstance(exc, BudgetExceededError):
-            raise HTTPException(429, str(exc)) from exc
+            raise HTTPException(429, f"Master resume update paused. {exc}") from exc
         if isinstance(exc, LLMError):
             if exc.error_code == "evidence_changed":
+                raise changed() from exc
+            if exc.error_code == "context_too_large":
                 raise HTTPException(
-                    409, "Experience or settings changed. Refresh the master resume."
+                    422, "The master is too large for Deep. Select fewer resume sources and retry."
                 ) from exc
             raise HTTPException(
                 502, "Deep could not build the master resume. Retry in Experience."

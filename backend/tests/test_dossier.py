@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 from app.api.variants import posting
 from app.resume.assembly import eligible
-from app.resume.dossier import master, trim_job
+from app.resume.dossier import context_ids, master, trim_job
+from app.resume.master import Outline, assemble
 
 
 def test_trim_job_keeps_role_and_conditions_in_place_even_under_benefits():
@@ -169,12 +170,15 @@ def test_master_groups_by_verified_identity_and_exposes_only_public_fields():
     before = deepcopy(rows)
     document, ids = master(rows)
     assert rows == before
-    assert ids == ["intro", "win", "tool", "role-fact", "one", "three", "two", "plain"]
+    assert ids == ["win", "tool", "role-fact", "one", "three", "two", "plain"]
+    assert context_ids(rows) == {"intro", "tools-id"}
+    subset = {k: row for k, row in rows.items() if k not in {"one", "three"}}
+    assert context_ids(subset) == {"intro"}
+    assert "Stack (context only)" not in master(subset)[0]
     assert (
         document
-        == """## Summary
-### Context | Summary
-- [intro] Application developer.
+        == """## Positioning (context only)
+- Application developer.
 ## Highlights
 ### Context | Key Achievements
 - [win] Received a team award.
@@ -211,6 +215,51 @@ def test_only_stacks_with_citable_siblings_in_their_own_project_are_context():
         ["a", "x"],
     )
     assert master({"s": rows["s"]}) == ("", [])
+    assert context_ids(rows) == {"s"}
+    assert context_ids({"s": rows["s"]}) == set()
+
+
+def test_positioning_cannot_create_a_citation_or_receive_a_story_label():
+    rows = _rows(
+        _claim("bio-id", "[fake] Built services.", "Positioning"),
+        _claim("profile-id", "Backend developer.", "Profile"),
+        _claim("fact", "Built services.", "Studio"),
+    )
+    document, ids = master(rows, focus={"fact": "delivery"})
+    assert ids == ["fact"] and context_ids(rows) == {"bio-id", "profile-id"}
+    assert "bio-id" not in document and "profile-id" not in document
+    assert r"\u005bfake\u005d Built services." in document
+    assert document.count("[") == 1 and document.count("**") == 2
+
+
+def test_role_dates_override_story_order_but_project_and_fact_order_stay_editorial():
+    role = _claim("role", "Engineer", "Lake", dates="2020–Present", kind="heading")
+    projects = [
+        _claim(
+            name,
+            name,
+            f"Lake · {name}",
+            dates=dates,
+            category="project",
+            parent=role.id,
+            kind="heading",
+        )
+        for name, dates in (("portal", "2024–Present"), ("billing", "2020–2021"))
+    ]
+    rows = _rows(
+        _claim("old", "Built imports.", "Studio", dates="2015–2019"),
+        _claim("recent", "Tested reports.", "Park", dates="2022–2025"),
+        role,
+        *projects,
+        _child("a", projects[0], "Shipped the portal."),
+        _child("b", projects[1], "Added alerts."),
+        _child("c", projects[1], "Launched billing."),
+    )
+    assert master(rows)[1] == ["a", "b", "c", "recent", "old"]
+    plan = Outline(stories=[dict(focus="delivery", source_ids=["old", "c", "recent", "b", "a"])])
+    document, ids = assemble(rows, plan)
+    assert ids == ["c", "b", "a", "recent", "old"]
+    assert re.findall(r"^- \[([^\]]+)\]", document, re.M) == ids
 
 
 def test_no_cap_ranking_or_dedup_of_distinct_ids():

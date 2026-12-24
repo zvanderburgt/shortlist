@@ -3,12 +3,7 @@
 import re
 from typing import Literal
 
-from pydantic import Field, StrictInt
-
-from app.resume import responsibilities
-from app.resume.assembly import assessment, fit
 from app.resume.export import section
-from app.resume.tailoring import ClaimId, Contract
 from app.resume.validator import WORD, normalize, prohibited
 from app.resume.writing import QUALIFIED, achievement_line, legacy_polish, polish, summary_safe
 
@@ -23,12 +18,6 @@ ReviewGap = Literal[
     "ownership",
     "data modeling",
 ]
-
-
-class Review(Contract):
-    supported_indices: list[StrictInt] = Field(max_length=21)
-    promote_ids: list[ClaimId] = Field(max_length=3)
-    gaps: list[ReviewGap] = Field(max_length=9)
 
 
 # Generate permitted surface forms from the complete source. A subsequence
@@ -154,36 +143,6 @@ def bound_assertions(text, records, summary):
     return False
 
 
-def optional_excerpt(item, rows):
-    """Allow a first action or a shorter list only after explicit approval."""
-    if item.kind != "bullet" or len(item.source_ids) != 1:
-        return False
-    row = rows[item.source_ids[0]]
-    source = row["originals"][0]["claim_text"]
-    if section(row) != "experience" or PROTECTED.search(source) or QUALIFIED.search(source):
-        return False
-    first, *rest = re.split(
-        r"(?:; | and )(?=(?:built|developed|maintained|managed|tested|documented|implemented) )",
-        source,
-        maxsplit=1,
-        flags=re.I,
-    )
-    proposal = item.text.rstrip(".")
-    if rest and ACTIVITY.fullmatch(first) and proposal == first:
-        return True
-    # A list can lose important context even if each retained term is sourced.
-    # Keep the leading action and subject, then require whole trailing entries.
-    lead, colon, details = source.rstrip(".").partition(": ")
-    lead = lead.removesuffix(" administration")
-    if not colon or not ACTIVITY.fullmatch(lead) or not proposal.startswith(lead + " "):
-        return False
-    entries = details.replace(", and ", " and ").split(", ")
-    return any(
-        proposal.replace(", and ", " and ") == lead + " " + ", ".join(entries[i:])
-        for i in range(1, len(entries) - 1)
-    )
-
-
 def admissible(item, rows, banned):
     keys, text = item.source_ids, item.text
     if (
@@ -216,55 +175,3 @@ def admissible(item, rows, banned):
 def rewritten(row, text):
     original, *parents = row["originals"]
     return {**row, "originals": [dict(original, claim_text=text), *parents]}
-
-
-def assemble(ids, rows, edits, header, omissions, requirements, aliases, *, moving=None):
-    """Fit combined bullets once but keep all source IDs for reversible revisions."""
-    fitted = {k: dict(row) for k, row in rows.items()}
-    folded = {}
-    intro = None
-    for item in edits:
-        key, *others = item["source_ids"]
-        if item["kind"] == "summary":
-            intro = item
-            continue
-        fitted[key] = rewritten(fitted[key], item["text"])
-        for other in others:
-            if fitted[other].get("promoted"):
-                fitted[key]["promoted"] = True
-            folded[other] = key
-            del fitted[other]
-    if intro:
-        intro = {**intro, "source_ids": [folded.get(k, k) for k in intro["source_ids"]]}
-    if edits:
-        responsibilities.refresh(fitted)
-        matches = assessment(requirements, aliases, fitted.values())["required"]["matches"]
-        for key, row in fitted.items():
-            visible = {key, *row["supports"]}
-            row["matches"] = [name for name, hits in matches.items() if visible.intersection(hits)]
-    ranked = list(dict.fromkeys(folded.get(k, k) for k in ids))
-    if moving:
-        # Price the introduction once. Its source still counts toward the
-        # selection limit, but cannot earn proof or use space a second time.
-        source = moving["source_ids"][0]
-        ranked.remove(source)
-        saved = fitted.pop(source)
-        intro = dict(moving, source_ids=[])
-    page = fit(
-        ranked,
-        fitted,
-        header,
-        omissions=omissions,
-        summary_option=intro,
-    )
-    if moving:
-        fitted[source] = saved
-        page.insert(sum(k in page for k in ids[: ids.index(source)]), source)
-    for key, target in folded.items():
-        if target in omissions:
-            omissions[key] = omissions[target]
-    selected = []
-    for target in page:
-        selected.append(target)
-        selected.extend(k for k, primary in folded.items() if primary == target)
-    return selected, [fitted[k] for k in page], fitted

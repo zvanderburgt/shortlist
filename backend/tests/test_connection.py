@@ -1,13 +1,15 @@
 """Offline first-run gating, real dependency injection and provider probes."""
 
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 import respx
 from sqlalchemy import select
 
-from app.db.models import User
+from app.api.master import refresh_due
+from app.db.models import ProfileClaim, ResumeMaster, User
 
 URL = "https://opencode.example/inference/go/openai/v1"
 RATE = {"input_per_1m": "1.5", "output_per_1m": "2"}
@@ -598,3 +600,99 @@ async def test_saved_provider_changes_skip_probes_until_credentials_change(works
             await client.post(path, json=changed | {"api_key": "another-key"})
         ).status_code == 422
         assert len(router.calls) == probe.call_count == 2
+
+
+@pytest.mark.parametrize("automatic", [True, False])
+async def test_only_deep_changes_cancel_and_schedule_master(workspace, test_env, automatic):
+    new, cfg = workspace
+    factory, user, *_ = test_env
+    async with factory.begin() as db:
+        db.add(
+            ProfileClaim(
+                id="fact",
+                user_id=user.id,
+                category="project",
+                provenance="owner",
+                claim_text="Wrote tests.",
+                employer_or_context="Studio",
+                verified_by_user=True,
+            )
+        )
+    body = BODY | {"max_daily_tokens": 200000, "max_daily_requests": 30}
+    fast = body | {"llm_fast_model": "new-fast", "deep_rate": RATE | {"input_per_1m": "2"}}
+    deep = fast | {"llm_deep_model": "new-deep"}
+    path = "/api/connection"
+    ctx = {"factory": factory, "settings": cfg}
+    async with new() as client, respx.mock() as router:
+        route = router.post(URL + "/chat/completions").mock(return_value=response({"ok": True}))
+        (await client.post(path, json=body)).raise_for_status()
+        (await client.put("/api/master", json={"enabled": automatic})).raise_for_status()
+        route.reset()
+        outline = {"stories": [{"focus": "quality", "source_ids": ["fact"]}]}
+
+        async def change_during_request(request):
+            async with factory() as db:
+                active = await db.get(ResumeMaster, user.id)
+                assert active.ticket and active.build_revision
+            (await client.post(path, json=fast)).raise_for_status()
+            async with factory() as db:
+                unchanged = await db.get(ResumeMaster, user.id)
+                assert unchanged.ticket == active.ticket
+                assert unchanged.build_revision == active.build_revision
+            (await client.post(path, json=deep)).raise_for_status()
+            async with factory() as db:
+                invalidated = await db.get(ResumeMaster, user.id)
+                assert invalidated.ticket is invalidated.build_revision is None
+                assert invalidated.state == ("pending" if automatic else "stale")
+                assert bool(invalidated.due_at) == automatic
+            return response(outline)
+
+        route.mock(side_effect=change_during_request)
+        assert (await client.post("/api/master")).status_code == 409
+        assert "markdown" not in (await client.get("/api/master")).json()
+        await refresh_due(ctx)
+        assert route.call_count == 1
+
+        async def fast_only(request):
+            (
+                await client.post(path, json=deep | {"llm_fast_model": "changed-fast"})
+            ).raise_for_status()
+            return response(outline)
+
+        route.mock(side_effect=fast_only)
+        if automatic:
+            async with factory.begin() as db:
+                pending = await db.get(ResumeMaster, user.id)
+                pending.due_at = datetime.now(UTC) - timedelta(seconds=1)
+            await refresh_due(ctx)
+            await refresh_due(ctx)
+        ready = (await client.post("/api/master")).raise_for_status().json()
+        assert ready["state"] == "ready" and ready["unclassified"] == 0
+        assert json.loads(route.calls.last.request.content)["model"] == "new-deep"
+        assert route.call_count == 2
+        (await client.post(path, json=deep | {"llm_fast_model": "other"})).raise_for_status()
+        assert (await client.post("/api/master")).json() == ready
+        assert route.call_count == 2
+        (await client.post(path, json=deep | {"llm_deep_thinking": "high"})).raise_for_status()
+        assert "markdown" not in (await client.get("/api/master")).json()
+        route.mock(side_effect=None, return_value=response({"ok": True}))
+        (await client.post(path, json=deep | {"api_key": "changed-key"})).raise_for_status()
+        assert "markdown" not in (await client.get("/api/master")).json()
+
+
+async def test_save_cannot_overwrite_a_connection_changed_during_probes(workspace):
+    new, _ = workspace
+    async with new() as client, respx.mock() as router:
+        saved = False
+
+        async def probe(request):
+            nonlocal saved
+            if not saved:
+                saved = True
+                newer = BODY | {"llm_deep_model": "winner"}
+                (await client.post("/api/connection", json=newer)).raise_for_status()
+            return response({"ok": True})
+
+        router.post(URL + "/chat/completions").mock(side_effect=probe)
+        assert (await client.post("/api/connection", json=BODY)).status_code == 409
+        assert (await client.get("/api/connection")).json()["llm_deep_model"] == "winner"

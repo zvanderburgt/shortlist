@@ -13,6 +13,7 @@ from app.resume.writing import (
     profile_line,
     supported,
 )
+from tests.test_drafting import bullet, verdict, warm
 from tests.test_experience_variants import record
 from tests.test_variants import completion
 from tests.test_variants import setup as variant_setup
@@ -168,6 +169,8 @@ def test_legacy_profile_and_partial_polish_still_replay():
     [
         ("tailor_resume", "v8", "v9", ["job", "claims", "budget"]),
         ("review_resume", "v2", "v3", ["job", "claims", "draft", "page"]),
+        ("tailor_resume", "v10", "v11", ["job", "master", "budget"]),
+        ("review_resume", "v4", "v5", ["job", "master", "changes", "page"]),
     ],
 )
 def test_new_prompt_preserves_provider_boundary(task, old, new, fields):
@@ -181,7 +184,7 @@ def test_new_prompt_preserves_provider_boundary(task, old, new, fields):
     )
 
 
-async def test_local_first_download_and_reversible_replay(setup, test_env):
+async def test_verified_first_download_and_reversible_replay(setup, test_env):
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
     facts = record("review", "Lake", "2022 – Present")
@@ -197,20 +200,30 @@ async def test_local_first_download_and_reversible_replay(setup, test_env):
     async with factory.begin() as db:
         for fact in facts.values():
             db.add(ProfileClaim(**fact, user_id=user.id, verified_by_user=True, provenance="owner"))
+    await warm(client, route)
+    edit = bullet("Reviewed payment APIs weekly.", "review")
+    skills = bullet(facts["skills"]["claim_text"], "skills")
+    intro = dict(
+        kind="summary",
+        source_ids=["review"],
+        text="Engineer with experience reviewing payment APIs weekly.",
+    )
     route.mock(
         side_effect=[
-            completion(selected_claim_ids=["review", "skills"], composition=[]),
-            completion(supported_indices=[], promote_ids=[], gaps=[]),
+            completion(lines=[edit, skills, intro]),
+            verdict("supported", "redundant"),
         ]
     )
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
     report = draft["validation_report_json"]
     applied = report["automatic_suggestions"]
-    assert len(applied) == 1 and not report["approved_suggestions"]
-    summary = "Engineer with experience reviewing payment APIs weekly."
+    assert applied == report["reviewed_indices"] == [0] and not report["approved_suggestions"]
+    assert report["suggestions"] == [edit] and report["generation"]["locally_filtered"] == 0
+    assert intro["text"] in route.calls[1].request.content.decode()
     for field in ("rendered_markdown", "rendered_html"):
-        assert summary not in draft[field] and "Reviewed payment APIs weekly." in draft[field]
+        assert intro["text"] not in draft[field] and edit["text"] in draft[field]
         assert "Engineer with skills" not in draft[field] and original not in draft[field]
+        assert "Python, Flask" in draft[field]
     path = "/api/variants/" + draft["id"] + "/render"
     body = dict(
         selected_claim_ids=draft["tailoring_plan_json"]["selected_claim_ids"],
@@ -218,24 +231,22 @@ async def test_local_first_download_and_reversible_replay(setup, test_env):
     )
     reverted = (await client.post(path, json=body)).raise_for_status().json()
     assert (
-        summary not in reverted["rendered_markdown"] and original in reverted["rendered_markdown"]
+        intro["text"] not in reverted["rendered_markdown"]
+        and original in reverted["rendered_markdown"]
     )
+    assert reverted["validation_report_json"]["reviewed_indices"] == applied
+    path = "/api/variants/" + reverted["id"] + "/render"
     restored = (
         (await client.post(path, json=dict(body, approved_suggestions=applied)))
         .raise_for_status()
         .json()
     )
-    assert restored["rendered_markdown"] == draft["rendered_markdown"] and route.call_count == 2
-    # Approving the optional intro alone cannot detach the only project bullet.
-    intro = next(i for i, s in enumerate(report["suggestions"]) if s["kind"] == "summary")
-    edited = (
-        (await client.post(path, json=dict(body, approved_suggestions=[intro])))
-        .raise_for_status()
-        .json()
-    )
-    assert "## Summary" not in edited["rendered_markdown"]
-    assert original in edited["rendered_markdown"]
-    assert not edited["validation_report_json"]["approved_suggestions"]
+    assert restored["rendered_markdown"] == draft["rendered_markdown"]
+    assert restored["rendered_html"] == draft["rendered_html"]
+    assert restored["validation_report_json"]["approved_suggestions"] == applied
+    # The verifier vetoed the intro, so it cannot return through a manual revision.
+    rejected = await client.post(path, json=dict(body, approved_suggestions=[1]))
+    assert rejected.status_code == 409 and route.call_count == 2
 
 
 def test_summary_cannot_turn_earlier_internship_into_current_identity():

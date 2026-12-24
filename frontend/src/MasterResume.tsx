@@ -5,17 +5,18 @@ const states = {
   empty: "Approve experience for resume use to include it in a master.",
   stale: "Your master needs an update.",
   pending: "Waiting for the background worker.",
-  building: "Deep is organizing your experience…",
+  building: "Updating master résumé…",
   failed:
     "Deep could not update your master. Check your connection and usage limits, then try again.",
   ready: "Up to date.",
 };
 
-interface Master {
+export interface Master {
   automatic: boolean;
   state: keyof typeof states;
   markdown?: string;
   count?: number;
+  unclassified?: number;
   usage?: { model: string; cost_usd: string };
 }
 
@@ -97,13 +98,15 @@ export function MasterResume({
     <details className="inset" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>Deep master resume</summary>
       <p>
-        Deep organizes all resume-approved experience and skills into a reusable
-        Markdown file for Full draft. Your wording stays intact. Contact details
-        and education stay local.
+        Deep organizes all résumé-approved experience and skills from your
+        selected sources into a reusable Markdown file. Your wording stays
+        intact. Contact details and education stay local.
       </p>
       <p>
         Automatic updates send approved records to your Deep provider after
-        changes. Each rebuild can use your request budget and incur charges.
+        changes. With updates off, Deep refreshes an outdated master when you
+        build a resume or request a refresh here. Each refresh can use your
+        request budget and incur charges.
       </p>
       {failed ? (
         <button className="secondary" onClick={() => setRefresh((n) => n + 1)}>
@@ -123,12 +126,18 @@ export function MasterResume({
           </label>
           <p role="status">
             {states[master.state]}{" "}
-            {master.usage && (
-              <>
-                {master.count} records · {master.usage.model} · $
-                {master.usage.cost_usd} recorded for the last build
-              </>
-            )}
+            {[
+              master.count != null && master.count + " records",
+              master.unclassified != null &&
+                master.unclassified + " unclassified",
+              master.usage &&
+                master.usage.model +
+                  " · $" +
+                  master.usage.cost_usd +
+                  " recorded for the last build",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </p>
           {master.markdown ? (
             <>
@@ -152,7 +161,9 @@ export function MasterResume({
           ) : (
             master.state !== "building" && (
               <button className="secondary" onClick={() => update()}>
-                Build master now
+                {master.state === "failed"
+                  ? "Retry master update"
+                  : "Build master now"}
               </button>
             )
           )}

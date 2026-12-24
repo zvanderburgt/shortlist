@@ -1214,6 +1214,14 @@ export function Connection({
             </div>
 
             <div className="setting-group">
+              <p>
+                Changing the Deep provider, model or thinking setting can
+                trigger a paid master résumé refresh if automatic updates are
+                on. That sends all résumé-approved experience and skills from
+                your selected sources to the selected Deep provider. With
+                updates off, the next manual refresh or resume build uses the
+                new settings.
+              </p>
               {needsTest && (
                 <label className="check">
                   <input

@@ -1,4 +1,4 @@
-import { tailorPath } from "./ResumeMode";
+import { isFullDraft, useResumeBuild } from "./ResumeBuild";
 import { DeliveryHistory, MorningDigest } from "./Digest";
 import { DiscoveryRuns } from "./Discovery";
 import { Inbox } from "./Inbox";
@@ -29,7 +29,6 @@ import {
   unlock,
   waitForExtraction,
   Usage,
-  Variant,
 } from "./api";
 import { useHealth } from "./hooks/useHealth";
 import { ProfilePage } from "./Profile";
@@ -147,10 +146,13 @@ export function App() {
       ? data?.jobs.find((j) => j.id === panel)?.id
       : undefined;
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
-  const [building, setBuilding] = useState("");
-  const [built, setBuilt] = useState<Variant>();
   const [job, setJob] = useState("");
   const [draftJobs, setDraftJobs] = useState<string[]>([]);
+  const { buildResume, building, updating, built, setBuilt } = useResumeBuild(
+    view === "Tailor" && !setup ? selectedJob : undefined,
+    navigate,
+    draftJobs,
+  );
   const retainDraft = useCallback((id: string, dirty: boolean) => {
     setDraftJobs((old) =>
       old.includes(id) === dirty
@@ -166,7 +168,12 @@ export function App() {
   }, [view, selectedJob]);
   const [pending, setPending] = useState<Record<string, string>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
-  const working = pending[page];
+  const working =
+    page === "Shortlist" && building
+      ? updating
+        ? "Updating master résumé"
+        : "Building resume"
+      : pending[page];
   const [experienceReady, setExperienceReady] = useState(false);
   useEffect(() => {
     if (base === "/experience/skills") setExperienceReady(false);
@@ -580,29 +587,7 @@ export function App() {
                   data={data}
                   patch={patch}
                   run={run}
-                  tailor={async (id, build, fullDraft) => {
-                    if (
-                      build &&
-                      draftJobs.includes(id) &&
-                      !window.confirm("Discard your unsaved resume selection?")
-                    )
-                      return;
-
-                    setJob(id);
-                    navigate("/shortlist/" + id + "/tailor");
-                    if (build) {
-                      setBuilding(id);
-                      try {
-                        const result = await api<Variant>(
-                          tailorPath(id, fullDraft),
-                          {},
-                        );
-                        setBuilt(result);
-                      } finally {
-                        setBuilding("");
-                      }
-                    }
-                  }}
+                  buildResume={buildResume}
                 />
               )}
             </div>
@@ -626,6 +611,7 @@ export function App() {
                           },
                       )
                     }
+                    buildResume={buildResume}
                     building={building === id}
                     built={built?.job_id === id ? built : undefined}
                     consume={() => setBuilt(undefined)}
@@ -818,15 +804,7 @@ export function App() {
                   {usage.recent_runs.map((r) => (
                     <article className="card spread" key={r.id}>
                       <div>
-                        <strong>
-                          {readable(
-                            r.task_type.replace(
-                              "extract_claims",
-                              "extract_experience",
-                            ),
-                          )}
-                        </strong>{" "}
-                        ·{" "}
+                        <strong>{runLabel(r)}</strong> ·{" "}
                         {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
                         {r.model_id}
                         <p>
@@ -857,6 +835,17 @@ export function App() {
       </div>
     </>
   );
+}
+
+function runLabel(run: Usage["recent_runs"][number]) {
+  const task = run.task_type.replace(/:repair$/, "");
+  const label =
+    task === "tailor_resume" && isFullDraft(run.prompt_version)
+      ? "Full draft writer"
+      : task === "build_master"
+        ? "Master resume"
+        : readable(task.replace("extract_claims", "extract_experience"));
+  return label + (task === run.task_type ? "" : " · repair");
 }
 
 export function RunDetails({ run }: { run: Usage["recent_runs"][number] }) {

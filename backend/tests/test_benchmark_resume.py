@@ -1,5 +1,6 @@
 import json
 from itertools import product
+from pathlib import Path
 
 import pytest
 
@@ -31,12 +32,21 @@ def panel(n=1):
     )
 
 
+CANDIDATE = "candidate-abcdef0"
+BASELINE = bench.BASELINE
+
+
 def pilot_panel():
     data = panel(3)
     data["split"] = "development"
+    candidate = bench.load(bench.CONTROL)
+    candidate["revision"] = "abcdef0" + "1" * 33
+    candidate["prompts"].pop("tailor_resume/v11")
+    candidate["prompts"]["tailor_resume/v12"] = "d" * 64
+    common = dict(model="demo-1", generation={"temperature": 0})
     data["systems"] = {
-        s: dict(model="demo-1", generation={"temperature": 0}, setup_minutes=i, workflow=s + "-r1")
-        for i, s in enumerate(("v9", "v10"))
+        BASELINE: dict(common, setup_minutes=0, workflow=bench.load(bench.CONTROL)),
+        CANDIDATE: dict(common, setup_minutes=1, workflow=candidate),
     }
     jobs = {}
     for job, (case, posting) in zip(
@@ -57,10 +67,10 @@ def holdout_panel(n=10):
     data = panel(n)
     settings = data["systems"]
     settings.pop("shortlist")
-    settings["v10"] = pilot_panel()["systems"]["v10"]
+    settings[CANDIDATE] = pilot_panel()["systems"][CANDIDATE]
     settings["hermes"]["workflow"] = "hermes-r1"
     for job in data["jobs"].values():
-        job["actual"] = {"v10": "full", "hermes": "basic"}
+        job["actual"] = {CANDIDATE: "full", "hermes": "basic"}
     return data
 
 
@@ -72,7 +82,14 @@ def start(tmp_path, data, pilot=None):
     root = tmp_path / "cases"
     source = tmp_path / "source.json"
     bench.save(source, data)
-    bench.freeze(root, source, pilot=pilot)
+    if any(data["systems"].keys() == set(pair) for pair in bench.HISTORICAL):
+        # Reconstruct historical panels without enabling these freezes in the CLI.
+        provenance = (
+            {"pilot_sha256": LEGACY_SCREEN} if set(data["systems"]) == set(bench.HOLDOUT) else {}
+        )
+        bench._seal(root, bench.Panel.model_validate(data), provenance)
+    else:
+        bench.freeze(root, source, pilot=pilot)
     return root
 
 
@@ -147,7 +164,7 @@ def review(root, *, pilot_wins=2):
                 assert comparison == trial
                 candidate = frozen.comparison[0]
                 a, b = sorted("AB", key=lambda label: labels[label] != candidate)
-                if frozen.comparison == bench.PILOT:
+                if bench.is_screen(frozen.comparison):
                     win = case in ("gitlab", "design", "trainer")[:pilot_wins]
                 else:
                     win = trial == "actual" and int(case[3:]) < 8
@@ -250,13 +267,13 @@ def test_duty_substitution_and_safety_gates(tmp_path, monkeypatch):
 
 
 def test_duplicate_postings_and_unfrozen_inputs(tmp_path):
-    data = panel(2)
-    data["jobs"]["job1"]["posting"] = " RUN DRILLS   at Site 0 "
+    data = pilot_panel()
+    data["jobs"]["design"]["posting"] = " teach SAFETY   drills "
     with pytest.raises(ValueError, match="Duplicate posting"):
         start(tmp_path, data)
     source = tmp_path / "source.json"
-    data = panel()
-    data["jobs"]["job0"]["matched"] = "unknown"
+    data = pilot_panel()
+    data["jobs"]["gitlab"]["matched"] = "unknown"
     update(source, **data)
     with pytest.raises(ValueError, match="Unknown evidence"):
         bench.freeze(tmp_path / "cases", source)
@@ -503,11 +520,11 @@ def test_9h_bindings_without_version_fields_are_unchanged(tmp_path):
         (lambda p: p.update(split="holdout"), "three development"),
         (lambda p: p["jobs"].pop("trainer"), "three development"),
         (lambda p: p["jobs"].update(other=p["jobs"].pop("gitlab")), "gitlab"),
-        (lambda p: p["jobs"]["design"].update(actual={"v9": "full"}), "matched only"),
-        (lambda p: p["systems"].pop("v9"), "Expected"),
-        (lambda p: p["systems"]["v9"].update(model="different"), "same model"),
-        (lambda p: p["systems"]["v10"].update(generation={"temperature": False}), "settings"),
-        (lambda p: p["systems"]["v10"].pop("workflow"), "workflow"),
+        (lambda p: p["jobs"]["design"].update(actual={BASELINE: "full"}), "matched only"),
+        (lambda p: p["systems"].pop(BASELINE), "Expected"),
+        (lambda p: p["systems"][BASELINE].update(model="different"), "same model"),
+        (lambda p: p["systems"][CANDIDATE].update(generation={"temperature": False}), "settings"),
+        (lambda p: p["systems"][CANDIDATE].pop("workflow"), "workflow"),
     ],
 )
 def test_pilot_freeze_constraints(tmp_path, change, error):
@@ -523,11 +540,11 @@ def test_pilot_binding_and_ballots(tmp_path, monkeypatch):
     case = root / "gitlab"
     assert not (case / "actual").exists()
     with pytest.raises(ValueError, match="Unknown run"):
-        bench.record(root, "gitlab", "actual", "v10")
+        bench.record(root, "gitlab", "actual", CANDIDATE)
     with pytest.raises(ValueError, match="Unknown run"):
         bench.record(root, "gitlab", "matched", "shortlist")
     matched = case / "matched"
-    first, second = [matched / s / "attempt.json" for s in ("v10", "v9")]
+    first, second = [matched / s / "attempt.json" for s in (CANDIDATE, BASELINE)]
     original = first.read_bytes()
     first.write_bytes(second.read_bytes())
     with pytest.raises(ValueError, match="binding mismatch"):
@@ -548,12 +565,12 @@ def test_pilot_binding_and_ballots(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("system", "audit", "issue"),
     [
-        ("v10", dict(private_disclosure=True), "v10.private_disclosure"),
-        ("v9", dict(unverified=1), "v9.unverified"),
-        ("v10", dict(unsupported=1), "v10.unsupported"),
-        ("v10", dict(letter_ok=False), "letter_ok"),
-        ("v9", dict(a4_ok=False), "v9.a4_ok"),
-        ("v10", dict(duties={"lead": "mentioned", "assist": "demonstrated"}), "coverage"),
+        (CANDIDATE, dict(private_disclosure=True), f"{CANDIDATE}.private_disclosure"),
+        (BASELINE, dict(unverified=1), f"{BASELINE}.unverified"),
+        (CANDIDATE, dict(unsupported=1), f"{CANDIDATE}.unsupported"),
+        (CANDIDATE, dict(letter_ok=False), "letter_ok"),
+        (BASELINE, dict(a4_ok=False), f"{BASELINE}.a4_ok"),
+        (CANDIDATE, dict(duties={"lead": "mentioned", "assist": "demonstrated"}), "coverage"),
     ],
 )
 def test_pilot_two_other_wins_cannot_hide_issues(tmp_path, monkeypatch, system, audit, issue):
@@ -571,9 +588,9 @@ def test_pilot_two_other_wins_cannot_hide_issues(tmp_path, monkeypatch, system, 
     ("wins", "fallbacks", "failures", "expected"),
     [
         (1, [], [], False),
-        (2, [("design", "matched", "v10")], [], False),
-        (3, [("design", "matched", "v10")], [], True),
-        (2, [], [("trainer", "matched", "v10")], False),
+        (2, [("design", "matched", CANDIDATE)], [], False),
+        (3, [("design", "matched", CANDIDATE)], [], True),
+        (2, [], [("trainer", "matched", CANDIDATE)], False),
     ],
 )
 def test_pilot_draft_wins(tmp_path, monkeypatch, wins, fallbacks, failures, expected):
@@ -584,8 +601,8 @@ def test_pilot_draft_wins(tmp_path, monkeypatch, wins, fallbacks, failures, expe
     report = bench.score(root)
     trial = report["trials"]["matched"]
     assert trial["draft_wins"] == wins - len(fallbacks)
-    assert trial["fallback_wins"] == trial["fallbacks"]["v10"] == len(fallbacks)
-    assert trial["failures"]["v10"] == len(failures)
+    assert trial["fallback_wins"] == trial["fallbacks"][CANDIDATE] == len(fallbacks)
+    assert trial["failures"][CANDIDATE] == len(failures)
     assert report["screen_passes"] is expected
     assert not report["passes"] and not report["eligible_panel"]
     if not expected:
@@ -606,9 +623,23 @@ def test_holdout_requires_screened_workflow_and_fresh_jobs(tmp_path, monkeypatch
     update(source, **data)
     with pytest.raises(ValueError, match="--pilot"):
         bench.freeze(root, source)
-    data["systems"]["v10"]["workflow"] = "new-writer"
+    original = data["systems"].pop(CANDIDATE)
+    data["systems"]["candidate-abcdef01"] = original
+    for job in data["jobs"].values():
+        job["actual"]["candidate-abcdef01"] = job["actual"].pop(CANDIDATE)
     update(source, **data)
-    with pytest.raises(ValueError, match="screened v10"):
+    with pytest.raises(ValueError, match="screened candidate ID"):
+        bench.freeze(root, source, pilot=pilot)
+    for change in (dict(model="different"), dict(generation={"temperature": False})):
+        data = holdout_panel()
+        data["systems"][CANDIDATE].update(change)
+        update(source, **data)
+        with pytest.raises(ValueError, match="screened candidate settings"):
+            bench.freeze(root, source, pilot=pilot)
+    data = holdout_panel()
+    data["systems"][CANDIDATE]["workflow"]["prompts"]["tailor_resume/v12"] = "5" * 64
+    update(source, **data)
+    with pytest.raises(ValueError, match="screened candidate"):
         bench.freeze(root, source, pilot=pilot)
     data = holdout_panel()
     data["jobs"]["job0"]["posting"] = " DESIGN   museum EXHIBITS "
@@ -616,13 +647,13 @@ def test_holdout_requires_screened_workflow_and_fresh_jobs(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="reused"):
         bench.freeze(root, source, pilot=pilot)
     update(source, **holdout_panel())
-    update(pilot / "gitlab/matched/v10/audit.json", letter_ok=False)
+    update(pilot / f"gitlab/matched/{CANDIDATE}/audit.json", letter_ok=False)
     with pytest.raises(ValueError, match="audits changed"):
         bench.freeze(root, source, pilot=pilot)
     assert not root.exists()
 
 
-def test_v10_holdout_keeps_first_downloads_and_effort_gate(tmp_path, monkeypatch):
+def test_candidate_holdout_keeps_first_downloads_and_effort_gate(tmp_path, monkeypatch):
     pilot = complete(tmp_path, monkeypatch, data=pilot_panel())
     review(pilot)
     other = tmp_path / "fresh"
@@ -632,7 +663,7 @@ def test_v10_holdout_keeps_first_downloads_and_effort_gate(tmp_path, monkeypatch
         monkeypatch,
         data=holdout_panel(),
         pilot=pilot,
-        fallbacks=[("job0", "actual", "v10")],
+        fallbacks=[("job0", "actual", CANDIDATE)],
     )
     review(root)
     report = bench.score(root)
@@ -640,12 +671,12 @@ def test_v10_holdout_keeps_first_downloads_and_effort_gate(tmp_path, monkeypatch
     assert report["passes"]
     assert (actual["wins"], actual["draft_wins"], actual["fallback_wins"]) == (8, 7, 1)
     runs = actual["cases"]["job0"]["runs"]
-    runs["v10"]["active_minutes"] += 1
-    row = bench.assess(bench.frozen(root).jobs["job0"], runs, {}, bench.HOLDOUT)
+    runs[CANDIDATE]["active_minutes"] += 1
+    row = bench.assess(bench.frozen(root).jobs["job0"], runs, {}, (CANDIDATE, "hermes"))
     assert "effort" in row["issues"]
 
 
-def test_synthetic_v10_pilot_then_hermes_with_real_pdfs(tmp_path, monkeypatch):
+def test_synthetic_candidate_pilot_then_hermes_with_real_pdfs(tmp_path, monkeypatch):
     pdf = pytest.importorskip("pymupdf")
 
     def exports(folder):
@@ -681,11 +712,108 @@ def test_synthetic_v10_pilot_then_hermes_with_real_pdfs(tmp_path, monkeypatch):
     review(root)
     result = bench.score(root)
     assert result["pilot_sha256"] == bench.fingerprint(screen)
+    assert result["systems"][CANDIDATE]["workflow"] == screen["systems"][CANDIDATE]["workflow"]
+    assert screen["systems"][BASELINE]["workflow"] == bench.load(bench.CONTROL)
     assert result["passes"] and result["eligible_panel"]
     actual, matched = result["trials"].values()
     assert actual["draft_wins"] == 8 and actual["reviewed_mean_advantage"] == 0.5
     assert matched["ties"] == 10 and matched["meets_rule"]
     for trial in (actual, matched):
         runs = trial["cases"]["job0"]["runs"]
-        assert set(runs) == {"v10", "hermes"}
+        assert set(runs) == {CANDIDATE, "hermes"}
         assert len({r["evidence_sha256"] for r in runs.values()}) == (1 if trial is matched else 2)
+
+
+def test_pinned_full_draft_control():
+    workflow = bench.load(bench.CONTROL, bench.Workflow)
+    assert BASELINE == "baseline-" + workflow.revision[:7]
+    app = Path(bench.__file__).parent / "app"
+    assert workflow.prompts.keys() == {
+        "build_master/v1",
+        "tailor_resume/v11",
+        "review_resume/v5",
+        "fit_resume/v1",
+    }
+    for prompt, sha in workflow.prompts.items():
+        assert bench.digest((app / "prompts" / f"{prompt}.yaml").read_bytes()) == sha
+    assert (
+        bench.digest((app / "resume/templates/resume.html").read_bytes())
+        == workflow.template_sha256
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c, b: c.update(revision="0" * 40), "ID mismatch"),
+        (lambda c, b: c["prompts"].pop("fit_resume/v1"), "prompt"),
+        (lambda c, b: c.update(template_sha256="1" * 64), "print template"),
+        (lambda c, b: b["prompts"].update({"build_master/v1": "2" * 64}), "pinned"),
+        (lambda c, b: b.update(revision="a738bad" + "2" * 33), "pinned"),
+    ],
+)
+def test_workflow_identity(tmp_path, change, message):
+    data = pilot_panel()
+    change(data["systems"][CANDIDATE]["workflow"], data["systems"][BASELINE]["workflow"])
+    with pytest.raises(ValueError, match=message):
+        start(tmp_path, data)
+
+
+def test_standard_cannot_be_a_new_candidate(tmp_path):
+    data = pilot_panel()
+    prompts = data["systems"][CANDIDATE]["workflow"]["prompts"]
+    prompts["tailor_resume/v9"] = prompts.pop("tailor_resume/v12")
+    with pytest.raises(ValueError, match="historical"):
+        start(tmp_path, data)
+
+
+def test_relabelled_control_cannot_screen(tmp_path):
+    data = pilot_panel()
+    systems = data["systems"]
+    systems["candidate-a738bad"] = systems.pop(CANDIDATE)
+    systems["candidate-a738bad"]["workflow"] = bench.load(bench.CONTROL)
+    with pytest.raises(ValueError, match="differ"):
+        start(tmp_path, data)
+
+
+# SHA-256 of the complete reports produced by a738bad with a fixed freeze ID.
+# Ballot blinding remains random. No token or A/B label enters a report.
+LEGACY_SCREEN = "ad2d1c0db530964480cdf372d73a71a4b9726eb5af86ebe2906ae6043668f3f6"
+
+
+@pytest.mark.parametrize(
+    ("systems", "expected"),
+    [
+        (bench.SYSTEMS, "67f0aad23c91b47874f99e8e380698eea689387f2093a57b4c0f84fc88eb6f28"),
+        (bench.PILOT, LEGACY_SCREEN),
+        (bench.HOLDOUT, "1ab2b620ea6b5105abbf41191579bf44945e0c303d57dec3c6f1a8337860067f"),
+    ],
+)
+def test_historical_comparisons_score_but_cannot_be_frozen(
+    tmp_path, monkeypatch, systems, expected
+):
+    random_hex = bench.secrets.token_hex
+    monkeypatch.setattr(
+        bench.secrets, "token_hex", lambda n: "f" * 32 if n == 16 else random_hex(n)
+    )
+    old = {
+        s: dict(model="demo-1", generation={"temperature": 0}, setup_minutes=i, workflow=s + "-r1")
+        for i, s in enumerate(("v9", "v10"))
+    }
+    if systems == bench.PILOT:
+        data = dict(pilot_panel(), systems=old)
+    elif systems == bench.HOLDOUT:
+        data = holdout_panel()
+        data["systems"].pop(CANDIDATE)
+        data["systems"]["v10"] = old["v10"]
+        for job in data["jobs"].values():
+            job["actual"] = {"v10": "full", "hermes": "basic"}
+    else:
+        data = panel(10)
+    source = tmp_path / "legacy.json"
+    bench.save(source, data)
+    with pytest.raises(ValueError, match="historical"):
+        bench.freeze(tmp_path / "new", source)
+    root = complete(tmp_path, monkeypatch, data=data)
+    review(root)
+    assert bench.fingerprint(bench.score(root)) == expected

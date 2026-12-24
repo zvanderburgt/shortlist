@@ -5,7 +5,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 
-from app.resume.export import section
+from app.resume.export import chronology, section
 from app.resume.writing import summary_safe
 
 # A heading is never permission to drop the rest of a block. Job boards often
@@ -139,17 +139,11 @@ def _heading(item: dict) -> str:
     return " | ".join(map(literal, fields))
 
 
-def master(rows: dict, *, focus: dict | None = None) -> tuple[str, list[str]]:
-    """Serialize eligible evidence in document order. Never serialize row metadata."""
-    sections = {
-        key: _Group(label)
-        for key, label in (
-            ("summary", "Summary"),
-            ("highlights", "Highlights"),
-            ("skill", "Skills"),
-            ("experience", "Experience"),
-        )
-    }
+def _partition(rows):
+    """Keep diagnostics and provider input on the same evidence boundary."""
+    citable = defaultdict(list)
+    positioning = []
+    projects = set()
     stacks = defaultdict(list)
     for row in rows.values():
         fact, *parents = row["originals"]
@@ -161,25 +155,39 @@ def master(rows: dict, *, focus: dict | None = None) -> tuple[str, list[str]]:
         }:
             continue
         kind = section(row)
-        if kind == "stack":
+        if kind == "summary":
+            positioning.append(row)
+        elif kind == "stack":
             if (
                 parents
                 and parents[0]["category"] == "project"
                 and fact.get("parent_id") == parents[0]["id"]
             ):
-                stacks[parents[0]["id"]].append(fact["claim_text"])
-            continue
-        group = sections[kind]
-        if parents:
-            for parent in reversed(parents):
-                group = group.children.setdefault(parent["id"], _Group(_heading(parent)))
+                stacks[parents[0]["id"]].append(row)
         else:
-            # A bare employer/context does not establish a job title or project.
-            key = (row["group"], fact["employer_or_context"], fact.get("date_range"))
-            group = group.children.setdefault(key, _Group(_heading(fact)))
-        group.facts.append(row)
+            citable[kind].append(row)
+            if parents and parents[0]["category"] == "project":
+                projects.add(parents[0]["id"])
+    return citable, positioning, {k: v for k, v in stacks.items() if k in projects}
+
+
+def context_ids(rows: dict) -> set[str]:
+    """Local IDs of uncitable rows included in the serialized master."""
+    _, positioning, stacks = _partition(rows)
+    return {r["id"] for r in positioning} | {r["id"] for group in stacks.values() for r in group}
+
+
+def master(rows: dict, *, focus: dict | None = None) -> tuple[str, list[str]]:
+    """Serialize eligible evidence in document order. Never serialize row metadata."""
+    citable, positioning, stacks = _partition(rows)
+    # Stable order by the outer role, never by the dates of its projects.
+    citable["experience"].sort(key=lambda row: chronology(row["originals"][-1]), reverse=True)
 
     lines, ids = [], []
+    if positioning:
+        lines.append("## Positioning (context only)")
+        for row in positioning:
+            lines.append("- " + literal(row["originals"][0]["claim_text"]))
 
     def emit(group, level):
         lines.append("#" * level + " " + group.label)
@@ -198,9 +206,28 @@ def master(rows: dict, *, focus: dict | None = None) -> tuple[str, list[str]]:
         for key, child in group.children.items():
             emit(child, level + 1)
             for stack in stacks.get(key, ()):
-                lines.append("- Stack (context only) | " + literal(stack))
+                lines.append(
+                    "- Stack (context only) | " + literal(stack["originals"][0]["claim_text"])
+                )
 
-    for group in sections.values():
-        if group.children:
-            emit(group, 2)
+    for kind, label in (
+        ("highlights", "Highlights"),
+        ("skill", "Skills"),
+        ("experience", "Experience"),
+    ):
+        if not citable[kind]:
+            continue
+        root = _Group(label)
+        for row in citable[kind]:
+            fact, *parents = row["originals"]
+            group = root
+            if parents:
+                for parent in reversed(parents):
+                    group = group.children.setdefault(parent["id"], _Group(_heading(parent)))
+            else:
+                # A bare employer/context does not establish a job title or project.
+                key = (row["group"], fact["employer_or_context"], fact.get("date_range"))
+                group = group.children.setdefault(key, _Group(_heading(fact)))
+            group.facts.append(row)
+        emit(root, 2)
     return "\n".join(lines), ids

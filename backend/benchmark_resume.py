@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import secrets
 import unicodedata
 from collections import Counter
@@ -15,9 +16,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+# Historical keys occur in sealed bindings, packet keys and report fingerprints.
 SYSTEMS = ("shortlist", "hermes")
 PILOT = ("v10", "v9")
 HOLDOUT = ("v10", "hermes")
+HISTORICAL = (SYSTEMS, PILOT, HOLDOUT)
+BASELINE = "baseline-a738bad"
+CONTROL = Path(__file__).with_name("benchmark_resume_baseline.json")
 TRIALS = ("actual", "matched")
 EXPORTS = ("resume.txt", "letter.pdf", "a4.pdf")
 Text = Annotated[str, Field(pattern=r"\S")]
@@ -32,13 +37,23 @@ class Schema(BaseModel):
     )
 
 
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+Prompt = Annotated[str, Field(pattern=r"^[a-z_]+/v[1-9][0-9]*$")]
+
+
+class Workflow(Schema):
+    revision: Annotated[str, Field(pattern=r"^[0-9a-f]{40}$")]
+    prompts: dict[Prompt, Sha256]
+    template_sha256: Sha256
+
+
 class Settings(Schema):
     model: Text
     generation: dict = Field(min_length=1)
     setup_minutes: Amount
     # Keep version-specific prompt/workflow revisions outside shared decoding
     # settings. Absent fields must not change existing 9H binding hashes.
-    workflow: Text | None = Field(default=None, exclude_if=lambda v: v is None)
+    workflow: Workflow | Text | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Evidence(Schema):
@@ -60,22 +75,31 @@ class Job(Schema):
     matched: Code
 
 
+def is_screen(systems):
+    return systems == PILOT or systems[1] == BASELINE
+
+
 class Panel(Schema):
     split: Literal["development", "holdout"]
-    systems: dict[str, Settings]
+    systems: dict[Code, Settings]
     evidence: dict[Code, Evidence]
     jobs: dict[Code, Job] = Field(min_length=1)
 
     @property
     def comparison(self):
-        for systems in (SYSTEMS, PILOT, HOLDOUT):
+        for systems in HISTORICAL:
             if self.systems.keys() == set(systems):
                 return systems
-        raise ValueError("Expected shortlist/hermes, v10/v9 or v10/hermes")
+        for candidate in self.systems:
+            if re.fullmatch(r"candidate-[0-9a-f]{7,40}", candidate):
+                for reference in (BASELINE, "hermes"):
+                    if self.systems.keys() == {candidate, reference}:
+                        return candidate, reference
+        raise ValueError(f"Expected candidate-<git SHA> paired with {BASELINE} or hermes")
 
     @property
     def trials(self):
-        return ("matched",) if self.comparison == PILOT else TRIALS
+        return ("matched",) if is_screen(self.comparison) else TRIALS
 
     @property
     def postings(self):
@@ -179,37 +203,53 @@ def hashes(folder, files):
 
 
 def validate_comparison(panel, pilot):
-    systems = panel.comparison
-    if systems != HOLDOUT:
-        check(pilot is None, "Only a v10/hermes holdout takes --pilot")
-    if systems == SYSTEMS:
-        return {}
-    check(all(panel.systems[s].workflow for s in systems), "Freeze both workflow revisions")
-    draft = panel.systems["v10"]
-    if systems == PILOT:
+    candidate, reference = panel.comparison
+    check(panel.comparison not in HISTORICAL, "Cannot freeze a historical comparison")
+    draft, other = panel.systems[candidate], panel.systems[reference]
+    workflow = draft.workflow
+    check(isinstance(workflow, Workflow) and other.workflow, "Freeze both workflow revisions")
+    check(
+        workflow.revision.startswith(candidate.removeprefix("candidate-")), "Candidate ID mismatch"
+    )
+    control = load(CONTROL, Workflow)
+    check(workflow.revision != control.revision, "Candidate must differ from the control")
+    check(
+        sorted(key.split("/")[0] for key in workflow.prompts)
+        == sorted(key.split("/")[0] for key in control.prompts),
+        "Identify each Full Draft prompt once",
+    )
+    check(
+        not any(re.fullmatch(r"tailor_resume/v[1-9]", key) for key in workflow.prompts),
+        "Standard writers are historical only",
+    )
+    check(workflow.template_sha256 == control.template_sha256, "Use the same print template")
+    if reference == BASELINE:
+        check(pilot is None, "Only a Hermes holdout takes --pilot")
         check(
             panel.split == "development" and len(panel.jobs) == 3 and "gitlab" in panel.jobs,
             "Pilot needs three development jobs including case gitlab",
         )
-        baseline = panel.systems["v9"]
+        check(other.workflow == control, f"Expected the pinned {BASELINE} workflow")
         check(
-            draft.model == baseline.model
-            and fingerprint(draft.generation) == fingerprint(baseline.generation),
-            "Use the same model and generation settings for v10 and v9",
+            draft.model == other.model
+            and fingerprint(draft.generation) == fingerprint(other.generation),
+            "Use the same model and generation settings for candidate and baseline",
         )
         return {}
+    check(isinstance(other.workflow, str), "Identify the Hermes workflow")
     check(panel.split == "holdout" and len(panel.jobs) >= 10, "Need at least ten holdout jobs")
-    check(pilot is not None, "Supply the completed v10/v9 screen with --pilot")
+    check(pilot is not None, "Supply the completed candidate screen with --pilot")
     screen = frozen(pilot)
-    check(screen.comparison == PILOT, "Expected a v10/v9 pilot")
+    check(screen.comparison == (candidate, BASELINE), "Expected the screened candidate ID")
+    check(screen.systems[BASELINE].workflow == control, "Pilot used a different control")
     checked = score(pilot)
     check(checked["screen_passes"], "Pilot did not pass")
     check(panel.postings.isdisjoint(screen.postings), "Pilot posting reused in holdout")
-    screened = screen.systems["v10"]
+    screened = screen.systems[candidate]
     check(
         fingerprint(draft.model_dump(exclude={"setup_minutes"}))
         == fingerprint(screened.model_dump(exclude={"setup_minutes"})),
-        "Holdout must use the screened v10 settings",
+        "Holdout must use the screened candidate settings and workflow",
     )
     return {"pilot_sha256": fingerprint(checked)}
 
@@ -222,14 +262,19 @@ def freeze(root, source, pilot=None):
     panel = load(source, Panel)
     check("review" not in panel.jobs, "Reserved case ID: review")
     check(len(panel.postings) == len(panel.jobs), "Duplicate posting")
-    provenance = validate_comparison(panel, pilot)
+    comparison = panel.comparison
     for job in panel.jobs.values():
-        if panel.comparison == PILOT:
+        if is_screen(comparison):
             check(not job.actual, "Pilot is matched only")
         else:
-            check(set(job.actual) == set(panel.comparison), "Need actual evidence for both systems")
+            check(set(job.actual) == set(comparison), "Need actual evidence for both systems")
         refs = {*job.actual.values(), job.matched}
         check(refs <= panel.evidence.keys(), "Unknown evidence set")
+    provenance = validate_comparison(panel, pilot)
+    _seal(root, panel, provenance)
+
+
+def _seal(root, panel, provenance):
     root.mkdir(mode=0o700, parents=True)
     # Even two freezes of the same source are independent experiments.
     frozen_data = panel.model_dump() | provenance | {"freeze_id": secrets.token_hex(16)}
@@ -458,9 +503,9 @@ def assess(job, group, decision, systems=SYSTEMS):
     issues = [f"{s}.{reason}" for s, run in group.items() for reason in blocked(run)]
     candidate, reference = systems
     a, b = group[candidate], group[reference]
-    if systems != PILOT and a["active_minutes"] > b["active_minutes"]:
+    if not is_screen(systems) and a["active_minutes"] > b["active_minutes"]:
         issues.append("effort")
-    if systems == PILOT and not b["failure"]:
+    if is_screen(systems) and not b["failure"]:
         issues.extend(f"{reference}.{k}" for k in ("letter_ok", "a4_ok") if not b[k])
     if not a["failure"]:
         issues.extend(k for k in ("complete_sections", "letter_ok", "a4_ok") if not a[k])
@@ -476,7 +521,7 @@ def assess(job, group, decision, systems=SYSTEMS):
         missing = shown[reference] - shown[candidate]
         row["lost_essential"] = sorted(k for k in missing if job.duties[k].essential)
         if row["lost_essential"] or (
-            systems != PILOT and len(shown[candidate]) < len(shown[reference])
+            not is_screen(systems) and len(shown[candidate]) < len(shown[reference])
         ):
             issues.append("coverage")
     return row | decision
@@ -489,12 +534,12 @@ def summarize(trial, rows, systems=SYSTEMS):
     valid = n - counts["ineligible"]
     delta = sum(r.get("difference_sum", 0) for r in rows.values())
     breakdown = {}
-    if candidate == "v10":
+    if systems != SYSTEMS:
         fallback_wins = sum(
             r["majority"] == candidate and r["runs"][candidate]["fallback"] for r in rows.values()
         )
         breakdown = dict(draft_wins=wins - fallback_wins, fallback_wins=fallback_wins)
-    if systems == PILOT:
+    if is_screen(systems):
         target = n == 3 and breakdown["draft_wins"] >= 2
     elif trial == "actual":
         target = 5 * wins >= 4 * n and 2 * delta >= 3 * n
@@ -539,9 +584,12 @@ def score(root):
         passes=eligible and all(t["meets_rule"] for t in trials.values()),
         trials=trials,
     )
-    if panel.comparison == PILOT:
+    if panel.comparison not in HISTORICAL:
+        for name, settings in panel.systems.items():
+            report["systems"][name]["workflow"] = settings.model_dump()["workflow"]
+    if is_screen(panel.comparison):
         report["screen_passes"] = trials["matched"]["meets_rule"]
-    if panel.comparison == HOLDOUT:
+    if panel.comparison == HOLDOUT or panel.pilot_sha256 is not None:
         report["pilot_sha256"] = panel.pilot_sha256
     return report
 
@@ -555,11 +603,11 @@ def main():
         sub.add_argument("root", type=Path)
         if command is freeze:
             sub.add_argument("source", type=Path)
-            sub.add_argument("--pilot", type=Path, help="Passed v10/v9 root for a v10 holdout")
+            sub.add_argument("--pilot", type=Path, help="Passed candidate screen for a holdout")
         if command is record:
             sub.add_argument("case")
             sub.add_argument("trial", choices=TRIALS)
-            sub.add_argument("system", choices=SYSTEMS + PILOT)
+            sub.add_argument("system", help="Exact system ID from the frozen panel")
     args = vars(parser.parse_args())
     os.umask(0o077)
     try:

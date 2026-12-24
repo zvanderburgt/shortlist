@@ -12,6 +12,7 @@ from app.llm.connection import configured
 from app.llm.ledger import LlmBudgetLedger, provider_id
 from app.prompts.loader import load_prompt
 from app.resume.schemas import LlmRunItem, LlmUsageOpsResponse
+from app.resume.tailoring import PROMPT_VERSIONS
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 
@@ -47,28 +48,20 @@ async def get_llm_usage(
             task = "extract_jd"
         if task == "discovery_skills":
             task = "match_skills"
-        if task in {
-            "extract_claims",
-            "extract_jd",
-            "tailor_resume",
-            "build_master",
-            "fit_resume",
-            "review_resume",
-            "match_skills",
-            "discovery_opportunity",
-        } and item.prompt_version in {
-            "v1",
-            "v2",
-            "v3",
-            "v4",
-            "v5",
-            "v6",
-            "v7",
-            "v8",
-            "v9",
-            "v10",
-            "v11",
-        }:
+        if (
+            task
+            in {
+                "extract_claims",
+                "extract_jd",
+                "tailor_resume",
+                "build_master",
+                "fit_resume",
+                "review_resume",
+                "match_skills",
+                "discovery_opportunity",
+            }
+            and item.prompt_version in PROMPT_VERSIONS
+        ):
             try:
                 prompt = load_prompt(task, item.prompt_version)
             except FileNotFoundError:
