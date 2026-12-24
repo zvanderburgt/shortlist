@@ -8,6 +8,14 @@ The offline CLI uses the frozen system names to select a comparison. Existing
 The CLI never contacts a generator. The examples and tests below are synthetic
 and give no evidence of real interview preference.
 
+For the updated Full draft, the CLI still uses `v10` as the comparison arm
+identifier. Start a fresh screen. In `workflow`, identify the v11 writer,
+master builder, verifier and page-cut prompt hashes and the implementation
+revision. Freeze the same eligible inputs and log the master setup cost once,
+then record reuse, verification, cuts and any failed attempts per job. Keep
+the master outline fixed for the panel. An earlier screen cannot qualify
+a changed workflow for the holdout.
+
 ### Freeze three matched development postings
 
 Use the private storage, consent and de-identification rules below. Reserve

@@ -49,7 +49,7 @@ def outcome(row, selected, display, moved):
         return "included" if key in display else "combined"
     if row.get("omission") == "Similar accomplishment already included":
         return "duplicate"
-    if row.get("omission") == "Page limit":
+    if row.get("omission") in ("Page limit", "Removed by Deep for space"):
         return "page_limit"
     if section(row) in ("stack", "education"):
         return "local_detail"

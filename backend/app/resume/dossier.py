@@ -118,7 +118,7 @@ def trim_job(job: dict) -> dict:
 _RESERVED = re.compile(r"[\\\[\]|`<>\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
 
 
-def _literal(value: str) -> str:
+def literal(value: str) -> str:
     return _RESERVED.sub(lambda m: f"\\u{ord(m[0]):04x}", value)
 
 
@@ -136,10 +136,10 @@ def _heading(item: dict) -> str:
         fields.append(item["claim_text"])
     if item.get("date_range"):
         fields.append(item["date_range"])
-    return " | ".join(map(_literal, fields))
+    return " | ".join(map(literal, fields))
 
 
-def master(rows: dict) -> tuple[str, list[str]]:
+def master(rows: dict, *, focus: dict | None = None) -> tuple[str, list[str]]:
     """Serialize eligible evidence in document order. Never serialize row metadata."""
     sections = {
         key: _Group(label)
@@ -183,16 +183,22 @@ def master(rows: dict) -> tuple[str, list[str]]:
 
     def emit(group, level):
         lines.append("#" * level + " " + group.label)
+        previous = None
         for row in group.facts:
+            if focus is not None:
+                topic = focus.get(row["id"], "other")
+                if topic != previous:
+                    lines.append(f"**{topic.title()}**")
+                previous = topic
             ids.append(row["id"])
             flag = "" if summary_safe(row) else "[no summary] "
             lines.append(
-                f"- [{_literal(row['id'])}] {flag}{_literal(row['originals'][0]['claim_text'])}"
+                f"- [{literal(row['id'])}] {flag}{literal(row['originals'][0]['claim_text'])}"
             )
         for key, child in group.children.items():
             emit(child, level + 1)
             for stack in stacks.get(key, ()):
-                lines.append("- Stack (context only) | " + _literal(stack))
+                lines.append("- Stack (context only) | " + literal(stack))
 
     for group in sections.values():
         if group.children:

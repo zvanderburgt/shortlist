@@ -10,13 +10,14 @@ from pydantic import Field, StrictBool, StrictInt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.variants import library
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, User
 from app.db.session import get_db
 from app.resume.constraints import separate_notes
 from app.resume.experience import Use, ancestry, evidence, has_support
 from app.resume.grouping import claim_reviews, clean, key
+from app.resume.library import library
+from app.resume.master import commit_experience
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import ClaimResponse
 from app.resume.support import (
@@ -454,7 +455,7 @@ async def accept(
 ):
     rows = await owned_rows(db, user.id, True)
     changed = await apply_approval(db, user, body, plan(rows, body))
-    await db.commit()
+    await commit_experience(db, user.id)
     return await claim_reviews(db, user.id, list(changed.values()))
 
 
@@ -582,7 +583,7 @@ async def withdraw(
     changed = [c for c in rows.values() if remove_source(c, digest)]
     if not changed:
         raise HTTPException(404, "Source version not found.")
-    await db.commit()
+    await commit_experience(db, user.id)
     return await claim_reviews(db, user.id, changed)
 
 
@@ -600,7 +601,7 @@ async def unlink(
     )
     if not claim or not remove_source(claim, digest):
         raise HTTPException(404, "Supporting excerpt not found.")
-    await db.commit()
+    await commit_experience(db, user.id)
     return (await claim_reviews(db, user.id, [claim]))[0]
 
 
@@ -821,5 +822,5 @@ async def accept_batch(
         saved = await apply_approval(db, user, approval, prepared, source.ownership)
         changed.update(saved)
         rows.update(saved)
-    await db.commit()
+    await commit_experience(db, user.id)
     return await claim_reviews(db, user.id, list(changed.values()))

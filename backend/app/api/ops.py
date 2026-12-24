@@ -51,6 +51,8 @@ async def get_llm_usage(
             "extract_claims",
             "extract_jd",
             "tailor_resume",
+            "build_master",
+            "fit_resume",
             "review_resume",
             "match_skills",
             "discovery_opportunity",
@@ -65,6 +67,7 @@ async def get_llm_usage(
             "v8",
             "v9",
             "v10",
+            "v11",
         }:
             try:
                 prompt = load_prompt(task, item.prompt_version)

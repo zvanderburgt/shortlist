@@ -274,6 +274,10 @@ export interface Variant extends Summary {
       mode?: "draft";
       fallback?: "source" | "partial" | null;
       master_chars?: number;
+      master_reused?: boolean;
+      before_cut_points?: number;
+      removed_intro?: boolean;
+      removed_sources?: string[];
       job_chars?: number;
       brief_chars?: number;
       unapproved?: number;

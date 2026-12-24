@@ -9,11 +9,15 @@ from bs4 import BeautifulSoup
 from app.resume import draft_layout, responsibilities
 from app.resume.assembly import PRINT_LIMIT, print_height
 from app.resume.composition import rewritten
-from app.resume.draft_layout import fit
+from app.resume.draft_layout import Page
 from app.resume.export import render
 from app.resume.writing import Suggestion
 from tests.test_pages import HEADER, fixture
 from tests.test_resume_print import normalize
+
+
+def fit(ids, rows, edits, header, remove=()):
+    return Page(ids, rows, edits, header).fit(remove)
 
 
 def line(keys, text, kind="bullet"):
@@ -79,10 +83,10 @@ def test_required_folded_source_and_earlier_role_survive_optional_detail(monkeyp
         rows["school"],
     ]
     monkeypatch.setattr(draft_layout, "PRINT_LIMIT", print_height(target, HEADER))
-    selected, page, active, omissions = fit(ids, rows, [INTRO, WORK, SKILLS], HEADER)
+    selected, page, active, omissions = fit(ids, rows, [INTRO, WORK, SKILLS], HEADER, [0, 1, 2, 3])
     assert selected == [*ids[2:], "school"]
     assert page == target and active == [WORK, SKILLS]
-    assert omissions == {"api": "Page limit", "monitor": "Page limit"}
+    assert omissions == {"api": "Removed by Deep for space", "monitor": "Removed by Deep for space"}
 
 
 def test_lost_folded_source_invalidates_intro_even_when_intro_would_fit(monkeypatch):
@@ -93,10 +97,15 @@ def test_lost_folded_source_invalidates_intro_even_when_intro_would_fit(monkeypa
     target = [rows[k] for k in ("api", "analyst", "school")]
     limit = print_height(target, HEADER, INTRO["text"])
     monkeypatch.setattr(draft_layout, "PRINT_LIMIT", limit)
-    selected, page, active, omissions = fit(ids, rows, [long_work, INTRO], HEADER)
+    with pytest.raises(ValueError, match="introduction"):
+        fit(ids, rows, [long_work, INTRO], HEADER, [2])
+    selected, page, active, omissions = fit(ids, rows, [long_work, INTRO], HEADER, [0, 2])
     assert selected == ["api", "analyst", "school"]
     assert page == target and not active
-    assert omissions == {"workers": "Page limit", "latency": "Page limit"}
+    assert omissions == {
+        "workers": "Removed by Deep for space",
+        "latency": "Removed by Deep for space",
+    }
 
 
 def test_original_summary_replays_with_or_without_an_intro():
@@ -130,7 +139,7 @@ def test_count_folded_ids_toward_revision_limit_after_local_education():
     for start in range(1, 50, 5):
         keys = ids[start : start + 5]
         edits.append(line(keys, " · ".join(rows[k]["originals"][0]["claim_text"] for k in keys)))
-    selected, page, active, omissions = fit(ids, rows, edits, HEADER)
+    selected, page, active, omissions = fit(ids, rows, edits, HEADER, [11])
     assert selected == [*ids[:-4], "school"]
     assert active == edits[:-1]
     assert set(omissions) == set(ids[-4:])
@@ -139,11 +148,15 @@ def test_count_folded_ids_toward_revision_limit_after_local_education():
         fit([*ids, "api"], rows, edits, HEADER)
 
 
-def test_cannot_discard_a_role_or_import_a_different_source_to_fit():
+def test_only_deep_can_discard_a_role_to_fit():
     rows = fixture()
     rows["analyst"]["originals"][0]["claim_text"] *= 50
     with pytest.raises(ValueError, match="one page"):
         fit(["latency", "analyst"], rows, [], HEADER)
+    assert fit(["latency", "analyst"], rows, [], HEADER, [2])[0] == ["latency", "school"]
+    for invalid in ([0], [3], [-1], [2, 2]):
+        with pytest.raises(ValueError, match="invalid removal"):
+            fit(["latency", "analyst"], rows, [], HEADER, invalid)
     with pytest.raises(ValueError):
         fit(["languages"], rows, [], HEADER)
     with pytest.raises(ValueError):
@@ -161,7 +174,17 @@ def test_full_draft_prints_all_visible_text_on_letter_and_a4():
         try:
             tab = browser.new_page(offline=True)
             for edits in ([SKILLS, INTRO], [SKILLS, INTRO, WORK, tools]):
-                selected, page, active, omissions = fit(ids, rows, edits, HEADER)
+                draft = Page(ids, rows, edits, HEADER)
+                selected, page, active, omissions = draft.fit(
+                    [
+                        0,
+                        *[
+                            i
+                            for i, k in enumerate(draft.keys, 1)
+                            if k not in ("languages", "analyst")
+                        ],
+                    ]
+                )
                 assert {"analyst", "school", "languages", "data"} <= set(selected)
                 assert SKILLS in active
                 assert bool(omissions) == (WORK not in edits)

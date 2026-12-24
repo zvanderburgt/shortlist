@@ -25,6 +25,7 @@ from app.api.discovery_coverage import router as discovery_coverage_router
 from app.api.intake import Extractions
 from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
+from app.api.master import router as master_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
 from app.api.sources import local_router as local_sources
@@ -174,6 +175,7 @@ def create_app() -> FastAPI:
         uploads_router,
         support_router,
         jobs_router,
+        master_router,
         profile_router,
         sources_router,
         digests_router,

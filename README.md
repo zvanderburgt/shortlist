@@ -1493,25 +1493,51 @@ Check **Full draft** on the application or resume screen before choosing
 Leave it unchecked or omit the parameter for the standard build. Version
 history labels full drafts so you can compare both for the same job.
 
-The v10 writer gets a shorter copy of the scrubbed posting and a Markdown
-document assembled in memory from your eligible resume records. It receives
-all approved experience and skills from selected sources, including records
-the standard candidate limit might omit. This can increase provider cost.
-Project stacks give context only. Your original files, private notes, contact
-header and education stay outside these requests. Check source permissions
-and the content of approved records before use.
+#### Deep master resume
 
-The writer chooses and phrases the page, citing records for every line.
-Shortlist checks scope, restrictions, qualifications and measurements,
-then fits the page locally. A fresh conversation with the same Deep model
-checks proposed changes against their citations in the fitted draft.
-Unchanged source lines rely on your approval. Rejected changes revert to
-original wording and the page is fitted again. Unverified summaries are
-omitted. A review failure or exhausted review budget allows only originals.
-If the writer fails or the evidence changes, the build stops. You can choose
-the standard generator without an automatic second writer charge.
+Open **Deep master resume** in Experience to build, preview or download the
+Markdown used by Full draft. Deep organizes all resume-approved experience
+and skills from selected sources by theme, orders the material and chooses
+career highlights. Shortlist inserts the approved wording under the original
+roles and projects and includes any records Deep left out. Project stacks
+provide context only. Review permissions and wording before use. Original
+files, private notes, contact details and education stay outside these calls.
 
-Review meaning and qualifications before sending. Both calls can miss the
+Enable **Automatically update as experience changes** to let the worker
+refresh the master in the background. This is off by default because each
+rebuild sends records to your Deep provider and can incur charges. Changes
+made close together share a pending refresh. The worker checks every 20 seconds
+and waits for 15 seconds without further edits. The master is independent
+of any posting and reused while its approved evidence, Deep model settings
+and prompt still match. Shortlist stores an outline of IDs and themes and
+reconstructs the Markdown from current records. A stale master is hidden.
+Full draft builds a missing or outdated master on demand even if automatic
+updates are off.
+
+Apply migration `0026_resume_masters` and restart the API and worker when
+upgrading. The master endpoints are `GET /api/master` for status and preview,
+`POST /api/master` for an on-demand build, and `PUT /api/master` with
+`{"enabled":true}` or `{"enabled":false}` for automatic updates.
+
+#### Writing and cutting the page
+
+The v11 writer gets the master and a shorter copy of the scrubbed posting.
+Deep chooses and phrases each line with source citations. Shortlist checks
+scope, restrictions, qualifications and measurements. A fresh conversation
+with Deep checks proposed changes against their citations before any cuts.
+Unchanged source lines rely on your approval. Rejected edits revert to
+original wording. An unavailable review permits only originals.
+
+Shortlist measures the verified page with the local contact header and
+latest eligible education entry. If it exceeds the estimated Letter or A4
+budget or the revision source limit, Deep receives the posting, numbered
+lines, estimated savings and summary dependencies. It returns an ordered
+list of removals. Shortlist stops at the first fit. Combined bullets stay
+together and the introduction must go before its supporting lines. Invalid
+or insufficient cuts stop the build. You can retry or choose the standard
+build. Check **Generation report** for master reuse, removals and usage.
+
+Review meaning and qualifications before sending. The writer and verifier can miss the
 same mistake, and the checks can reject sound edits. The [paired benchmark](docs/resume-benchmark.md)
 compares untouched first downloads against v9 on three development jobs,
 then against Hermes on at least ten separate postings.

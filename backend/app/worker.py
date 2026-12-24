@@ -9,6 +9,7 @@ from arq import cron
 from arq.connections import RedisSettings
 from arq.worker import create_worker
 
+from app.api.master import refresh_due
 from app.config import get_settings
 from app.db.session import dispose_engine, get_session_factory
 from app.jobs.digest import deliver_digest, dispatch_digests
@@ -31,6 +32,7 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     functions = [check_sources, deliver_digest]
     cron_jobs = [
+        cron(refresh_due, second={5, 25, 45}, run_at_startup=True),
         cron(dispatch_digests, second=15, run_at_startup=True),
         cron(dispatch, second=set(range(0, 60, 10)), run_at_startup=True),
     ]

@@ -1,0 +1,81 @@
+"""Shared authorization boundary for master resumes and tailored exports."""
+
+from sqlalchemy import select
+
+from app.db.models import CandidateProfile, SourceDocument
+from app.resume import revisions
+from app.resume.assembly import eligible
+from app.resume.constraints import banned_facts
+from app.resume.experience import ancestry, evidence, limits
+from app.resume.schemas import ContactHeaderSchema
+from app.resume.writing import qualified_context, summary_safe
+
+
+async def library(db, uid, *, lock=False, memory=None):
+    def query(model):
+        stmt = select(model).where(model.user_id == uid).execution_options(populate_existing=True)
+        return stmt.with_for_update() if lock else stmt
+
+    profile = await db.scalar(
+        query(CandidateProfile).order_by(CandidateProfile.version.desc()).limit(1)
+    )
+    prefs = profile.preferences_json if profile else {}
+    documents = {
+        str(d.id): d
+        for d in await db.scalars(
+            query(SourceDocument).order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
+        )
+    }
+    names = {
+        d.contact_header_json["full_name"]
+        for d in documents.values()
+        if d.contact_header_json.get("full_name")
+    }
+    if memory is None:
+        memory = {}
+    claims = await evidence(db, uid, "resume", lock=lock, memory=memory)
+    banned = await banned_facts(db, uid)
+    rows = eligible(claims, documents, prefs, banned, names)
+    revisions.bind_revisions(rows, memory, documents)
+    for key, row in rows.items():
+        # Some ownership qualifiers live on nonprinting anchors or citations.
+        chain = ancestry(memory[key], memory)
+        if (
+            not summary_safe(row)
+            or any(
+                source.get("ownership") == "shared"
+                for claim in chain
+                for source in (claim.experience or {}).get("sources", {}).values()
+            )
+            or any(qualified_context(c.claim_text) for c in chain[1:])
+        ):
+            row["summary_eligible"] = False
+    contacts = {
+        key: d.contact_header_json
+        for key, d in documents.items()
+        if d.confirmed_at and ContactHeaderSchema.approved(d.contact_header_json)
+    }
+    default = prefs.get("resume_contact")
+    if default is None:
+        allowed = prefs.get("resume_sources")
+        default = next((key for key in contacts if allowed is None or key in allowed), None)
+    skipped = sum(c.kind != "heading" for c in claims) - len(rows)
+    return (
+        rows,
+        contacts,
+        default or None,
+        names,
+        banned,
+        profile.version if profile else 1,
+        skipped,
+        profile.skill_aliases_json if profile else {},
+    )
+
+
+def authorization(rows, memory, names, banned):
+    """Compare inherited restrictions even when a nonprinting anchor changes."""
+    return (
+        names,
+        set(banned),
+        {k: tuple(rule for c in ancestry(memory[k], memory) for rule in limits(c)) for k in rows},
+    )

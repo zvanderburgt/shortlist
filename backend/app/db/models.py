@@ -122,6 +122,22 @@ class SourceDocument(Base):
     claims: Mapped[list[ProfileClaim]] = relationship(back_populates="source_document")
 
 
+class ResumeMaster(Base):
+    """Deep's reusable outline. Actual text is always read from current eligible claims."""
+
+    __tablename__ = "resume_masters"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    automatic: Mapped[bool] = mapped_column(Boolean, default=False)
+    state: Mapped[str] = mapped_column(String(16), default="empty")
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    ticket: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    revision: Mapped[str | None] = mapped_column(String(64))
+    outline: Mapped[dict | None] = mapped_column(JSONBType)
+    usage: Mapped[dict | None] = mapped_column(JSONBType)
+
+
 class CandidateProfile(Base):
     """Onboarding preferences, role expansion profile, and skill aliases."""
 

@@ -1,3 +1,4 @@
+import { MasterResume } from "./MasterResume";
 import { useState, useRef, useLayoutEffect } from "react";
 import {
   ArrowRight,
@@ -2145,6 +2146,9 @@ export function ProfilePage(props: Props) {
           />
         </div>
         <div hidden={step !== 2}>
+          {step === 2 && props.active !== false && (
+            <MasterResume data={data} run={run} />
+          )}
           <Claims
             {...props}
             addMore={() => go(1)}

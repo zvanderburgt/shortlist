@@ -55,7 +55,7 @@ class Verification(Contract):
 
 
 def budget(rows, header):
-    education = next((r for r in rows.values() if section(r) == "education"), None)
+    education = rows.get(draft_layout.education(rows))
     return round(PRINT_LIMIT - print_height([education] if education else [], header))
 
 
@@ -90,7 +90,7 @@ def prepare(draft, rows, sent, header, allowed, audit):
         for item in changes
         if item["kind"] != "summary" or rejected.isdisjoint(item["source_ids"])
     ]
-    selected, page, edits, omissions = draft_layout.fit(ids, rows, changes, header)
+    page = draft_layout.Page(ids, rows, changes, header)
     audit.update(
         ranked=len(ids),
         composed=proposed,
@@ -98,19 +98,17 @@ def prepare(draft, rows, sent, header, allowed, audit):
         review="no_draft",
         promoted=0,
         supported=0,
-        before_review_cut=len(changes) - len(edits),
+        before_review_cut=0,
     )
-    # No source outside the writer's page can be introduced on a second fit.
-    # Local education is added back under lock and never included in a model call.
-    visible = [k for k in selected if k in ids]
-    return visible, page, edits, omissions
+    # Verify before measuring. A veto restores the full original, which may wrap.
+    return ids, list(page.display.values()), changes
 
 
 async def verify(*, client, uid, model, still_allowed, job_json, page, edits, rows, audit):
     """Use a fresh conversation. A failed or ambiguous verdict authorizes no new text."""
     if not edits:
         return []
-    prompt = load_prompt("review_resume", "v4")
+    prompt = load_prompt("review_resume", "v5")
     cited = {k for item in edits for k in item["source_ids"]}
     evidence, _ = dossier.master({k: r for k, r in rows.items() if k in cited})
     intro = next((s["text"] for s in edits if s["kind"] == "summary"), None)

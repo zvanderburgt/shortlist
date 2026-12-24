@@ -12,11 +12,9 @@ from app.api.deps import get_llm_client
 from app.auth.deps import get_current_user
 from app.config import Settings
 from app.db.models import (
-    CandidateProfile,
     Job,
     ProfileClaim,
     ResumeVariant,
-    SourceDocument,
     User,
 )
 from app.db.session import get_db
@@ -36,6 +34,7 @@ from app.resume import (
     responsibilities,
     revisions,
 )
+from app.resume import master as masters
 from app.resume.assembly import (
     PRINT_LIMIT,
     Revision,
@@ -43,17 +42,16 @@ from app.resume.assembly import (
     assessment,
     candidates,
     editorial_review,
-    eligible,
     gap_flags,
     print_height,
     scrub,
     validate,
 )
 from app.resume.composition import Review, admissible, optional_excerpt, rewritten
-from app.resume.constraints import banned_facts
 from app.resume.dossier import safe_json
-from app.resume.experience import ancestry, evidence, limits, resolved
+from app.resume.experience import ancestry, limits, resolved
 from app.resume.export import render, section
+from app.resume.library import authorization, library
 from app.resume.schemas import ContactHeaderSchema
 from app.resume.tailoring import HistoryEntry, VariantView
 from app.resume.validator import prohibited
@@ -61,8 +59,6 @@ from app.resume.writing import (
     FollowUp,
     Suggestion,
     automatic,
-    qualified_context,
-    summary_safe,
     supported,
 )
 
@@ -122,76 +118,6 @@ def plan_for(description, requirements, rows, aliases, names, banned):
         and scrub(d["quote"], names) == d["quote"]
     ][:16]
     return responsibilities.plan(description, safe, rows, aliases)
-
-
-async def library(db, uid, *, lock=False, memory=None):
-    def query(model):
-        stmt = select(model).where(model.user_id == uid).execution_options(populate_existing=True)
-        return stmt.with_for_update() if lock else stmt
-
-    profile = await db.scalar(
-        query(CandidateProfile).order_by(CandidateProfile.version.desc()).limit(1)
-    )
-    prefs = profile.preferences_json if profile else {}
-    documents = {
-        str(d.id): d
-        for d in await db.scalars(
-            query(SourceDocument).order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
-        )
-    }
-    names = {
-        d.contact_header_json["full_name"]
-        for d in documents.values()
-        if d.contact_header_json.get("full_name")
-    }
-    if memory is None:
-        memory = {}
-    claims = await evidence(db, uid, "resume", lock=lock, memory=memory)
-    banned = await banned_facts(db, uid)
-    rows = eligible(claims, documents, prefs, banned, names)
-    revisions.bind_revisions(rows, memory, documents)
-    for key, row in rows.items():
-        # Some ownership qualifiers live on nonprinting anchors or citations.
-        chain = ancestry(memory[key], memory)
-        if (
-            not summary_safe(row)
-            or any(
-                source.get("ownership") == "shared"
-                for claim in chain
-                for source in (claim.experience or {}).get("sources", {}).values()
-            )
-            or any(qualified_context(c.claim_text) for c in chain[1:])
-        ):
-            row["summary_eligible"] = False
-    contacts = {
-        key: d.contact_header_json
-        for key, d in documents.items()
-        if d.confirmed_at and ContactHeaderSchema.approved(d.contact_header_json)
-    }
-    default = prefs.get("resume_contact")
-    if default is None:
-        allowed = prefs.get("resume_sources")
-        default = next((key for key in contacts if allowed is None or key in allowed), None)
-    skipped = sum(c.kind != "heading" for c in claims) - len(rows)
-    return (
-        rows,
-        contacts,
-        default or None,
-        names,
-        banned,
-        profile.version if profile else 1,
-        skipped,
-        profile.skill_aliases_json if profile else {},
-    )
-
-
-def authorization(rows, memory, names, banned):
-    """Compare inherited restrictions even when a nonprinting anchor changes."""
-    return (
-        names,
-        set(banned),
-        {k: tuple(rule for c in ancestry(memory[k], memory) for rule in limits(c)) for k in rows},
-    )
 
 
 async def save_export(
@@ -276,7 +202,7 @@ async def save_export(
     accepted = []
     summary = None
     initial = sent_ids is not None
-    full_draft = prompt_version == "v10"
+    full_draft = prompt_version in ("v10", "v11")
     diagnostics = {}
     if initial:
         model_ids = selected
@@ -352,13 +278,12 @@ async def save_export(
     if initial:
         try:
             if full_draft:
-                # Refit after vetoes. Only the reviewed page's sources and
-                # exact approved wording may survive into the saved version.
-                selected, _, active, omissions = draft_layout.fit(model_ids, rows, wording, header)
+                # Deep already chose the exact lines. No additional pruning under lock.
+                if len(verified) != len(reviewed):
+                    raise HTTPException(409, "Verified wording changed. Build again.")
+                active = wording
                 fitted = rows
-                omissions.update(
-                    {k: row["omission"] for k, row in rows.items() if row.get("omission")}
-                )
+                omissions = {k: row["omission"] for k, row in rows.items() if row.get("omission")}
                 options = {"page_options": 1}
             else:
                 selected, _, fitted, omissions, active, options = pages.choose(
@@ -388,7 +313,9 @@ async def save_export(
                 current[key]["omission"] = omissions.get(key, "Combined bullet omitted")
         for key, row in fitted.items():
             current[key]["reason"] = row.get("reason")
-            if key in selected and key not in model_ids:
+            if key in selected and (
+                key not in model_ids or (full_draft and section(row) == "education")
+            ):
                 current[key]["reason"] = "Added locally · " + (row.get("reason") or section(row))
             if key not in selected:
                 reason = "Outside candidate limit" if key not in sent else "Not ranked by model"
@@ -397,7 +324,9 @@ async def save_export(
                 if section(row) in ("stack", "education"):
                     reason = "Optional local detail"
                 current[key]["omission"] = omissions.get(key, reason)
-        diagnostics["page_excluded"] = sum(v == "Page limit" for v in omissions.values())
+        diagnostics["page_excluded"] = sum(
+            v in ("Page limit", "Removed by Deep for space") for v in omissions.values()
+        )
         for key, row in current.items():
             row["sent"] = key in sent
             row["ranked"] = bool(rows.get(key, {}).get("model_ranked"))
@@ -431,7 +360,7 @@ async def save_export(
             raise HTTPException(409, "The verified draft no longer fits. Try the standard build.")
         diagnostics["fallback"] = (
             "source"
-            if not accepted and diagnostics["composed"]
+            if not diagnostics["supported"] and diagnostics["composed"]
             else "partial"
             if diagnostics["locally_filtered"]
             or diagnostics["supported"] < diagnostics["composed"] - diagnostics["before_review_cut"]
@@ -531,12 +460,8 @@ async def tailor(
     plan = plan_for(job_data["description_plain"], requirements, rows, aliases, names, banned)
     header = ContactHeaderSchema.model_validate(contacts.get(default, {}))
     if mode == "draft":
-        master, sent_ids = dossier.master(rows)
+        _, sent_ids = dossier.master(rows)
         brief = dossier.trim_job(job_data)
-        prompt = load_prompt("tailor_resume", "v10")
-        messages = prompt.render_messages(
-            job=safe_json(brief), master=master, budget=drafting.budget(rows, header)
-        )
     else:
         score = assessment(requirements, aliases, rows.values())
         skills = [
@@ -611,6 +536,12 @@ async def tailor(
         await db.commit()
         return valid
 
+    if mode == "draft":
+        master, sent_ids, master_usage = await masters.refresh(db, user, settings, client, rows)
+        prompt = load_prompt("tailor_resume", "v11")
+        messages = prompt.render_messages(
+            job=safe_json(brief), master=master, budget=drafting.budget(rows, header)
+        )
     await db.commit()
     try:
         result = await client.complete_structured(
@@ -640,7 +571,10 @@ async def tailor(
             "brief_chars": len(brief["description_plain"]),
         }
         try:
-            ids, page, edits, omissions = drafting.prepare(
+            audit["master_reused"] = master_usage is None
+            if master_usage:
+                audit["passes"] = {"master": master_usage, **audit["passes"]}
+            ids, page, edits = drafting.prepare(
                 result.parsed,
                 rows,
                 sent_ids,
@@ -650,8 +584,6 @@ async def tailor(
             )
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
-        for key, reason in omissions.items():
-            rows[key]["omission"] = reason
         try:
             reviewed = await drafting.verify(
                 client=client,
@@ -664,8 +596,30 @@ async def tailor(
                 rows=rows,
                 audit=audit,
             )
+            ids, reviewed = await draft_layout.choose(
+                ids,
+                rows,
+                reviewed,
+                header,
+                client=client,
+                uid=uid,
+                model=model,
+                still_allowed=still_allowed,
+                job_json=safe_json(brief),
+                audit=audit,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except BudgetExceededError as exc:
+            raise HTTPException(
+                429, "Deep needs another request to choose page cuts. Check your usage limit."
+            ) from exc
         except LLMError as exc:
-            raise HTTPException(409, "Evidence changed. Build the resume again.") from exc
+            if exc.error_code == "evidence_changed":
+                raise HTTPException(409, "Evidence changed. Build the resume again.") from exc
+            raise HTTPException(
+                502, "Deep could not choose page cuts. Retry or use the standard build."
+            ) from exc
         return await save_export(
             db,
             uid,
@@ -890,7 +844,7 @@ async def export_variant(
     db: AsyncSession = Depends(get_db),
 ):
     version = previous.tailoring_plan_json.get("prompt_version")
-    if version not in ("v4", "v5", "v6", "v7", "v8", "v9", "v10"):
+    if version not in ("v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11"):
         raise HTTPException(409, "Build a new resume to edit this selection.")
     rows = {r["id"]: r for r in previous.validation_report_json["choices"]}
     return await save_export(

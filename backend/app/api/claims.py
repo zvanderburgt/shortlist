@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.variants import library
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User
 from app.db.session import get_db
@@ -22,6 +21,8 @@ from app.resume.experience import (
     resolved,
 )
 from app.resume.grouping import claim_reviews, clean, key, valid_parent
+from app.resume.library import library
+from app.resume.master import commit_experience
 from app.resume.pii import scrub_resume_pii
 from app.resume.schemas import (
     ClaimBulkVerifyRequest,
@@ -153,7 +154,7 @@ async def create_claim(
                 "Detail not saved. Check source selection, verified headings, "
                 "private details and excluded facts.",
             )
-    await db.commit()
+    await commit_experience(db, user.id)
     await db.refresh(claim)
     return (await claim_reviews(db, user.id, [claim]))[0]
 
@@ -235,7 +236,7 @@ async def add_experience(
         ),
         claims=await claim_reviews(db, user.id, claims),
     )
-    await db.commit()
+    await commit_experience(db, user.id)
     return result
 
 
@@ -268,7 +269,7 @@ async def delete_together(db, owner, claims):
         raise HTTPException(409, "Delete linked details first or include them in the group.")
     for claim in claims:
         await db.delete(claim)
-    await db.commit()
+    await commit_experience(db, owner)
 
 
 @router.patch("/experience/header", response_model=list[ClaimResponse])
@@ -318,7 +319,7 @@ async def edit_experience_header(
         if c.kind == "heading":
             await _validate_links(db, c)
     reviews = await claim_reviews(db, user.id, changed)
-    await db.commit()
+    await commit_experience(db, user.id)
     return reviews
 
 
@@ -345,7 +346,7 @@ async def bulk_verify_claims(
 
     await db.flush()
     reviews = await claim_reviews(db, user.id, claims)
-    await db.commit()
+    await commit_experience(db, user.id)
     return ClaimBulkVerifyResponse(updated_count=len(claims), claims=reviews)
 
 
@@ -386,7 +387,7 @@ async def permissions(
             "rules": rules,
             "at": claim.updated_at.isoformat(),
         }
-    await db.commit()
+    await commit_experience(db, user.id)
     return (await claim_reviews(db, user.id, [claim]))[0]
 
 
@@ -465,7 +466,7 @@ async def answer_question(
                 "Not saved. Check permissions, excluded phrases, source selection "
                 "and personal details.",
             )
-    await db.commit()
+    await commit_experience(db, user.id)
     return await claim_reviews(db, user.id, [scope, *new])
 
 
@@ -546,7 +547,7 @@ async def update_claim(
         set_verified(claim, body.verified_by_user)
 
     claim.updated_at = datetime.now(UTC)
-    await db.commit()
+    await commit_experience(db, user.id)
     await db.refresh(claim)
     return (await claim_reviews(db, user.id, [claim]))[0]
 
@@ -562,7 +563,7 @@ async def verify_claim(
     claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id, lock=True)
     set_verified(claim, body.verified)
     claim.updated_at = datetime.now(UTC)
-    await db.commit()
+    await commit_experience(db, user.id)
     await db.refresh(claim)
     return (await claim_reviews(db, user.id, [claim]))[0]
 

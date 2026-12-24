@@ -21,10 +21,10 @@ export function ResumeMode({
       </label>
       {checked && (
         <p>
-          Send all resume-approved experience and skills, grouped by project, to
-          the Deep model with a shorter job posting. A separate request checks
-          rewritten lines. This can cost more. Contact details and education
-          stay local.
+          Deep builds or reuses a master of all resume-approved experience and
+          skills, then writes for the shorter job posting. A separate request
+          checks rewritten lines. If the page is too long, Deep chooses what to
+          remove. This can cost more. Contact details and education stay local.
         </p>
       )}
     </div>

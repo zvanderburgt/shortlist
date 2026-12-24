@@ -459,8 +459,10 @@ export function Tailor({
                   {history.map((v) => (
                     <option key={v.id} value={v.id}>
                       v{v.version_num} ·{" "}
-                      {v.prompt_version === "v10" ? "Full draft" : v.kind} ·{" "}
-                      {date(v.created_at)}
+                      {["v10", "v11"].includes(v.prompt_version ?? "")
+                        ? "Full draft"
+                        : v.kind}{" "}
+                      · {date(v.created_at)}
                     </option>
                   ))}
                 </select>
@@ -487,8 +489,9 @@ export function Tailor({
             {variant.version_num}
           </h2>
           <p>
-            {variant.tailoring_plan_json?.prompt_version === "v10" &&
-              "Full draft · "}
+            {["v10", "v11"].includes(
+              variant.tailoring_plan_json?.prompt_version ?? "",
+            ) && "Full draft · "}
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
           {variant.evidence_status === "stale" && (
@@ -540,7 +543,7 @@ export function Tailor({
               </p>
               <p>
                 {generation.mode === "draft"
-                  ? `Full draft used ${generation.master_chars} characters of approved material, including project stacks for context. The job description went from ${generation.job_chars} to ${generation.brief_chars} characters. Education was added locally when space allowed.`
+                  ? `Full draft used ${generation.master_chars} characters of approved material, including project stacks for context. The job description went from ${generation.job_chars} to ${generation.brief_chars} characters. Education is handled locally.`
                   : "Education and project stacks are attached locally. Shortlist can restore matching roles and skills."}{" "}
                 See Review selection for individual omissions.
               </p>

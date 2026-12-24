@@ -27,6 +27,7 @@ from app.llm.pricing import is_go
 from app.prompts.loader import load_prompt
 from app.resume.constraints import separate_notes
 from app.resume.grouping import ResumeIndex, claim_reviews, key, master_experience, valid_parent
+from app.resume.master import commit_experience
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import (
     ClaimResponse,
@@ -190,7 +191,7 @@ async def update_redacted_preview(
             header["approved_for_export"] = True
         doc.contact_header_json = header
 
-    await db.commit()
+    await commit_experience(db, user.id)
     await db.refresh(doc)
     logger.info(
         "resume_redaction_updated",
@@ -222,7 +223,7 @@ async def confirm_redacted_preview(
         )
 
     doc.confirmed_at = datetime.now(UTC)
-    await db.commit()
+    await commit_experience(db, user.id)
     await db.refresh(doc)
 
     logger.info(
@@ -441,7 +442,7 @@ async def extract_claims_from_confirmed_document(
                 created_claims.append(claim)
             resolved[position] = known[identity]
 
-    await db.commit()
+    await commit_experience(db, user.id)
 
     logger.info(
         "resume_claims_extracted",

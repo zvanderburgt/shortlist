@@ -104,6 +104,8 @@ class Settings(BaseSettings):
             "match_skills": self.llm_extract_jd_tokens,
             "discovery_opportunity": self.llm_extract_jd_tokens,
             "tailor_resume": self.llm_tailor_resume_tokens,
+            "build_master": self.llm_tailor_resume_tokens,
+            "fit_resume": self.llm_tailor_resume_tokens,
         }.get(task.removesuffix(":repair"), 8192)
 
     llm_max_retries: int = Field(default=2, ge=0, le=5)

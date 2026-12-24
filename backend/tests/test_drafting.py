@@ -15,6 +15,16 @@ MODE = "/tailor?mode=draft"
 EDIT = ORIGINAL.replace("Built", "Developed")
 
 
+def outline(*keys):
+    return completion(stories=[dict(focus="delivery", source_ids=list(keys))], highlights=[keys[0]])
+
+
+async def warm(client, route):
+    route.mock(return_value=outline("real"))
+    (await client.post("/api/master")).raise_for_status()
+    route.reset()
+
+
 def bullet(text=EDIT, *keys):
     return dict(kind="bullet", source_ids=list(keys or ("real",)), text=text)
 
@@ -47,6 +57,7 @@ async def test_full_master_scoped_review_and_reversible_export(setup, test_env):
     merged = "Built a Python payment service; added contract tests."
     route.mock(
         side_effect=[
+            outline("a", "b"),
             completion(
                 lines=[bullet(merged, "a", "b"), bullet(ORIGINAL)],
                 follow_ups=[dict(source_id="a", topic="scale")],
@@ -57,20 +68,22 @@ async def test_full_master_scoped_review_and_reversible_export(setup, test_env):
     draft = (await client.post(job + MODE)).raise_for_status().json()
     report = draft["validation_report_json"]
     audit = report["generation"]
-    assert draft["tailoring_plan_json"]["prompt_version"] == "v10"
+    assert draft["tailoring_plan_json"]["prompt_version"] == "v11"
     assert audit["brief_chars"] < audit["job_chars"]
     assert audit["mode"] == "draft" and audit["fallback"] is None, audit
-    assert audit["passes"]["writer"]["prompt_version"] == "v10"
-    assert audit["passes"]["reviewer"]["prompt_version"] == "v4"
+    assert audit["passes"]["writer"]["prompt_version"] == "v11"
+    assert audit["passes"]["reviewer"]["prompt_version"] == "v5"
     assert set(audit["paper_points"]) == {"Letter", "A4"}
     assert report["automatic_suggestions"] == report["reviewed_indices"] == [0]
     assert not report["check_print_fit"]
     assert report["follow_ups"] == [dict(source_id="a", topic="scale")]
     assert merged in draft["rendered_markdown"] and "Private degree" in draft["rendered_markdown"]
-    writer, review = [json.loads(call.request.content)["messages"] for call in route.calls]
-    for messages in (writer, review):
+    master, writer, review = [json.loads(call.request.content)["messages"] for call in route.calls]
+    assert not audit["master_reused"] and "master" in audit["passes"]
+    assert all(f"- [{i}] " in str(master) for i in range(100))
+    for messages in (master, writer, review):
         assert all(m["role"] != "assistant" for m in messages)
-        assert "Build payment APIs." in str(messages)
+        assert ("Build payment APIs." in str(messages)) == (messages is not master)
         for private in (
             "Alex Maple",
             "alex@example",
@@ -103,16 +116,17 @@ async def test_full_master_scoped_review_and_reversible_export(setup, test_env):
     )
     assert restored["rendered_markdown"] == draft["rendered_markdown"]
     versions = (await client.get(job + "/variants")).raise_for_status().json()
-    assert [v["prompt_version"] for v in versions] == ["v10"] * 3
+    assert [v["prompt_version"] for v in versions] == ["v11"] * 3
     async with factory.begin() as db:
         (await db.get(ProfileClaim, "a")).verified_by_user = False
     assert (await client.post(path, json=body)).status_code == 409
-    assert route.call_count == 2
+    assert route.call_count == 3
 
 
 @pytest.mark.parametrize("bad", ["foreign", "draft", "contact", "made-up"])
 async def test_uncitable_selection_aborts_without_review(setup, bad):
     client, _, job, route, _ = setup
+    await warm(client, route)
     route.mock(return_value=completion(lines=[bullet(), bullet("Injected", bad)]))
     response = await client.post(job + MODE)
     assert response.status_code == 409 and bad not in response.text
@@ -128,8 +142,9 @@ async def test_review_failures_keep_only_originals(setup, test_env, decision):
         reply = verdict()
     if decision == "duplicate":
         reply = completion(decisions=[dict(index=0, verdict="supported")] * 2, gaps=[])
+    await warm(client, route)
     if decision == "budget":
-        test_env[-1].max_daily_requests = 1
+        test_env[-1].max_daily_requests = 2
     route.mock(side_effect=[completion(lines=[bullet()]), reply])
     draft = (await client.post(job + MODE)).raise_for_status().json()
     report = draft["validation_report_json"]
@@ -151,6 +166,7 @@ async def test_filtered_text_never_reaches_reviewer_or_history(setup, test_env, 
     client, _, job, route, _ = setup
     async with test_env[0].begin() as db:
         (await db.get(ProfileClaim, "different")).claim_text = "Conducted a review of payment APIs."
+    await warm(client, route)
     route.mock(
         side_effect=[
             completion(lines=[bullet(unsafe), bullet("Reviewed payment APIs.", "different")]),
@@ -183,6 +199,7 @@ async def test_revocation_prevents_next_request_and_save(setup, test_env, during
             else await revoke(request)
         )
 
+    await warm(client, route)
     route.mock(side_effect=answer)
     response = await client.post(job + MODE)
     assert response.status_code == 409 and "changed" in response.text
@@ -195,6 +212,7 @@ async def test_veto_also_removes_dependent_summary_even_with_positive_verdict(se
     client, _, job, route, _ = setup
     async with test_env[0].begin() as db:
         (await db.get(ProfileClaim, "real")).claim_text = "Developed billing APIs in Python."
+    await warm(client, route)
     route.mock(
         side_effect=[
             completion(
@@ -225,6 +243,7 @@ async def test_approved_originals_and_prohibited_edits_do_not_require_review(set
         claim = await db.get(ProfileClaim, "different")
         claim.claim_text = "Conducted a review of payment APIs."
         claim.experience = {"excluded": ["Reviewed payment APIs"]}
+    await warm(client, route)
     route.mock(
         return_value=completion(
             lines=[bullet(ORIGINAL), bullet("Reviewed payment APIs.", "different")]
@@ -236,3 +255,53 @@ async def test_approved_originals_and_prohibited_edits_do_not_require_review(set
     assert "Reviewed payment APIs" not in str(draft)
     assert "Conducted a review of payment APIs." in draft["rendered_markdown"]
     assert ORIGINAL in draft["rendered_markdown"]
+
+
+@pytest.mark.parametrize("cuts", [[12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2], [99], [2]])
+async def test_deep_chooses_only_needed_cuts_after_verification(setup, test_env, cuts):
+    client, _, job, route, _ = setup
+    factory, user, *_ = test_env
+    lines = [bullet()]
+    async with factory.begin() as db:
+        for i in range(1, 12):
+            text = (
+                f"Led project {i}."
+                + " Maintained payment service databases across several releases." * 6
+            )
+            key = f"work-{i}"
+            db.add(
+                ProfileClaim(
+                    id=key,
+                    user_id=user.id,
+                    category="project",
+                    employer_or_context="Studio",
+                    claim_text=text,
+                    verified_by_user=True,
+                    provenance="owner",
+                )
+            )
+            lines.append(bullet(text, key))
+    await warm(client, route)
+    route.mock(
+        side_effect=[completion(lines=lines), verdict("unsupported"), completion(remove=cuts)]
+    )
+    response = await client.post(job + MODE)
+    assert route.call_count == 3
+    request = json.loads(route.calls[-1].request.content)
+    assert request["model"] == test_env[-1].llm_deep_model
+    assert ORIGINAL in str(request) and EDIT not in str(request)
+    assert "Alex Maple" not in str(request) and "alex@example" not in str(request)
+    if len(cuts) == 1:
+        assert response.status_code == 409
+        assert (await client.get(job + "/variants")).json() == []
+        return
+    draft = response.raise_for_status().json()
+    audit = draft["validation_report_json"]["generation"]
+    assert audit["master_reused"] and "fit" in audit["passes"]
+    assert audit["before_review_cut"] == 0
+    removed = audit["removed_sources"]
+    assert 1 < len(removed) < len(cuts)
+    assert removed == [f"work-{i - 1}" for i in cuts[: len(removed)]]
+    assert audit["page_excluded"] == len(removed)
+    text = draft["rendered_markdown"]
+    assert "Led project 11." not in text and "Led project 1." in text and ORIGINAL in text

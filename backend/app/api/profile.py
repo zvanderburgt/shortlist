@@ -20,6 +20,7 @@ from app.jobs.criteria import SOFTWARE, Criteria, PresetUpdate, PresetView, Pres
 from app.jobs.decisions import evaluate, known_skills
 from app.jobs.schemas import ManualJob
 from app.resume.experience import evidence as experience_evidence
+from app.resume.master import commit_experience
 from app.resume.schemas import (
     CandidateProfileResponse,
     CandidateProfileUpdateRequest,
@@ -118,7 +119,7 @@ async def update_profile(
         profile.skill_aliases_json = body.skill_aliases
         profile.updated_at = datetime.now(UTC)
 
-    await db.commit()
+    await commit_experience(db, user.id)
     await db.refresh(profile)
     return _to_profile_response(profile)
 
