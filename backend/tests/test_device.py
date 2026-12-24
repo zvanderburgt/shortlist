@@ -231,6 +231,31 @@ async def test_cancel_and_expiry(workspace, runtime, expire, monkeypatch):
         assert runtime.calls[-1][1:] == ("account/login/cancel", {"loginId": "local"})
 
 
+async def test_codex_import_waits_past_both_deadlines(workspace, test_env, runtime, monkeypatch):
+    _, cfg = workspace
+    factory, user, _, _ = test_env
+    runtime.accounts.add(user.id.hex + "deep")
+    codex.marker(cfg, user.id, "deep").touch()
+    settings = candidate(cfg, Connection.model_validate(SPLIT))
+    settings.llm_timeout_seconds = 0.05
+    runtime.outcomes = ['{"blocks":[]}']
+    settings.claim_extraction_timeout_seconds = 0.05
+    turn = codex.run_turn
+
+    async def slow_turn(*args, **kwargs):
+        await asyncio.sleep(0.1)
+        return await turn(*args, **kwargs)
+
+    monkeypatch.setattr(codex, "run_turn", slow_turn)
+    async with _make_client_for_user(factory, user, settings) as client:
+        body, preview = await review(client, dict(destination="multiple", **await source(client)))
+        (await client.post(RUN, json=body)).raise_for_status()
+        assert (await status(client))["state"] == "completed"
+        assert "Combined timeouts" not in str(preview["warnings"])
+        assert not runtime.outcomes
+        assert settings.llm_timeout_seconds == 0.05
+
+
 async def test_codex_limit_preserves_uploaded_resume(workspace, test_env, runtime):
     _, cfg = workspace
     factory, user, _, _ = test_env

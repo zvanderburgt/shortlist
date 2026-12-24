@@ -1238,6 +1238,11 @@ editor. Cancellation, expiration or completion clears temporary session
 contents. Retained proposals and citation excerpts stay with the workspace.
 An interrupted request may have been billed. Check **Usage** before resuming.
 
+Shortlist waits for Deep to finish extraction, writing and verification
+without a model response timeout. You can cancel the draft or leave and
+return later. Connection setup limits, provider limits and the 24-hour
+session expiry still apply. An interrupted step needs a manual retry.
+
 **Save locally** creates reviewable entries without using Deep. Use a line
 starting with `# ` for a simple job or project heading and one detail per
 line. You can continue with Deep later by reviewing the saved primary source

@@ -308,9 +308,12 @@ async def run_turn(rpc, model, mode, messages, schema, *, check_consent=None):
                 answer = item["text"]
 
 
-async def complete(cfg, user_id, model, mode, messages, schema, *, check_consent=None):
+async def complete(
+    cfg, user_id, model, mode, messages, schema, *, check_consent=None, no_response_timeout=False
+):
     if not marker(cfg, user_id, cfg.plan_slot).exists():
         raise PlanError(428, RECONNECT)
     # Keep the deadline outside session(), which maps socket failures to unavailable.
-    async with asyncio.timeout(cfg.llm_timeout_seconds), session(user_id, cfg.plan_slot) as rpc:
+    deadline = None if no_response_timeout else cfg.llm_timeout_seconds
+    async with asyncio.timeout(deadline), session(user_id, cfg.plan_slot) as rpc:
         return await run_turn(rpc, model, mode, messages, schema, check_consent=check_consent)

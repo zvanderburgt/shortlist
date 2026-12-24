@@ -1,5 +1,6 @@
 """Reviewed, resumable experience imports. SQL owns the work, including cancellation."""
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -40,6 +41,7 @@ from app.resume.validator import PhraseDigest
 router = APIRouter(prefix="/api/experience", tags=["experience"])
 Factory = async_sessionmaker[AsyncSession]
 Run = ExperienceSession
+HEARTBEAT_SECONDS = 10
 STEPS = ("extract", "write", "verify", "save")
 PROMPTS = {
     "extract_claims": "v5",
@@ -239,16 +241,10 @@ async def preview(
             tokens, price, blocked = await estimate(db, user.id, cfg, groups)
             calls = 3 * len(groups)
             cost = f"about ${price:.2f}" if price else "no metered price configured"
-            high = high_claim_limits(cfg)
-            seconds = calls * cfg.llm_timeout_seconds
-            if high:
-                seconds += sum(
-                    high[1] - cfg.llm_timeout_seconds for group in groups if "primary" in group
-                )
             count = "1 batch" if len(groups) == 1 else f"{len(groups)} batches"
             warnings.append(
                 f"{count}, estimated {tokens:,} tokens, {cost}. "
-                f"Combined timeouts are about {seconds / 60:.1f} minutes. "
+                "You can leave and return while Deep works. "
                 "One format repair per step may add time, tokens and cost."
             )
             if blocked:
@@ -450,6 +446,28 @@ def validate(blocks, passages, names, rules):
                 raise ValueError("Restricted output.")
 
 
+async def wait_for_step(request, factory, uid, key, ticket):
+    """Keep a live worker distinct from a crashed one, and stop on cancellation."""
+    task = asyncio.create_task(request)
+    try:
+        while True:
+            done, _ = await asyncio.wait({task}, timeout=HEARTBEAT_SECONDS)
+            if done:
+                return task.result()
+            async with factory.begin() as db:
+                renewed = await db.execute(
+                    update(Run)
+                    .where(*active(uid, key, ticket))
+                    .values(updated_at=datetime.now(UTC))
+                )
+                if not renewed.rowcount:
+                    return None
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def run(factory, uid, key, ticket, base):
     """Each ticket can claim exactly one checkpoint. Never hold SQL open over Deep."""
     while True:
@@ -500,6 +518,7 @@ async def run(factory, uid, key, ticket, base):
             ticket = "call-" + attempt
             cfg = cfg.model_copy(update={"llm_max_retries": 0})
             client = get_llm_client(cfg, user, factory, LlmBudgetLedger(factory, cfg))
+            client.no_response_timeout = True
             args = dict(
                 client=client,
                 uid=uid,
@@ -508,11 +527,14 @@ async def run(factory, uid, key, ticket, base):
             )
             sent = True
             if step == "extract":
-                blocks = await authoring.extract(group, data["destination"], **args)
+                request = authoring.extract(group, data["destination"], **args)
             elif step == "write":
-                blocks = await authoring.write(blocks, **args)
+                request = authoring.write(blocks, **args)
             else:
-                blocks = await authoring.verify(blocks, **args)
+                request = authoring.verify(blocks, **args)
+            blocks = await wait_for_step(request, factory, uid, key, ticket)
+            if blocks is None:
+                return
             validate(blocks, group, names, rules)
             data.update(step=data["step"] + 1, blocks=[b.model_dump() for b in blocks])
             async with factory.begin() as db:
@@ -551,6 +573,8 @@ async def run(factory, uid, key, ticket, base):
                     message = "Deep is temporarily unavailable. Try resuming later."
             elif isinstance(exc, BudgetExceededError):
                 message = BUDGET
+            elif isinstance(exc, LLMError) and exc.error_code == "timeout":
+                message = f"Deep timed out. {UNCERTAIN}"
             elif isinstance(exc, ValueError):
                 message = "Deep returned unusable evidence. Review the source or retry the step."
             changes = dict(state="failed", error=message, ticket=None)

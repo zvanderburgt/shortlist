@@ -170,6 +170,8 @@ class OpenAICompatClient:
         self._http_client = http_client
         self._on_rejection = on_rejection
         self._sleep = sleep_fn
+        # Durable imports own cancellation and keep a live session ticket.
+        self.no_response_timeout = False
         # Opt in per request to aggregate the exact ledger entries, including failures.
         self.attempt_ids: list[uuid.UUID] | None = None
 
@@ -328,6 +330,7 @@ class OpenAICompatClient:
                                 messages,
                                 response_schema,
                                 check_consent=check_consent,
+                                no_response_timeout=self.no_response_timeout,
                             )
                         else:
                             async with asyncio.timeout(timeout_seconds):
@@ -623,12 +626,16 @@ class OpenAICompatClient:
             cfg = cfg.model_copy(update={"llm_extract_claims_tokens": limits[0]})
             timeout_seconds = limits[1]
 
+        if self.no_response_timeout:
+            timeout_seconds = None
         owns_client = self._http_client is None
         client = self._http_client or httpx.AsyncClient(
             trust_env=not bool(cfg.plan_slot),
             timeout=httpx.Timeout(
                 self._settings.llm_timeout_seconds,
-                read=timeout_seconds or self._settings.llm_timeout_seconds,
+                read=None
+                if self.no_response_timeout
+                else timeout_seconds or self._settings.llm_timeout_seconds,
             ),
         )
 

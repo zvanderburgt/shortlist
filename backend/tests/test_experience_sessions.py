@@ -169,6 +169,9 @@ async def test_mixed_submission_and_actual_gateway_requests(clients, test_env):
     info = await status(client)
     assert info["state"] == "completed", info
     assert provider.call_count == 3 and info["id"] == result["id"]
+    for call in provider.calls:
+        assert call.request.extensions["timeout"]["read"] is None
+        assert call.request.extensions["timeout"]["connect"] == 60
     prompt = json.loads(provider.calls[0].request.content)["messages"][-1]["content"]
     for expected in (
         "Engineer",
@@ -270,6 +273,52 @@ async def test_resume_reuses_checkpoint_after_provider_failure(clients, test_env
     assert (await status(client))["state"] == "completed"
     assert provider.call_count == 4
     assert (await client.post(url + "/resume")).status_code == 409
+
+
+@pytest.mark.parametrize("test_env", ["concurrent"], indirect=True)
+async def test_long_import_renews_ticket_until_cancelled(clients, test_env, monkeypatch):
+    factory, *_ = test_env
+    client, _, provider = clients
+    body, _ = await review(client, dict(destination="project", notes=[note()]))
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def extract(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(authoring, "extract", extract)
+    monkeypatch.setattr(sessions, "HEARTBEAT_SECONDS", 0.05)
+    running = asyncio.create_task(client.post(RUN, json=body))
+    try:
+        async with asyncio.timeout(5):
+            await started.wait()
+            key = (await status(client))["id"]
+            async with factory.begin() as db:
+                await db.execute(
+                    update(ExperienceSession).values(
+                        updated_at=datetime.now(UTC) - timedelta(hours=1)
+                    )
+                )
+            async with factory() as db:
+                while not await db.scalar(
+                    select(ExperienceSession.id).where(
+                        ExperienceSession.updated_at > datetime.now(UTC) - timedelta(minutes=1)
+                    )
+                ):
+                    await asyncio.sleep(0.02)
+            await sessions.cleanup_sessions({"factory": factory})
+            assert (await status(client))["state"] == "running"
+            (await client.post(f"{RUN}/{key}/cancel")).raise_for_status()
+            await stopped.wait()
+            await running
+            assert (await status(client))["state"] == "cancelled"
+            assert not provider.called
+    finally:
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
 
 
 async def test_changed_preview_provider_budget_and_target(clients, test_env):

@@ -78,9 +78,9 @@ class Launch(socketserver.BaseRequestHandler):
                 try:
                     poll = select.poll()
                     poll.register(sock, select.POLLRDHUP | select.POLLHUP | select.POLLERR)
-                    for _ in range(660):
-                        if child.poll() is not None or poll.poll(1000):
-                            break
+                    # The API owns request deadlines and closes this socket on cancellation.
+                    while child.poll() is None and not poll.poll(1000):
+                        pass
                 finally:
                     if child.poll() is None:
                         os.killpg(child.pid, signal.SIGKILL)
