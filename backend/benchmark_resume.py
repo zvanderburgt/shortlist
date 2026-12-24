@@ -16,6 +16,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 SYSTEMS = ("shortlist", "hermes")
+PILOT = ("v10", "v9")
+HOLDOUT = ("v10", "hermes")
 TRIALS = ("actual", "matched")
 EXPORTS = ("resume.txt", "letter.pdf", "a4.pdf")
 Text = Annotated[str, Field(pattern=r"\S")]
@@ -34,6 +36,9 @@ class Settings(Schema):
     model: Text
     generation: dict = Field(min_length=1)
     setup_minutes: Amount
+    # Keep version-specific prompt/workflow revisions outside shared decoding
+    # settings. Absent fields must not change existing 9H binding hashes.
+    workflow: Text | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Evidence(Schema):
@@ -51,7 +56,7 @@ class Job(Schema):
     posting: Text
     expectations: Text
     duties: dict[Code, Duty] = Field(min_length=1)
-    actual: dict[str, Code]
+    actual: dict[str, Code] = Field(default_factory=dict)
     matched: Code
 
 
@@ -61,9 +66,25 @@ class Panel(Schema):
     evidence: dict[Code, Evidence]
     jobs: dict[Code, Job] = Field(min_length=1)
 
+    @property
+    def comparison(self):
+        for systems in (SYSTEMS, PILOT, HOLDOUT):
+            if self.systems.keys() == set(systems):
+                return systems
+        raise ValueError("Expected shortlist/hermes, v10/v9 or v10/hermes")
+
+    @property
+    def trials(self):
+        return ("matched",) if self.comparison == PILOT else TRIALS
+
+    @property
+    def postings(self):
+        return {" ".join(job.posting.casefold().split()) for job in self.jobs.values()}
+
 
 class FrozenPanel(Panel):
     freeze_id: Code
+    pilot_sha256: Code | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @cached_property
     def panel_sha256(self):
@@ -157,26 +178,65 @@ def hashes(folder, files):
     return {name: digest((folder / name).read_bytes()) for name in files}
 
 
-def freeze(root, source):
+def validate_comparison(panel, pilot):
+    systems = panel.comparison
+    if systems != HOLDOUT:
+        check(pilot is None, "Only a v10/hermes holdout takes --pilot")
+    if systems == SYSTEMS:
+        return {}
+    check(all(panel.systems[s].workflow for s in systems), "Freeze both workflow revisions")
+    draft = panel.systems["v10"]
+    if systems == PILOT:
+        check(
+            panel.split == "development" and len(panel.jobs) == 3 and "gitlab" in panel.jobs,
+            "Pilot needs three development jobs including case gitlab",
+        )
+        baseline = panel.systems["v9"]
+        check(
+            draft.model == baseline.model
+            and fingerprint(draft.generation) == fingerprint(baseline.generation),
+            "Use the same model and generation settings for v10 and v9",
+        )
+        return {}
+    check(panel.split == "holdout" and len(panel.jobs) >= 10, "Need at least ten holdout jobs")
+    check(pilot is not None, "Supply the completed v10/v9 screen with --pilot")
+    screen = frozen(pilot)
+    check(screen.comparison == PILOT, "Expected a v10/v9 pilot")
+    checked = score(pilot)
+    check(checked["screen_passes"], "Pilot did not pass")
+    check(panel.postings.isdisjoint(screen.postings), "Pilot posting reused in holdout")
+    screened = screen.systems["v10"]
+    check(
+        fingerprint(draft.model_dump(exclude={"setup_minutes"}))
+        == fingerprint(screened.model_dump(exclude={"setup_minutes"})),
+        "Holdout must use the screened v10 settings",
+    )
+    return {"pilot_sha256": fingerprint(checked)}
+
+
+def freeze(root, source, pilot=None):
     check(
         not any((p / ".git").exists() for p in root.resolve().parents),
         "Keep private panels outside version control",
     )
     panel = load(source, Panel)
     check("review" not in panel.jobs, "Reserved case ID: review")
-    check(set(panel.systems) == set(SYSTEMS), "Need settings for both systems")
-    postings = {" ".join(job.posting.casefold().split()) for job in panel.jobs.values()}
-    check(len(postings) == len(panel.jobs), "Duplicate posting")
+    check(len(panel.postings) == len(panel.jobs), "Duplicate posting")
+    provenance = validate_comparison(panel, pilot)
     for job in panel.jobs.values():
-        check(set(job.actual) == set(SYSTEMS), "Need actual evidence for both systems")
+        if panel.comparison == PILOT:
+            check(not job.actual, "Pilot is matched only")
+        else:
+            check(set(job.actual) == set(panel.comparison), "Need actual evidence for both systems")
         refs = {*job.actual.values(), job.matched}
         check(refs <= panel.evidence.keys(), "Unknown evidence set")
     root.mkdir(mode=0o700, parents=True)
     # Even two freezes of the same source are independent experiments.
-    save(root / "panel.json", panel.model_dump() | {"freeze_id": secrets.token_hex(16)})
+    frozen_data = panel.model_dump() | provenance | {"freeze_id": secrets.token_hex(16)}
+    save(root / "panel.json", frozen_data)
     save(root / "panel.sha256.json", hashes(root, ["panel.json"]))
     panel = frozen(root)
-    for case, trial, system in product(panel.jobs, TRIALS, SYSTEMS):
+    for case, trial, system in product(panel.jobs, panel.trials, panel.comparison):
         folder = root / case / trial / system
         folder.mkdir(parents=True)
         save(
@@ -216,7 +276,9 @@ def checked_attempt(folder, panel, case, trial, system):
 
 def record(root, case, trial, system):
     panel = frozen(root)
-    check(case in panel.jobs and trial in TRIALS and system in SYSTEMS, "Unknown run")
+    check(
+        case in panel.jobs and trial in panel.trials and system in panel.comparison, "Unknown run"
+    )
     folder = root / case / trial / system
     attempt, manifest = checked_attempt(folder, panel, case, trial, system)
     if not attempt.failure:
@@ -247,9 +309,9 @@ def read_run(root, panel, case, trial, system):
 
 def pairs(root, panel):
     return {
-        f"{case}/{trial}": {s: read_run(root, panel, case, trial, s) for s in SYSTEMS}
+        f"{case}/{trial}": {s: read_run(root, panel, case, trial, s) for s in panel.comparison}
         for case in panel.jobs
-        for trial in TRIALS
+        for trial in panel.trials
     }
 
 
@@ -321,7 +383,7 @@ def trial_packet(root, stage, trial, panel, runs, key):
             continue
         token = secrets.token_hex(8)
         check(token not in key, "Duplicate review ID")
-        order = rng.sample(SYSTEMS, 2)
+        order = rng.sample(panel.comparison, 2)
         key[token] = {"pair": pair, "A": order[0], "B": order[1]}
         folder = blind / token
         folder.mkdir()
@@ -347,27 +409,27 @@ def packet(root):
     with TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp)
         key = {}
-        for trial in TRIALS:
+        for trial in panel.trials:
             trial_packet(root, stage, trial, panel, runs, key)
         save(stage / "key.json", {"runs": fingerprint(runs), "key": key})
         save(stage / "checks.json", review_hashes(stage))
         stage.rename(dest)
 
 
-def results(root, runs):
+def results(root, panel, runs):
     folder = root / "review"
     check(load(folder / "checks.json") == review_hashes(folder), "Review materials changed")
     data = load(folder / "key.json")
     check(data["runs"] == fingerprint(runs), "Runs or audits changed")
     key = data["key"]
     decisions = {}
-    for trial in TRIALS:
+    for trial in panel.trials:
         subset = {k: v for k, v in key.items() if v["pair"].endswith(f"/{trial}")}
-        decisions.update(trial_results(folder / trial, subset))
+        decisions.update(trial_results(folder / trial, subset, panel.comparison))
     return decisions
 
 
-def trial_results(folder, key):
+def trial_results(folder, key, systems):
     if not key:
         return {}
     ballots = [load(folder / f"{i}.json", Ballot) for i in (1, 2, 3)]
@@ -377,25 +439,29 @@ def trial_results(folder, key):
     for token, labels in key.items():
         votes = [b.votes[token] for b in ballots]
         counts = Counter(labels.get(v.interview, "tie") for v in votes)
-        winner = next((s for s in SYSTEMS if counts[s] >= 2), "tie")
+        winner = next((s for s in systems if counts[s] >= 2), "tie")
         totals = {
             labels[k]: sum(sum(getattr(v, k).model_dump().values()) for v in votes) for k in "AB"
         }
+        delta = totals[systems[0]] - totals[systems[1]]
         decisions[labels["pair"]] = dict(
             majority=winner,
             votes=dict(counts),
             means={s: n / 3 for s, n in totals.items()},
-            paired_advantage=(totals["shortlist"] - totals["hermes"]) / 3,
-            difference_sum=totals["shortlist"] - totals["hermes"],
+            paired_advantage=delta / 3,
+            difference_sum=delta,
         )
     return decisions
 
 
-def assess(job, group, decision):
+def assess(job, group, decision, systems=SYSTEMS):
     issues = [f"{s}.{reason}" for s, run in group.items() for reason in blocked(run)]
-    a, b = group["shortlist"], group["hermes"]
-    if a["active_minutes"] > b["active_minutes"]:
+    candidate, reference = systems
+    a, b = group[candidate], group[reference]
+    if systems != PILOT and a["active_minutes"] > b["active_minutes"]:
         issues.append("effort")
+    if systems == PILOT and not b["failure"]:
+        issues.extend(f"{reference}.{k}" for k in ("letter_ok", "a4_ok") if not b[k])
     if not a["failure"]:
         issues.extend(k for k in ("complete_sections", "letter_ok", "a4_ok") if not a[k])
         if a["mandatory_edits"]:
@@ -407,23 +473,33 @@ def assess(job, group, decision):
             for s, run in group.items()
         }
         row["demonstrated"] = {s: len(d) for s, d in shown.items()}
-        missing = shown["hermes"] - shown["shortlist"]
+        missing = shown[reference] - shown[candidate]
         row["lost_essential"] = sorted(k for k in missing if job.duties[k].essential)
-        if row["lost_essential"] or len(shown["shortlist"]) < len(shown["hermes"]):
+        if row["lost_essential"] or (
+            systems != PILOT and len(shown[candidate]) < len(shown[reference])
+        ):
             issues.append("coverage")
     return row | decision
 
 
-def summarize(trial, rows):
+def summarize(trial, rows, systems=SYSTEMS):
     counts = Counter(r["majority"] for r in rows.values())
-    wins, losses, n = counts["shortlist"], counts["hermes"], len(rows)
+    candidate, reference = systems
+    wins, losses, n = counts[candidate], counts[reference], len(rows)
     valid = n - counts["ineligible"]
     delta = sum(r.get("difference_sum", 0) for r in rows.values())
-    target = (
-        5 * wins >= 4 * n and 2 * delta >= 3 * n
-        if trial == "actual"
-        else wins >= losses and delta >= 0
-    )
+    breakdown = {}
+    if candidate == "v10":
+        fallback_wins = sum(
+            r["majority"] == candidate and r["runs"][candidate]["fallback"] for r in rows.values()
+        )
+        breakdown = dict(draft_wins=wins - fallback_wins, fallback_wins=fallback_wins)
+    if systems == PILOT:
+        target = n == 3 and breakdown["draft_wins"] >= 2
+    elif trial == "actual":
+        target = 5 * wins >= 4 * n and 2 * delta >= 3 * n
+    else:
+        target = wins >= losses and delta >= 0
     return dict(
         jobs=n,
         wins=wins,
@@ -432,26 +508,29 @@ def summarize(trial, rows):
         ineligible=n - valid,
         reviewed_pairs=valid,
         reviewed_mean_advantage=delta / (3 * valid) if valid else None,
-        fallbacks={s: sum(r["runs"][s]["fallback"] for r in rows.values()) for s in SYSTEMS},
-        failures={s: sum(bool(r["runs"][s]["failure"]) for r in rows.values()) for s in SYSTEMS},
+        fallbacks={s: sum(r["runs"][s]["fallback"] for r in rows.values()) for s in systems},
+        failures={s: sum(bool(r["runs"][s]["failure"]) for r in rows.values()) for s in systems},
         meets_rule=valid == n and target and all(not r["issues"] for r in rows.values()),
         cases=rows,
+        **breakdown,
     )
 
 
 def score(root):
     panel = frozen(root)
     runs = pairs(root, panel)
-    decisions = results(root, runs)
+    decisions = results(root, panel, runs)
     trials = {}
-    for trial in TRIALS:
+    for trial in panel.trials:
         rows = {
-            case: assess(job, runs[f"{case}/{trial}"], decisions.get(f"{case}/{trial}", {}))
+            case: assess(
+                job, runs[f"{case}/{trial}"], decisions.get(f"{case}/{trial}", {}), panel.comparison
+            )
             for case, job in panel.jobs.items()
         }
-        trials[trial] = summarize(trial, rows)
+        trials[trial] = summarize(trial, rows, panel.comparison)
     eligible = panel.split == "holdout" and len(panel.jobs) >= 10
-    return dict(
+    report = dict(
         split=panel.split,
         eligible_panel=eligible,
         systems={
@@ -460,6 +539,11 @@ def score(root):
         passes=eligible and all(t["meets_rule"] for t in trials.values()),
         trials=trials,
     )
+    if panel.comparison == PILOT:
+        report["screen_passes"] = trials["matched"]["meets_rule"]
+    if panel.comparison == HOLDOUT:
+        report["pilot_sha256"] = panel.pilot_sha256
+    return report
 
 
 def main():
@@ -471,10 +555,11 @@ def main():
         sub.add_argument("root", type=Path)
         if command is freeze:
             sub.add_argument("source", type=Path)
+            sub.add_argument("--pilot", type=Path, help="Passed v10/v9 root for a v10 holdout")
         if command is record:
             sub.add_argument("case")
             sub.add_argument("trial", choices=TRIALS)
-            sub.add_argument("system", choices=SYSTEMS)
+            sub.add_argument("system", choices=SYSTEMS + PILOT)
     args = vars(parser.parse_args())
     os.umask(0o077)
     try:

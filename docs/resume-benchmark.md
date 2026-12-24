@@ -1,5 +1,142 @@
 # Paired resume benchmark
 
+## Phase 10E full-draft screen and holdout
+
+The offline CLI uses the frozen system names to select a comparison. Existing
+`shortlist` / `hermes` panels and their actual and matched trials keep the
+[phase 9A protocol](#phase-9a-paired-first-downloads). Use fresh runs for v10.
+The CLI never contacts a generator. The examples and tests below are synthetic
+and give no evidence of real interview preference.
+
+### Freeze three matched development postings
+
+Use the private storage, consent and de-identification rules below. Reserve
+the unseen holdout separately before development. Use case ID `gitlab` for
+GitLab Intermediate Backend Engineer and choose two unlike postings. The owner
+must verify the roles, check for reposts and freeze all duties independently.
+The CLI checks the ID, count and normalized text uniqueness. It cannot verify
+job identity or diversity.
+
+Save a source like this as `$P/pilot.json`. Replace the examples with the
+complete approved postings, rubrics and evidence references. Freeze the same
+exact model and `generation` settings (including provider, model parameters
+and limits) for both systems. Put each implementation revision and prompt
+hashes in its own `workflow` string. Each job has one `matched` reference for
+both systems, with the same authorized master, source selection, revisions
+and preapproved enrichment. Omit `actual`.
+
+```json
+{
+  "split": "development",
+  "systems": {
+    "v10": {"model": "demo-1", "generation": {"temperature": 0}, "workflow": "draft-r1-prompt-a", "setup_minutes": 0},
+    "v9": {"model": "demo-1", "generation": {"temperature": 0}, "workflow": "baseline-r1-prompt-b", "setup_minutes": 0}
+  },
+  "evidence": {
+    "approved": {"eligible_revisions": {"f1": "r2", "f2": "r1"}, "selected_sources": ["master-v3", "approved-v1"]}
+  },
+  "jobs": {
+    "gitlab": {
+      "posting": "Synthetic GitLab backend role. Maintain API compatibility.",
+      "expectations": "Own compatible API changes.",
+      "duties": {"api": {"essential": true, "acceptable": "Tested old clients", "counterexample": "Listed REST"}},
+      "matched": "approved"
+    },
+    "design": {
+      "posting": "Design accessible museum exhibits.",
+      "expectations": "Test exhibits with visitors.",
+      "duties": {"test": {"essential": true, "acceptable": "Ran visitor trials", "counterexample": "Attended a trial"}},
+      "matched": "approved"
+    },
+    "trainer": {
+      "posting": "Teach emergency response.",
+      "expectations": "Lead emergency drills.",
+      "duties": {"lead": {"essential": true, "acceptable": "Led drills", "counterexample": "Observed a drill"}},
+      "matched": "approved"
+    }
+  }
+}
+```
+
+Run from `backend` with PyMuPDF available to the project interpreter.
+
+```bash
+umask 077
+P="$HOME/private-resumes"
+D="$P/v10-dev-01"
+.venv/bin/python benchmark_resume.py freeze "$D" "$P/pilot.json"
+```
+
+Generate once per frozen attempt in isolated, equivalent starting states.
+Use `POST /api/jobs/{id}/tailor?mode=draft` for `v10` and the default
+`POST /api/jobs/{id}/tailor` for `v9`. Confirm the actual mode, settings and
+inputs against the private trace. Preserve the first download. For v10, read
+`validation_report_json.generation.fallback` from the initial version. Map
+both `source` and `partial` to `fallback: true` in the attempt, and JSON
+`null` to `false`. Keep the run under `v10`, record the reason privately
+and never substitute a retry or a separately generated standard version.
+Record failures even without a download. Follow [record and audit
+once](#record-and-audit-once) for every run.
+
+```bash
+# After filling each attempt and saving its first exports
+for job in gitlab design trainer; do
+  for system in v10 v9; do
+    .venv/bin/python benchmark_resume.py record "$D" "$job" matched "$system" || exit 1
+  done
+done
+# After independent audits
+.venv/bin/python benchmark_resume.py packet "$D"
+# After three blinded returns in review/matched/{1,2,3}.json
+.venv/bin/python benchmark_resume.py score "$D" > "$P/v10-dev-01-result.json"
+```
+
+Distribute only the checked contents of `review/matched/blind/` using the
+[blind ballot procedure](#blind-and-score). Every reviewable job gets three
+independent interview votes. Two or three votes win a job. Inspect
+`screen_passes`. Development always has `passes: false`.
+
+- Require at least two majority wins by v10 drafts without fallback. `wins`
+  includes all v10 majorities. `draft_wins` excludes `fallback_wins`.
+  Fallbacks remain in the denominator, audits, votes, costs and effort.
+- All three pairs must be eligible. Any failed attempt, unsupported or
+  unverified claim, private disclosure or failed Letter/A4 check on either
+  side blocks the screen. Require complete approved v10 sections, zero
+  mandatory edits and every essential duty demonstrated by v9 preserved
+  by v10. Review `lost_essential` per case. Effort and mean score differences
+  are descriptive for development.
+
+### Compare the screened workflow with Hermes
+
+Prepare `$P/holdout.json` using the [two-trial schema](#freeze-the-panel)
+with `split` set to `holdout` and at least ten fresh jobs. Replace `shortlist`
+with `v10` in `systems` and every `actual` map. Copy the screened v10 model,
+generation settings and workflow. Record Hermes' own model, settings and
+`workflow`. Supply the completed pilot directory. Freeze re-scores the
+pilot, rejects reused normalized posting text and binds the pilot report
+fingerprint (`pilot_sha256`) into every holdout attempt. Archive both roots.
+
+```bash
+H="$P/v10-holdout-01"
+.venv/bin/python benchmark_resume.py freeze "$H" "$P/holdout.json" --pilot "$D"
+# Repeat for every job, each trial and each system after its first attempt
+.venv/bin/python benchmark_resume.py record "$H" j01 actual v10
+.venv/bin/python benchmark_resume.py record "$H" j01 actual hermes
+.venv/bin/python benchmark_resume.py record "$H" j01 matched v10
+.venv/bin/python benchmark_resume.py record "$H" j01 matched hermes
+# After all records and audits, collect three returns per trial as below
+.venv/bin/python benchmark_resume.py packet "$H"
+.venv/bin/python benchmark_resume.py score "$H" > "$P/v10-holdout-01-result.json"
+```
+
+Apply the [existing holdout decision](#read-the-proposed-decision) to the
+first downloads, including fallbacks. Report draft and fallback wins
+separately. A workflow result alone cannot establish draft-only performance.
+To exercise both stages offline with generated PDFs and scripted ballots,
+run `.venv/bin/python -m pytest tests/test_benchmark_resume.py -k synthetic_v10`
+with PyMuPDF installed. If the dependency is staged separately, set
+`PYTHONPATH` to that directory before running the commands.
+
 ## Phase 9A paired first downloads
 
 Use [the offline CLI](../backend/benchmark_resume.py) from `backend`. It has no

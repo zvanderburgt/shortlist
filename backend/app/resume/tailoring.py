@@ -45,6 +45,10 @@ class VariantSummary(BaseModel):
     kind: Literal["draft", "export"]
 
 
+class HistoryEntry(VariantSummary):
+    prompt_version: str | None = None
+
+
 class VariantView(VariantSummary):
     evidence_status: Literal["current", "stale", "unknown"] = "current"
     tailoring_plan_json: dict

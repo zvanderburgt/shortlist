@@ -12,23 +12,23 @@ from app.resume.tailoring import ClaimId, Contract
 from app.resume.validator import WORD, normalize, prohibited
 from app.resume.writing import QUALIFIED, achievement_line, legacy_polish, polish, summary_safe
 
+ReviewGap = Literal[
+    "testing",
+    "operations",
+    "performance",
+    "security",
+    "collaboration",
+    "AI validation",
+    "integrations",
+    "ownership",
+    "data modeling",
+]
+
 
 class Review(Contract):
     supported_indices: list[StrictInt] = Field(max_length=21)
     promote_ids: list[ClaimId] = Field(max_length=3)
-    gaps: list[
-        Literal[
-            "testing",
-            "operations",
-            "performance",
-            "security",
-            "collaboration",
-            "AI validation",
-            "integrations",
-            "ownership",
-            "data modeling",
-        ]
-    ] = Field(max_length=9)
+    gaps: list[ReviewGap] = Field(max_length=9)
 
 
 # Generate permitted surface forms from the complete source. A subsequence

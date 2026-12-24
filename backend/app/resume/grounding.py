@@ -1,0 +1,305 @@
+"""Deterministic admission for a full draft. Meaning still needs independent review."""
+
+import re
+from collections import Counter
+from functools import cache
+
+from app.resume import pages
+from app.resume.composition import shared_action
+from app.resume.export import section
+from app.resume.writing import ACTIVITIES, Suggestion, polish, qualified_context, summary_safe
+
+# Never compress through an actor, a caveat or a change in status. In particular
+# the second sentence can qualify an apparently independent first sentence.
+_LIMIT = re.compile(
+    r"\b(?:we|our|they|their|team|jointly|together|collaborated|partnered|sole|solo|"
+    r"independently|alongside|assisting|helping|contributing|partner|paired|"
+    r"on behalf|as an?|with (?:a |the )?(?:partner|help|assistance|support|guidance)|"
+    r"shadowed|observed|mentored by|guided by|review(?:ed)? by|only|limited|excluding|except|"
+    r"prospective|potential|potentially|proposing|planning|aspiring|exploratory|"
+    r"conceptual|unsent|restricted|simulations?|"
+    r"but|however|unless|if|instead|rather|although|or|could|may|might|would|"
+    r"cannot|unable|failed|unsuccessful\w*|attempted|intended|targeted|aimed|"
+    r"unverified|unpublished|cancelled|canceled|paused|abandoned|simulated|"
+    r"mock|internal|local|personal|academic|training|trial|incomplete|drafted|"
+    r"roughly|about|around|nearly|over|under|more than|less than|fewer than)\b|"
+    r"\b(?:non|pre|un)-|\?",
+    re.I,
+)
+_PASSIVE = re.compile(r"^\w+(?: and \w+)? (?:\w+ly )?by ", re.I)
+# Measurements, ranges, dates and changes keep their complete relation. Simple
+# positive counts can move with their exact unit (e.g. '10+ suppliers').
+_FIXED = re.compile(
+    r"[%$€£~≈±−–—]|\b(?:zero|none|nil|one|two|three|four|five|six|seven|eight|"
+    r"nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|"
+    r"ninety|dozens?|hundreds?|thousands?|millions?|billions?|half|double\w*|"
+    r"triple\w*|per|since|before|after|between|until|during|daily|weekly|monthly|"
+    r"annually|yearly|years?|yrs?|months?|weeks?|days?|hours?|minutes?|seconds?|"
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|"
+    r"migrat(?:e[ds]?|ing)|mov\w*|switch\w*|replac\w*|convert\w*|transfer\w*|upgrade\w*|"
+    r"increas\w*|reduc\w*|decreas\w*|cut|saved|improved|grew|lowered|"
+    r"from(?! [1-9][\d,]*\+? )|to (?-i:[A-Z])\w*|(?:by|to|at|of|in) \d+|0|(?:19|20)\d\d)\b",
+    re.I,
+)
+_COUNT = re.compile(
+    r"(?<![\w.+-])[1-9]\d*(?:,\d{3})*\+? [a-zA-Z]+(?:[-/][a-zA-Z]+)*"
+    r"(?: (?!and |using |with |via |for |from )[a-zA-Z-]+)*\b"
+)
+# Keep product names, versions, abbreviations and punctuation-bearing languages
+# distinct. Do not case-fold or stem arbitrary words (Go, R, C#, C++, .NET).
+_TOKEN = re.compile(r"\.?\w+(?:[./-]\w+)*(?:\+\+?|#)?|[^\s,():]")
+_GLUE = set("a an the and of for across with using in on via through".split())
+_ENVIRONMENTS = {"dev", "development", "test", "testing", "prod", "production", "live"}
+_BENEFICIARY = re.compile(r"\bfor ([A-Z][\w.#/+-]*)")
+_SYNONYM = {
+    "developed": "built",
+    "created": "built",
+    "utilized": "used",
+    "cut": "reduced",
+    "lowered": "reduced",
+    "authored": "wrote",
+    "administered": "managed",
+    "examined": "reviewed",
+}
+_GERUND = {v: k.lower() for k, v in ACTIVITIES.items()}
+_GERUND.update(creating="created", writing="wrote", deploying="deployed", using="used")
+_VERB = r"(?:[a-z]+ed|built|wrote|ran|led|cut|grew|drove|made|sent|set)"
+_ACTION_BREAK = re.compile(rf"[.;] +|(?:, (?:and )?| and )(?={_VERB} )", re.I)
+# A list can contain participles that look like a second action. Only let
+# these start a separate assertion after a sentence or clause boundary.
+_AMBIGUOUS = re.compile(
+    r"(?:automated|scheduled|managed|hosted|distributed|encrypted|integrated|"
+    r"configured|stored|embedded|generated|approved|deployed) ",
+    re.I,
+)
+_PURPOSE = re.compile(r" (?:for|to) ")
+_BOUNDARY = re.compile(r"[.;] +|,? and ")
+_OBJECT_END = re.compile(
+    r"(?:[,;:] | (?:and|to|from|for|in|of|on|via|by|using|with|through|across|"
+    r"that|which|while|before|after|ingesting|serving|handling|supporting|including) )"
+)
+
+
+def _limited(text):
+    return qualified_context(text) or bool(_LIMIT.search(text))
+
+
+def _clean(text):
+    return " ".join(text.removesuffix(".").replace(", and ", " and ").split())
+
+
+def _action(text, summary=False):
+    verb, _, body = text.partition(" ")
+    verb = verb.lower()
+    if summary:
+        verb = _GERUND.get(verb, verb)
+    return _SYNONYM.get(verb, verb), body
+
+
+def _expand(body):
+    # Expand an environment list as a unit. A bare 'Dev' needn't be an environment.
+    return re.sub(r"\bdev/test/prod\b", "development, test and production", body, flags=re.I)
+
+
+def _terms(body):
+    return [t for t in _TOKEN.findall(body) if t not in _GLUE]
+
+
+def _counts(text):
+    if re.search(r"\d", _COUNT.sub("", text)):
+        return None
+    return _COUNT.findall(text)
+
+
+def _context(body):
+    """Keep status and named beneficiaries separate from implementation tools."""
+    environments = [t for t in _TOKEN.findall(body.lower()) if t in _ENVIRONMENTS]
+    return environments, _BENEFICIARY.findall(body)
+
+
+def _object(body):
+    # Bind the verb to the direct object, not a noun from a purpose or tool phrase.
+    head = _OBJECT_END.split(body, 1)[0].removesuffix(" administration")
+    return _terms(head)
+
+
+def _matches(proposal, evidence, summary):
+    """Compare one action at a time, never a bag of words from a whole record."""
+    verb, body = _action(evidence)
+    action, edited = _action(proposal, summary)
+    if not body or not edited or action != verb:
+        return False
+    if body == edited:
+        return True
+    if _FIXED.search(evidence) or _FIXED.search(proposal):
+        return False
+    body, edited = _expand(body), _expand(edited)
+    counts = _counts(body)
+    if counts is None or counts != _counts(edited) or _context(body) != _context(edited):
+        return False
+    # A technology mentioned inside a purpose is not evidence of how the
+    # candidate implemented the primary object ("APIs for tools in Python").
+    main, *purpose = _PURPOSE.split(body, 1)
+    if purpose:
+        new_main, *new_purpose = _PURPOSE.split(edited, 1)
+        if not Counter(_terms(new_main)) <= Counter(_terms(main)):
+            return False
+        if new_purpose and not Counter(_terms(new_purpose[0])) <= Counter(_terms(purpose[0])):
+            return False
+    # A rephrasing can move a modifier or drop a detail, but cannot introduce
+    # an unsupported entity, double a tool, or replace the object of the action.
+    original, changed = _object(body), _object(edited)
+    return bool(
+        original and original[-1] in changed and Counter(_terms(edited)) <= Counter(_terms(body))
+    )
+
+
+def _actions(text):
+    # Split coordinated actions only after an object. "Designed and built X"
+    # supplies two verbs for X, "Designed X and built Y" does not.
+    start = 0
+    for boundary in _ACTION_BREAK.finditer(text):
+        if boundary[0][0] not in ".;" and _AMBIGUOUS.match(text, boundary.end()):
+            continue
+        part = text[start : boundary.start()]
+        if " " in part:
+            yield part
+            start = boundary.end()
+    yield text[start:]
+
+
+def _supports_action(clause, part, summary, nouns):
+    if not re.match(rf"^{_VERB} ", part, re.I) or _PASSIVE.match(part):
+        return False
+    pair = re.match(rf"^({_VERB}) and ({_VERB}) (.+)$", part, re.I)
+    if pair:
+        first, second, obj = pair.groups()
+        return any(
+            _matches(clause, evidence, summary)
+            for evidence in (f"{first} {obj}", f"{second} {obj}", part)
+        )
+    if _matches(clause, part, summary):
+        return True
+    # An activity can also support a noun phrase in a summary ("experience
+    # with Python APIs"). Do not generalize goals or measured outcomes this way.
+    verb = part.partition(" ")[0]
+    return (
+        nouns
+        and verb.capitalize() in ACTIVITIES
+        and not _FIXED.search(part)
+        and _matches(f"{verb} {clause}", part, False)
+    )
+
+
+def _claim(proposal, source, summary, nouns):
+    source, proposal = _clean(polish(source)), _clean(proposal)
+    if not source or not proposal or (summary and _PASSIVE.match(source)):
+        return False
+    if source == proposal or (source[0].lower() + source[1:]) == proposal:
+        return True
+    if _limited(source) or _limited(proposal) or _PASSIVE.match(source):
+        return False
+    # Never promote an attributed action or a goal to the candidate's own verb.
+    if not re.match(rf"^{_VERB} ", source, re.I):
+        return False
+    # Consume a source action only once. The next assertion must match a later one.
+    parts = _actions(source)
+    return all(
+        any(_supports_action(clause, part, summary, nouns) for part in parts)
+        for clause in _actions(proposal)
+    )
+
+
+def _title(row):
+    role = row["originals"][-1]
+    if role.get("category") == "role" and role.get("kind") == "heading":
+        return role["claim_text"].partition(" · ")[0]
+    return None
+
+
+def _summary_body(text, records):
+    title = _title(records[0])
+    if title and text.lower().startswith(title.lower() + " "):
+        if any(_title(r) != title for r in records[1:]):
+            return "", False
+        text = text[len(title) + 1 :]
+        prefix = re.match(r"(?:who|focused on|with experience(?: in)?|experienced in) ", text)
+        if not prefix:
+            return "", False
+        return text[prefix.end() :], prefix[0].endswith((" in ", " on "))
+    return re.sub(r"^Experience (?:in |with )?", "", text), text.startswith(
+        ("Experience in ", "Experience with ")
+    )
+
+
+def _bound(text, sources, summary, nouns):
+    # Match whole clauses before splitting at 'and' so tool lists can contain
+    # internal conjunctions. Each citation must account for its own assertion.
+    @cache
+    def match(index, start):
+        if index == len(sources) - 1:
+            return _claim(text[start:], sources[index], summary, nouns)
+        for split in _BOUNDARY.finditer(text, start):
+            if "and" in split[0] and _limited(sources[index]):
+                continue
+            if _claim(text[start : split.start()], sources[index], summary, nouns) and match(
+                index + 1, split.end()
+            ):
+                return True
+        return False
+
+    return match(0, 0)
+
+
+def safe(item: Suggestion, rows: dict) -> bool:
+    """Use only the cited public records. The caller also checks visibility and bans."""
+    keys, text = item.source_ids, item.text
+    if (
+        len(set(keys)) != len(keys)
+        or not set(keys) <= rows.keys()
+        or not text.isprintable()
+        or any(c in text for c in "<>@[]")
+        or not re.search(r"\w", text)
+    ):
+        return False
+    records = [rows[k] for k in keys]
+    if any(section(r) == "skill" for r in records):
+        return pages.valid_skill_edit(item, rows)
+    # Older standalone profile claims predate structured headings and bullets.
+    if any(r["originals"][0].get("kind") not in (None, "bullet") for r in records):
+        return False
+    sources = [r["originals"][0]["claim_text"] for r in records]
+    summary = item.kind == "summary"
+    nouns = False
+    if summary:
+        if any(
+            section(r) not in ("experience", "highlights", "summary")
+            or not summary_safe(r)
+            or _limited(r["originals"][0].get("employer_or_context") or "")
+            or any(_limited(p["claim_text"]) for p in r["originals"][1:])
+            for r in records
+        ):
+            return False
+        text, nouns = _summary_body(text, records)
+        if not text:
+            return False
+    elif len(keys) > 1:
+        # A legacy context such as an employer name can't prove two facts
+        # belong to the same project. Require an actual shared heading.
+        if (
+            len(records[0]["originals"]) < 2
+            or not records[0].get("supports")
+            or any(
+                section(r) != "experience"
+                or r["group"] != records[0]["group"]
+                or r.get("supports") != records[0]["supports"]
+                for r in records
+            )
+        ):
+            return False
+        if not any(map(_limited, sources)) and shared_action(text.removesuffix("."), records):
+            return True
+    elif section(records[0]) not in ("experience", "highlights"):
+        return False
+    return _bound(text, sources, summary, nouns)

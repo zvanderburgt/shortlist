@@ -218,6 +218,7 @@ export interface JobDetail extends Job {
   extracted_json: Record<string, unknown>;
 }
 export interface Summary {
+  prompt_version?: string | null;
   id: string;
   job_id: string;
   kind: "draft" | "export";
@@ -237,6 +238,7 @@ export interface Bullet {
 export interface Variant extends Summary {
   evidence_status?: "current" | "stale" | "unknown";
   tailoring_plan_json?: {
+    prompt_version?: string;
     selected_claim_ids?: string[];
     parent_id?: string | null;
   };
@@ -269,6 +271,11 @@ export interface Variant extends Summary {
     summary_source?: string | null;
     question_focus?: Record<string, string>;
     generation?: {
+      mode?: "draft";
+      fallback?: "source" | "partial" | null;
+      master_chars?: number;
+      job_chars?: number;
+      brief_chars?: number;
       unapproved?: number;
       restricted?: number;
       outcomes?: Record<string, number>;

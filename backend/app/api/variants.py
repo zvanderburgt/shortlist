@@ -1,8 +1,8 @@
 """Verified selections, reviewed wording and append-only resume exports."""
 
-import json
 import uuid
 from time import monotonic
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select
@@ -25,7 +25,17 @@ from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
 from app.prompts.loader import load_prompt
-from app.resume import editor, generation, pages, responsibilities, revisions
+from app.resume import (
+    dossier,
+    draft_layout,
+    drafting,
+    editor,
+    generation,
+    grounding,
+    pages,
+    responsibilities,
+    revisions,
+)
 from app.resume.assembly import (
     PRINT_LIMIT,
     Revision,
@@ -41,10 +51,11 @@ from app.resume.assembly import (
 )
 from app.resume.composition import Review, admissible, optional_excerpt, rewritten
 from app.resume.constraints import banned_facts
+from app.resume.dossier import safe_json
 from app.resume.experience import ancestry, evidence, limits, resolved
 from app.resume.export import render, section
 from app.resume.schemas import ContactHeaderSchema
-from app.resume.tailoring import VariantSummary, VariantView
+from app.resume.tailoring import HistoryEntry, VariantView
 from app.resume.validator import prohibited
 from app.resume.writing import (
     FollowUp,
@@ -81,10 +92,6 @@ async def append_variant(db: AsyncSession, variant: ResumeVariant) -> ResumeVari
     db.add(variant)
     await db.commit()
     return variant
-
-
-def safe_json(value) -> str:
-    return json.dumps(value).replace("<", r"\u003c").replace(">", r"\u003e")
 
 
 def posting(job, names, banned):
@@ -201,7 +208,7 @@ async def save_export(
     suggestions=(),
     follow_ups=(),
     approved=(),
-    outbound=None,
+    sent_ids=None,
     reviewed=(),
     audit=None,
     plan=None,
@@ -268,16 +275,17 @@ async def save_export(
     wording = []
     accepted = []
     summary = None
-    initial = outbound is not None
+    initial = sent_ids is not None
+    full_draft = prompt_version == "v10"
     diagnostics = {}
     if initial:
         model_ids = selected
-        sent = {item["id"] for item in outbound}
+        sent = set(sent_ids)
         if not sent <= unchanged:
             raise HTTPException(409, "Evidence changed. Build the resume again.")
         diagnostics = {"sent": len(sent), "ranked": len(model_ids), "proposed": len(suggestions)}
         suggestions = [s for s in suggestions if set(s.source_ids) <= set(model_ids)]
-        local = list(editor.local_edits(current, model_ids))
+        local = [] if full_draft else list(editor.local_edits(current, model_ids))
         suggestions.extend(local)
         diagnostics["local"] = len(local)
         # Keep vetoed evidence in its original wording. Local polish, optional
@@ -307,13 +315,16 @@ async def save_export(
         # Legacy skills-only headlines remain replayable on older exports.
         if (
             initial
+            and not full_draft
             and suggestion.kind == "summary"
             and len(keys) == 2
             and automatic(suggestion, current)
         ):
             generation.mark(rows, keys, "filtered")
             continue
-        if (
+        if full_draft:
+            valid = checked and grounding.safe(suggestion, current)
+        elif (
             not initial
             and suggestion.kind == "bullet"
             and all(section(current[k]) == "skill" for k in keys)
@@ -325,7 +336,7 @@ async def save_export(
             if initial:
                 generation.mark(rows, keys, "filtered")
             continue
-        if initial and len(wording) >= 21:
+        if initial and not full_draft and len(wording) >= 21:
             continue
         targets.update(occupied)
         if checked:
@@ -339,21 +350,33 @@ async def save_export(
         )
 
     if initial:
-        auto = [
-            i
-            for i, item in enumerate(wording)
-            if i in verified or automatic(Suggestion.model_validate(item), current)
-        ]
         try:
-            selected, _, fitted, omissions, active, options = pages.choose(
-                model_ids,
-                {k: r for k, r in rows.items() if k in unchanged},
-                [wording[i] for i in auto],
-                header,
-                {**(job.extracted_json or {}), "description_plain": job_data["description_plain"]},
-                aliases,
-                allowed=allowed,
-            )
+            if full_draft:
+                # Refit after vetoes. Only the reviewed page's sources and
+                # exact approved wording may survive into the saved version.
+                selected, _, active, omissions = draft_layout.fit(model_ids, rows, wording, header)
+                fitted = rows
+                omissions.update(
+                    {k: row["omission"] for k, row in rows.items() if row.get("omission")}
+                )
+                options = {"page_options": 1}
+            else:
+                selected, _, fitted, omissions, active, options = pages.choose(
+                    model_ids,
+                    {k: r for k, r in rows.items() if k in unchanged},
+                    [
+                        item
+                        for i, item in enumerate(wording)
+                        if i in verified or automatic(Suggestion.model_validate(item), current)
+                    ],
+                    header,
+                    {
+                        **(job.extracted_json or {}),
+                        "description_plain": job_data["description_plain"],
+                    },
+                    aliases,
+                    allowed=allowed,
+                )
             before = len(wording)
             accepted = editor.active_indices(wording, active, current, allowed)
             diagnostics["local"] += len(wording) - before
@@ -403,6 +426,17 @@ async def save_export(
         summary = None
         accepted = [i for i in accepted if wording[i]["kind"] != "summary"]
     output = list(display.values())
+    if initial and full_draft:
+        if print_height(output, header, summary) > PRINT_LIMIT:
+            raise HTTPException(409, "The verified draft no longer fits. Try the standard build.")
+        diagnostics["fallback"] = (
+            "source"
+            if not accepted and diagnostics["composed"]
+            else "partial"
+            if diagnostics["locally_filtered"]
+            or diagnostics["supported"] < diagnostics["composed"] - diagnostics["before_review_cut"]
+            else None
+        )
     if initial:
         diagnostics["estimated_points"] = round(print_height(output, header, summary))
         diagnostics["limit_points"] = round(PRINT_LIMIT)
@@ -479,6 +513,7 @@ async def tailor(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(configured),
     client: OpenAICompatClient = Depends(get_llm_client),
+    mode: Literal["standard", "draft"] = "standard",
 ):
     started = monotonic()
     uid = user.id
@@ -491,33 +526,42 @@ async def tailor(
         raise HTTPException(
             409, "Review your default contact details in Job Preferences before building."
         )
-    score = assessment(job.extracted_json or {}, aliases, rows.values())
     job_data = posting(job, names, banned)
     requirements = job.extracted_json or {}
     plan = plan_for(job_data["description_plain"], requirements, rows, aliases, names, banned)
-    skills = [
-        skill
-        for field in ("required_skills", "preferred_skills")
-        for skill in requirements.get(field) or []
-        if isinstance(skill, str)
-    ]
-    focus = " ".join(skills) or job_data["description_plain"]
-    outbound = candidates(
-        rows, score, job_data["title"] + " " + focus, title_text=job_data["title"]
-    )
-    if not any(item["section"] == "experience" for item in outbound):
+    header = ContactHeaderSchema.model_validate(contacts.get(default, {}))
+    if mode == "draft":
+        master, sent_ids = dossier.master(rows)
+        brief = dossier.trim_job(job_data)
+        prompt = load_prompt("tailor_resume", "v10")
+        messages = prompt.render_messages(
+            job=safe_json(brief), master=master, budget=drafting.budget(rows, header)
+        )
+    else:
+        score = assessment(requirements, aliases, rows.values())
+        skills = [
+            skill
+            for field in ("required_skills", "preferred_skills")
+            for skill in requirements.get(field) or []
+            if isinstance(skill, str)
+        ]
+        focus = " ".join(skills) or job_data["description_plain"]
+        outbound = candidates(
+            rows, score, job_data["title"] + " " + focus, title_text=job_data["title"]
+        )
+        sent_ids = [item["id"] for item in outbound]
+        prompt = load_prompt("tailor_resume", "v9")
+        messages = prompt.render_messages(
+            job=safe_json(job_data),
+            claims=safe_json(outbound),
+            budget=round(PRINT_LIMIT - print_height([], header)),
+        )
+    if not any(section(rows[k]) == "experience" for k in sent_ids):
         raise HTTPException(
             409,
             "Confirm an experience bullet and its headings in Experience. "
             "Check your source selection and remove contact details from bullets.",
         )
-    header = ContactHeaderSchema.model_validate(contacts.get(default, {}))
-    prompt = load_prompt("tailor_resume", "v9")
-    messages = prompt.render_messages(
-        job=safe_json(job_data),
-        claims=safe_json(outbound),
-        budget=round(PRINT_LIMIT - print_height([], header)),
-    )
 
     # Snapshot values, not ORM objects refreshed in place during consent checks.
     permissions = authorization(rows, memory, names, banned)
@@ -574,7 +618,7 @@ async def tailor(
             slot="deep",
             task_type=prompt.task_type,
             messages=messages,
-            response_schema=Selection,
+            response_schema=drafting.Draft if mode == "draft" else Selection,
             still_allowed=still_allowed,
             model=model,
             prompt_version=prompt.version,
@@ -586,6 +630,61 @@ async def tailor(
         if exc.error_code == "evidence_changed":
             raise HTTPException(409, "Evidence changed. Build the resume again.") from exc
         raise HTTPException(502, f"Tailoring failed ({exc.error_code}).") from exc
+    if mode == "draft":
+        audit = {
+            "inputs": frozen,
+            "passes": {"writer": generation.usage(result, prompt)},
+            "mode": "draft",
+            "master_chars": len(master),
+            "job_chars": len(job_data["description_plain"]),
+            "brief_chars": len(brief["description_plain"]),
+        }
+        try:
+            ids, page, edits, omissions = drafting.prepare(
+                result.parsed,
+                rows,
+                sent_ids,
+                header,
+                lambda item: editor.visible(item, memory, names, banned),
+                audit,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        for key, reason in omissions.items():
+            rows[key]["omission"] = reason
+        try:
+            reviewed = await drafting.verify(
+                client=client,
+                uid=uid,
+                model=model,
+                still_allowed=still_allowed,
+                job_json=safe_json(brief),
+                page=page,
+                edits=edits,
+                rows=rows,
+                audit=audit,
+            )
+        except LLMError as exc:
+            raise HTTPException(409, "Evidence changed. Build the resume again.") from exc
+        return await save_export(
+            db,
+            uid,
+            job_id,
+            rows,
+            ids,
+            default,
+            prompt.prompt_hash,
+            prompt_version=prompt.version,
+            sent_ids=sent_ids,
+            reviewed=reviewed,
+            audit=audit,
+            plan=plan,
+            permissions=permissions,
+            provider_revision=provider_revision,
+            started=started,
+            follow_ups=[q for q in result.parsed.follow_ups if q.source_id in ids],
+        )
+
     ids = result.parsed.selected_claim_ids
     if not set(ids) <= {item["id"] for item in outbound}:
         raise HTTPException(409, "The model selected unavailable evidence. Retry the build.")
@@ -715,7 +814,7 @@ async def tailor(
         prompt.prompt_hash,
         prompt_version=prompt.version,
         suggestions=[*result.parsed.suggestions, *excerpts],
-        outbound=outbound,
+        sent_ids=sent_ids,
         reviewed=reviewed,
         rejected=[item for item in draft if item not in reviewed],
         audit=audit,
@@ -727,7 +826,7 @@ async def tailor(
     )
 
 
-@router.get("/jobs/{job_id}/variants", response_model=list[VariantSummary])
+@router.get("/jobs/{job_id}/variants", response_model=list[HistoryEntry])
 async def history(
     job_id: uuid.UUID, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
 ):
@@ -742,6 +841,7 @@ async def history(
             ResumeVariant.created_at,
             ResumeVariant.gap_flags_json,
             ResumeVariant.tailoring_plan_json["kind"].as_string().label("kind"),
+            ResumeVariant.tailoring_plan_json["prompt_version"].as_string().label("prompt_version"),
         )
         .where(ResumeVariant.job_id == job_id, ResumeVariant.user_id == user.id)
         .order_by(ResumeVariant.version_num.desc())
@@ -790,7 +890,7 @@ async def export_variant(
     db: AsyncSession = Depends(get_db),
 ):
     version = previous.tailoring_plan_json.get("prompt_version")
-    if version not in ("v4", "v5", "v6", "v7", "v8", "v9"):
+    if version not in ("v4", "v5", "v6", "v7", "v8", "v9", "v10"):
         raise HTTPException(409, "Build a new resume to edit this selection.")
     rows = {r["id"]: r for r in previous.validation_report_json["choices"]}
     return await save_export(

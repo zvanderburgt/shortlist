@@ -1,3 +1,4 @@
+import { tailorPath } from "./ResumeMode";
 import { DeliveryHistory, MorningDigest } from "./Digest";
 import { DiscoveryRuns } from "./Discovery";
 import { Inbox } from "./Inbox";
@@ -579,7 +580,7 @@ export function App() {
                   data={data}
                   patch={patch}
                   run={run}
-                  tailor={async (id, build) => {
+                  tailor={async (id, build, fullDraft) => {
                     if (
                       build &&
                       draftJobs.includes(id) &&
@@ -593,7 +594,7 @@ export function App() {
                       setBuilding(id);
                       try {
                         const result = await api<Variant>(
-                          "/jobs/" + id + "/tailor",
+                          tailorPath(id, fullDraft),
                           {},
                         );
                         setBuilt(result);

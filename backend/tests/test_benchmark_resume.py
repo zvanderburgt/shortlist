@@ -31,15 +31,48 @@ def panel(n=1):
     )
 
 
+def pilot_panel():
+    data = panel(3)
+    data["split"] = "development"
+    data["systems"] = {
+        s: dict(model="demo-1", generation={"temperature": 0}, setup_minutes=i, workflow=s + "-r1")
+        for i, s in enumerate(("v9", "v10"))
+    }
+    jobs = {}
+    for job, (case, posting) in zip(
+        data["jobs"].values(),
+        [
+            ("gitlab", "Synthetic GitLab backend engineer"),
+            ("design", "Design museum exhibits"),
+            ("trainer", "Teach safety drills"),
+        ],
+        strict=True,
+    ):
+        job.pop("actual")
+        jobs[case] = dict(job, posting=posting)
+    return dict(data, jobs=jobs)
+
+
+def holdout_panel(n=10):
+    data = panel(n)
+    settings = data["systems"]
+    settings.pop("shortlist")
+    settings["v10"] = pilot_panel()["systems"]["v10"]
+    settings["hermes"]["workflow"] = "hermes-r1"
+    for job in data["jobs"].values():
+        job["actual"] = {"v10": "full", "hermes": "basic"}
+    return data
+
+
 def update(path, **values):
     path.write_text(json.dumps(bench.load(path) | values))
 
 
-def start(tmp_path, data):
+def start(tmp_path, data, pilot=None):
     root = tmp_path / "cases"
     source = tmp_path / "source.json"
     bench.save(source, data)
-    bench.freeze(root, source)
+    bench.freeze(root, source, pilot=pilot)
     return root
 
 
@@ -59,7 +92,9 @@ def attempt(folder, failure=None):
             (folder / name).write_bytes(b"%PDF-placeholder")
 
 
-def complete(tmp_path, monkeypatch, n=1, failures=(), *, data=None, exports=None):
+def complete(
+    tmp_path, monkeypatch, n=1, failures=(), *, data=None, exports=None, pilot=None, fallbacks=()
+):
     def fake_flatten(src, dest, *, text_target=None):
         dest.write_bytes(src.read_bytes())
         if text_target:
@@ -68,11 +103,14 @@ def complete(tmp_path, monkeypatch, n=1, failures=(), *, data=None, exports=None
     if not exports:
         monkeypatch.setattr(bench, "flatten", fake_flatten)
     data = data or panel(n)
-    root = start(tmp_path, data)
-    for case, trial, system in product(data["jobs"], bench.TRIALS, bench.SYSTEMS):
+    root = start(tmp_path, data, pilot)
+    frozen = bench.frozen(root)
+    for case, trial, system in product(data["jobs"], frozen.trials, frozen.comparison):
         folder = root / case / trial / system
         failed = (case, trial, system) in failures
         attempt(folder, "timeout" if failed else None)
+        if (case, trial, system) in fallbacks:
+            update(folder / "attempt.json", fallback=True)
         if exports and not failed:
             exports(folder)
         bench.record(root, case, trial, system)
@@ -91,11 +129,12 @@ def complete(tmp_path, monkeypatch, n=1, failures=(), *, data=None, exports=None
     return root
 
 
-def review(root):
+def review(root, *, pilot_wins=2):
     bench.packet(root)
     folder = root / "review"
     key = bench.load(folder / "key.json")["key"]
-    for trial in bench.TRIALS:
+    frozen = bench.frozen(root)
+    for trial in frozen.trials:
         packet = folder / trial
         for i in range(3):
             ballot = bench.load(packet / "blind/ballot.json")
@@ -106,10 +145,13 @@ def review(root):
                 labels = key[token]
                 case, comparison = labels["pair"].split("/")
                 assert comparison == trial
-                a, b = sorted("AB", key=lambda label: labels[label] != "shortlist")
-                vote["interview"] = (
-                    [a, a, b] if trial == "actual" and int(case[3:]) < 8 else [a, b, "tie"]
-                )[i]
+                candidate = frozen.comparison[0]
+                a, b = sorted("AB", key=lambda label: labels[label] != candidate)
+                if frozen.comparison == bench.PILOT:
+                    win = case in ("gitlab", "design", "trainer")[:pilot_wins]
+                else:
+                    win = trial == "actual" and int(case[3:]) < 8
+                vote["interview"] = ([a, a, b] if win else [a, b, "tie"])[i]
                 vote[b] = dict(relevance=2, ownership=1, credibility=1, readability=2)
                 vote[a] = dict(
                     vote[b], relevance=3 if trial == "actual" and int(case[3:]) < 5 else 2
@@ -442,3 +484,208 @@ def test_no_private_text_fallback_on_unreadable_letter(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="No visible selectable text"):
         bench.packet(root)
     assert not (root / "review").exists()
+
+
+def test_9h_bindings_without_version_fields_are_unchanged(tmp_path):
+    data = panel()
+    root = start(tmp_path, data)
+    stored = bench.load(root / "panel.json")
+    assert stored.keys() == data.keys() | {"freeze_id"}
+    assert stored["systems"] == data["systems"]
+    attempt = bench.load(root / "job0/actual/shortlist/attempt.json")
+    assert attempt["panel_sha256"] == bench.fingerprint(stored)
+    assert attempt["settings_sha256"] == bench.fingerprint(stored["systems"]["shortlist"])
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        (lambda p: p.update(split="holdout"), "three development"),
+        (lambda p: p["jobs"].pop("trainer"), "three development"),
+        (lambda p: p["jobs"].update(other=p["jobs"].pop("gitlab")), "gitlab"),
+        (lambda p: p["jobs"]["design"].update(actual={"v9": "full"}), "matched only"),
+        (lambda p: p["systems"].pop("v9"), "Expected"),
+        (lambda p: p["systems"]["v9"].update(model="different"), "same model"),
+        (lambda p: p["systems"]["v10"].update(generation={"temperature": False}), "settings"),
+        (lambda p: p["systems"]["v10"].pop("workflow"), "workflow"),
+    ],
+)
+def test_pilot_freeze_constraints(tmp_path, change, error):
+    data = pilot_panel()
+    change(data)
+    with pytest.raises(ValueError, match=error):
+        start(tmp_path, data)
+    assert not (tmp_path / "cases").exists()
+
+
+def test_pilot_binding_and_ballots(tmp_path, monkeypatch):
+    root = complete(tmp_path, monkeypatch, data=pilot_panel())
+    case = root / "gitlab"
+    assert not (case / "actual").exists()
+    with pytest.raises(ValueError, match="Unknown run"):
+        bench.record(root, "gitlab", "actual", "v10")
+    with pytest.raises(ValueError, match="Unknown run"):
+        bench.record(root, "gitlab", "matched", "shortlist")
+    matched = case / "matched"
+    first, second = [matched / s / "attempt.json" for s in ("v10", "v9")]
+    original = first.read_bytes()
+    first.write_bytes(second.read_bytes())
+    with pytest.raises(ValueError, match="binding mismatch"):
+        bench.packet(root)
+    first.write_bytes(original)
+    folder = review(root)
+    assert not (folder / "actual").exists()
+    ballot = folder / "matched/3.json"
+    assert len(bench.load(ballot)["votes"]) == 3
+    update(ballot, reviewer="judge1")
+    with pytest.raises(ValueError, match="distinct"):
+        bench.score(root)
+    update(ballot, reviewer="judge2", votes={})
+    with pytest.raises(ValueError, match="Incomplete"):
+        bench.score(root)
+
+
+@pytest.mark.parametrize(
+    ("system", "audit", "issue"),
+    [
+        ("v10", dict(private_disclosure=True), "v10.private_disclosure"),
+        ("v9", dict(unverified=1), "v9.unverified"),
+        ("v10", dict(unsupported=1), "v10.unsupported"),
+        ("v10", dict(letter_ok=False), "letter_ok"),
+        ("v9", dict(a4_ok=False), "v9.a4_ok"),
+        ("v10", dict(duties={"lead": "mentioned", "assist": "demonstrated"}), "coverage"),
+    ],
+)
+def test_pilot_two_other_wins_cannot_hide_issues(tmp_path, monkeypatch, system, audit, issue):
+    root = complete(tmp_path, monkeypatch, data=pilot_panel())
+    update(root / "trainer/matched" / system / "audit.json", **audit)
+    review(root)
+    report = bench.score(root)
+    trial = report["trials"]["matched"]
+    assert trial["draft_wins"] == 2
+    assert issue in trial["cases"]["trainer"]["issues"]
+    assert not report["screen_passes"]
+
+
+@pytest.mark.parametrize(
+    ("wins", "fallbacks", "failures", "expected"),
+    [
+        (1, [], [], False),
+        (2, [("design", "matched", "v10")], [], False),
+        (3, [("design", "matched", "v10")], [], True),
+        (2, [], [("trainer", "matched", "v10")], False),
+    ],
+)
+def test_pilot_draft_wins(tmp_path, monkeypatch, wins, fallbacks, failures, expected):
+    root = complete(
+        tmp_path, monkeypatch, data=pilot_panel(), fallbacks=fallbacks, failures=failures
+    )
+    review(root, pilot_wins=wins)
+    report = bench.score(root)
+    trial = report["trials"]["matched"]
+    assert trial["draft_wins"] == wins - len(fallbacks)
+    assert trial["fallback_wins"] == trial["fallbacks"]["v10"] == len(fallbacks)
+    assert trial["failures"]["v10"] == len(failures)
+    assert report["screen_passes"] is expected
+    assert not report["passes"] and not report["eligible_panel"]
+    if not expected:
+        source = tmp_path / "holdout.json"
+        bench.save(source, holdout_panel())
+        with pytest.raises(ValueError, match="Pilot did not pass"):
+            bench.freeze(tmp_path / "holdout", source, pilot=root)
+
+
+def test_holdout_requires_screened_workflow_and_fresh_jobs(tmp_path, monkeypatch):
+    pilot = complete(tmp_path, monkeypatch, data=pilot_panel())
+    review(pilot)
+    root, source = tmp_path / "holdout", tmp_path / "holdout.json"
+    bench.save(source, holdout_panel(9))
+    with pytest.raises(ValueError, match="ten holdout"):
+        bench.freeze(root, source, pilot=pilot)
+    data = holdout_panel()
+    update(source, **data)
+    with pytest.raises(ValueError, match="--pilot"):
+        bench.freeze(root, source)
+    data["systems"]["v10"]["workflow"] = "new-writer"
+    update(source, **data)
+    with pytest.raises(ValueError, match="screened v10"):
+        bench.freeze(root, source, pilot=pilot)
+    data = holdout_panel()
+    data["jobs"]["job0"]["posting"] = " DESIGN   museum EXHIBITS "
+    update(source, **data)
+    with pytest.raises(ValueError, match="reused"):
+        bench.freeze(root, source, pilot=pilot)
+    update(source, **holdout_panel())
+    update(pilot / "gitlab/matched/v10/audit.json", letter_ok=False)
+    with pytest.raises(ValueError, match="audits changed"):
+        bench.freeze(root, source, pilot=pilot)
+    assert not root.exists()
+
+
+def test_v10_holdout_keeps_first_downloads_and_effort_gate(tmp_path, monkeypatch):
+    pilot = complete(tmp_path, monkeypatch, data=pilot_panel())
+    review(pilot)
+    other = tmp_path / "fresh"
+    other.mkdir()
+    root = complete(
+        other,
+        monkeypatch,
+        data=holdout_panel(),
+        pilot=pilot,
+        fallbacks=[("job0", "actual", "v10")],
+    )
+    review(root)
+    report = bench.score(root)
+    actual = report["trials"]["actual"]
+    assert report["passes"]
+    assert (actual["wins"], actual["draft_wins"], actual["fallback_wins"]) == (8, 7, 1)
+    runs = actual["cases"]["job0"]["runs"]
+    runs["v10"]["active_minutes"] += 1
+    row = bench.assess(bench.frozen(root).jobs["job0"], runs, {}, bench.HOLDOUT)
+    assert "effort" in row["issues"]
+
+
+def test_synthetic_v10_pilot_then_hermes_with_real_pdfs(tmp_path, monkeypatch):
+    pdf = pytest.importorskip("pymupdf")
+
+    def exports(folder):
+        (folder / "resume.txt").write_text(f"Private export by {folder.name}")
+        for size in ("letter", "a4"):
+            with pdf.open() as doc:
+                width, height = pdf.paper_size(size)
+                doc.new_page(width=width, height=height).insert_text((40, 60), "Ran a drill")
+                doc.set_metadata({"author": folder.name})
+                doc.save(folder / f"{size}.pdf")
+
+    pilot = complete(tmp_path, monkeypatch, data=pilot_panel(), exports=exports)
+    folder = review(pilot)
+    screen = bench.score(pilot)
+    assert screen["screen_passes"] and not screen["passes"]
+    assert list(screen["trials"]) == ["matched"]
+    trial = screen["trials"]["matched"]
+    assert trial["draft_wins"] == 2 and trial["ties"] == 1 and trial["reviewed_pairs"] == 3
+    for row in trial["cases"].values():
+        assert len({r["evidence_sha256"] for r in row["runs"].values()}) == 1
+    for pair in (folder / "matched/blind").glob("*/"):
+        for label in "AB":
+            assert (pair / f"{label}.txt").read_text() == "Ran a drill\n"
+            for size in ("letter", "a4"):
+                with pdf.open(pair / f"{label}-{size}.pdf") as blind:
+                    assert not blind.metadata.get("author")
+                    assert not blind[0].get_text()
+                    assert blind[0].get_images()
+
+    other = tmp_path / "fresh"
+    other.mkdir()
+    root = complete(other, monkeypatch, data=holdout_panel(), exports=exports, pilot=pilot)
+    review(root)
+    result = bench.score(root)
+    assert result["pilot_sha256"] == bench.fingerprint(screen)
+    assert result["passes"] and result["eligible_panel"]
+    actual, matched = result["trials"].values()
+    assert actual["draft_wins"] == 8 and actual["reviewed_mean_advantage"] == 0.5
+    assert matched["ties"] == 10 and matched["meets_rule"]
+    for trial in (actual, matched):
+        runs = trial["cases"]["job0"]["runs"]
+        assert set(runs) == {"v10", "hermes"}
+        assert len({r["evidence_sha256"] for r in runs.values()}) == (1 if trial is matched else 2)

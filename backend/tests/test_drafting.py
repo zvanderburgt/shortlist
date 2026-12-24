@@ -1,0 +1,238 @@
+"""Full-draft integration with real authorization, replay and mocked model requests."""
+
+import json
+import uuid
+
+import pytest
+from sqlalchemy import select
+
+from app.db.models import Job, ProfileClaim, ResumeVariant
+from tests.test_experience_variants import record
+from tests.test_variants import ORIGINAL, completion
+from tests.test_variants import setup as setup
+
+MODE = "/tailor?mode=draft"
+EDIT = ORIGINAL.replace("Built", "Developed")
+
+
+def bullet(text=EDIT, *keys):
+    return dict(kind="bullet", source_ids=list(keys or ("real",)), text=text)
+
+
+def verdict(*values):
+    return completion(decisions=[dict(index=i, verdict=v) for i, v in enumerate(values)], gaps=[])
+
+
+async def test_full_master_scoped_review_and_reversible_export(setup, test_env):
+    client, _, job, route, doc = setup
+    factory, user, *_ = test_env
+    facts = record("a", "Lake", "2022 – Present")
+    facts["a"]["claim_text"] = "Developed a payment service in Python for the checkout portal."
+    facts["b"] = dict(facts["a"], id="b", claim_text="Added contract tests.")
+    facts["ed"] = dict(
+        id="ed", category="education", employer_or_context="Academy", claim_text="Private degree"
+    )
+    for i in range(100):
+        facts[str(i)] = dict(
+            id=str(i),
+            category="project",
+            employer_or_context="Studio",
+            claim_text=f"Maintained service number {i}.",
+        )
+    async with factory.begin() as db:
+        for fact in facts.values():
+            db.add(ProfileClaim(**fact, user_id=user.id, verified_by_user=True, provenance="owner"))
+        posting = await db.get(Job, uuid.UUID(job.split("/")[-1]))
+        posting.description_plain = "Build payment APIs.\nApply now\nhttps://example.com/apply"
+    merged = "Built a Python payment service; added contract tests."
+    route.mock(
+        side_effect=[
+            completion(
+                lines=[bullet(merged, "a", "b"), bullet(ORIGINAL)],
+                follow_ups=[dict(source_id="a", topic="scale")],
+            ),
+            verdict("supported"),
+        ]
+    )
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    report = draft["validation_report_json"]
+    audit = report["generation"]
+    assert draft["tailoring_plan_json"]["prompt_version"] == "v10"
+    assert audit["brief_chars"] < audit["job_chars"]
+    assert audit["mode"] == "draft" and audit["fallback"] is None, audit
+    assert audit["passes"]["writer"]["prompt_version"] == "v10"
+    assert audit["passes"]["reviewer"]["prompt_version"] == "v4"
+    assert set(audit["paper_points"]) == {"Letter", "A4"}
+    assert report["automatic_suggestions"] == report["reviewed_indices"] == [0]
+    assert not report["check_print_fit"]
+    assert report["follow_ups"] == [dict(source_id="a", topic="scale")]
+    assert merged in draft["rendered_markdown"] and "Private degree" in draft["rendered_markdown"]
+    writer, review = [json.loads(call.request.content)["messages"] for call in route.calls]
+    for messages in (writer, review):
+        assert all(m["role"] != "assistant" for m in messages)
+        assert "Build payment APIs." in str(messages)
+        for private in (
+            "Alex Maple",
+            "alex@example",
+            "Private degree",
+            "unreviewed skill",
+            "private skill",
+            "Private raw source",
+            "example.com/apply",
+        ):
+            assert private not in str(messages)
+    assert all(f"- [{i}] " in str(writer) for i in range(100))
+    assert "Stack (context only)" in str(writer)
+    assert "Used Rust" in str(writer) and "Used Rust" not in str(review)
+    assert "- [a] " in str(review) and "- [b] " in str(review)
+    assert "- [real] " not in str(review) and ORIGINAL in str(review)
+    assert merged in str(review)
+    body = dict(
+        selected_claim_ids=draft["tailoring_plan_json"]["selected_claim_ids"],
+        contact_source_doc_id=doc,
+    )
+    path = "/api/variants/" + draft["id"] + "/render"
+    reverted = (await client.post(path, json=body)).raise_for_status().json()
+    assert merged not in reverted["rendered_markdown"]
+    assert all(facts[k]["claim_text"] in reverted["rendered_markdown"] for k in ("a", "b"))
+    body["approved_suggestions"] = [0]
+    restored = (
+        (await client.post("/api/variants/" + reverted["id"] + "/render", json=body))
+        .raise_for_status()
+        .json()
+    )
+    assert restored["rendered_markdown"] == draft["rendered_markdown"]
+    versions = (await client.get(job + "/variants")).raise_for_status().json()
+    assert [v["prompt_version"] for v in versions] == ["v10"] * 3
+    async with factory.begin() as db:
+        (await db.get(ProfileClaim, "a")).verified_by_user = False
+    assert (await client.post(path, json=body)).status_code == 409
+    assert route.call_count == 2
+
+
+@pytest.mark.parametrize("bad", ["foreign", "draft", "contact", "made-up"])
+async def test_uncitable_selection_aborts_without_review(setup, bad):
+    client, _, job, route, _ = setup
+    route.mock(return_value=completion(lines=[bullet(), bullet("Injected", bad)]))
+    response = await client.post(job + MODE)
+    assert response.status_code == 409 and bad not in response.text
+    assert route.call_count == 1
+    assert (await client.get(job + "/variants")).json() == []
+
+
+@pytest.mark.parametrize("decision", ["unsupported", "unclear", "missing", "duplicate", "budget"])
+async def test_review_failures_keep_only_originals(setup, test_env, decision):
+    client, _, job, route, _ = setup
+    reply = verdict(decision)
+    if decision == "missing":
+        reply = verdict()
+    if decision == "duplicate":
+        reply = completion(decisions=[dict(index=0, verdict="supported")] * 2, gaps=[])
+    if decision == "budget":
+        test_env[-1].max_daily_requests = 1
+    route.mock(side_effect=[completion(lines=[bullet()]), reply])
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    report = draft["validation_report_json"]
+    assert report["suggestions"] == [] and report["generation"]["fallback"] == "source"
+    assert ORIGINAL in draft["rendered_markdown"] and EDIT not in str(draft)
+    if decision == "budget":
+        assert route.call_count == 1 and report["generation"]["review"] == "budget"
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        "Built Postgres APIs serving 1,500 users in 200s.",
+        "Reach Alex Maple at alex@example.test",
+        "Built Postgres APIs in Rust.",
+    ],
+)
+async def test_filtered_text_never_reaches_reviewer_or_history(setup, test_env, unsafe):
+    client, _, job, route, _ = setup
+    async with test_env[0].begin() as db:
+        (await db.get(ProfileClaim, "different")).claim_text = "Conducted a review of payment APIs."
+    route.mock(
+        side_effect=[
+            completion(lines=[bullet(unsafe), bullet("Reviewed payment APIs.", "different")]),
+            verdict("supported"),
+        ]
+    )
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    assert route.call_count == 2 and unsafe not in route.calls[1].request.content.decode()
+    assert unsafe not in str(draft)
+    assert (
+        ORIGINAL in draft["rendered_markdown"]
+        and "Reviewed payment APIs." in draft["rendered_markdown"]
+    )
+    assert draft["validation_report_json"]["generation"]["fallback"] == "partial"
+
+
+@pytest.mark.parametrize("during", ["writer", "reviewer"])
+async def test_revocation_prevents_next_request_and_save(setup, test_env, during):
+    client, _, job, route, _ = setup
+
+    async def revoke(request):
+        async with test_env[0].begin() as db:
+            (await db.get(ProfileClaim, "real")).verified_by_user = False
+        return completion(lines=[bullet()]) if during == "writer" else verdict("supported")
+
+    async def answer(request):
+        return (
+            completion(lines=[bullet()])
+            if during == "reviewer" and route.call_count == 0
+            else await revoke(request)
+        )
+
+    route.mock(side_effect=answer)
+    response = await client.post(job + MODE)
+    assert response.status_code == 409 and "changed" in response.text
+    assert route.call_count == (1 if during == "writer" else 2)
+    async with test_env[0]() as db:
+        assert await db.scalar(select(ResumeVariant.id)) is None
+
+
+async def test_veto_also_removes_dependent_summary_even_with_positive_verdict(setup, test_env):
+    client, _, job, route, _ = setup
+    async with test_env[0].begin() as db:
+        (await db.get(ProfileClaim, "real")).claim_text = "Developed billing APIs in Python."
+    route.mock(
+        side_effect=[
+            completion(
+                lines=[
+                    dict(
+                        kind="summary",
+                        source_ids=["real"],
+                        text="Experience with Python billing APIs.",
+                    ),
+                    bullet("Built Python billing APIs."),
+                ]
+            ),
+            verdict("supported", "attribution"),
+        ]
+    )
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    report = draft["validation_report_json"]
+    assert report["generation"]["locally_filtered"] == 0
+    assert report["generation"]["review"] == "complete"
+    assert report["suggestions"] == []
+    assert "## Summary" not in draft["rendered_markdown"]
+    assert "Developed billing APIs in Python." in draft["rendered_markdown"]
+
+
+async def test_approved_originals_and_prohibited_edits_do_not_require_review(setup, test_env):
+    client, _, job, route, _ = setup
+    async with test_env[0].begin() as db:
+        claim = await db.get(ProfileClaim, "different")
+        claim.claim_text = "Conducted a review of payment APIs."
+        claim.experience = {"excluded": ["Reviewed payment APIs"]}
+    route.mock(
+        return_value=completion(
+            lines=[bullet(ORIGINAL), bullet("Reviewed payment APIs.", "different")]
+        )
+    )
+    draft = (await client.post(job + MODE)).raise_for_status().json()
+    report = draft["validation_report_json"]
+    assert route.call_count == 1 and report["generation"]["locally_filtered"] == 1
+    assert "Reviewed payment APIs" not in str(draft)
+    assert "Conducted a review of payment APIs." in draft["rendered_markdown"]
+    assert ORIGINAL in draft["rendered_markdown"]

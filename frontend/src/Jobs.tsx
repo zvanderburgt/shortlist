@@ -1,3 +1,4 @@
+import { ResumeMode } from "./ResumeMode";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import type { Navigate } from "./hooks/useNavigation";
@@ -38,10 +39,11 @@ export function Jobs({
   navigate: Navigate;
   patch: (p: Partial<Data>) => void;
   run: Run;
-  tailor: (id: string, build?: boolean) => Promise<void>;
+  tailor: (id: string, build?: boolean, fullDraft?: boolean) => Promise<void>;
 }) {
   const section = path.split("#")[0].split("/")[2] || "discovered";
   const adding = section === "add";
+  const [draftFor, setDraftFor] = useState("");
   const [dirty, markDirty] = useState(false);
   useUnsaved(dirty);
   const inbox = section === "discovered";
@@ -206,7 +208,9 @@ export function Jobs({
                 </button>
                 <button
                   onClick={() =>
-                    run("Building resume", () => tailor(job.id, true))
+                    run("Building resume", () =>
+                      tailor(job.id, true, draftFor === job.id),
+                    )
                   }
                 >
                   Build resume <ArrowRight size={16} />
@@ -226,6 +230,12 @@ export function Jobs({
               </div>
               <Rating assessment={b} fit={job.score.final_score} />
             </div>
+            {!archive && (
+              <ResumeMode
+                checked={draftFor === job.id}
+                change={(on) => setDraftFor(on ? job.id : "")}
+              />
+            )}
             {(job.package_built ||
               data.jobs.find((item) => item.id === job.id)?.package_built) && (
               <span className="tag">Package built</span>

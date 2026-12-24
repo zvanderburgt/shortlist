@@ -1454,7 +1454,8 @@ This local analysis leaves the job score unchanged. A listed tool can establish
 a mention. Demonstration requires an attributed action on the relevant object.
 The parser uses a limited vocabulary and can miss duties or flag ambiguous wording.
 
-**Build resume** uses the Deep model for composition and a separate review.
+**Build resume** defaults to the standard generator (v9). It uses the Deep
+model for composition and a separate review.
 Both requests can incur provider charges. The first receives a scrubbed posting,
 a bounded set of verified records and an estimated space budget. It ranks the
 records, drafts a summary and bullets, and can propose up to three project
@@ -1485,7 +1486,39 @@ compare each edit with the cited originals. Uncheck **Keep automatic edit** to
 restore the original wording. Reverting a combined bullet restores its separate
 sources. Save a new version to update downloads and check the print preview.
 
-**Generation report** explains the initial selection. The model ranks a bounded
+### Full draft (experimental)
+
+Check **Full draft** on the application or resume screen before choosing
+**Build resume**. The API equivalent is `POST /api/jobs/{id}/tailor?mode=draft`.
+Leave it unchecked or omit the parameter for the standard build. Version
+history labels full drafts so you can compare both for the same job.
+
+The v10 writer gets a shorter copy of the scrubbed posting and a Markdown
+document assembled in memory from your eligible resume records. It receives
+all approved experience and skills from selected sources, including records
+the standard candidate limit might omit. This can increase provider cost.
+Project stacks give context only. Your original files, private notes, contact
+header and education stay outside these requests. Check source permissions
+and the content of approved records before use.
+
+The writer chooses and phrases the page, citing records for every line.
+Shortlist checks scope, restrictions, qualifications and measurements,
+then fits the page locally. A fresh conversation with the same Deep model
+checks proposed changes against their citations in the fitted draft.
+Unchanged source lines rely on your approval. Rejected changes revert to
+original wording and the page is fitted again. Unverified summaries are
+omitted. A review failure or exhausted review budget allows only originals.
+If the writer fails or the evidence changes, the build stops. You can choose
+the standard generator without an automatic second writer charge.
+
+Review meaning and qualifications before sending. Both calls can miss the
+same mistake, and the checks can reject sound edits. The [paired benchmark](docs/resume-benchmark.md)
+compares untouched first downloads against v9 on three development jobs,
+then against Hermes on at least ten separate postings.
+
+### Reviewing the result
+
+**Generation report** explains the initial selection. In standard mode the model ranks a bounded
 subset of eligible evidence. Local layout can restore relevant earlier roles
 and specialty skills, attach education and project stacks, and omit repeated
 accomplishments or entries that exceed the estimated page budget. Review

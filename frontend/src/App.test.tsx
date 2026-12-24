@@ -597,7 +597,7 @@ describe("Experience", () => {
   });
 });
 describe("Resume assembly", () => {
-  async function start(action = "Build resume") {
+  async function start(action = "Build resume", draft = false) {
     responses["/claims"] = [claim];
     responses["/jobs"] = [
       {
@@ -623,9 +623,51 @@ describe("Resume assembly", () => {
     await user.click(await link("Shortlist"));
     await user.click(await button(/In progress/));
     await user.click(await button(/Developer/));
+    if (draft) {
+      await user.click(
+        await screen.findByRole("checkbox", { name: /Full draft/ }),
+      );
+      expect(screen.getByText(/This can cost more/)).toBeTruthy();
+    }
     await user.click(await button(action));
     return user;
   }
+  it("opts into a full draft for a job and identifies source fallback", async () => {
+    const path = "/jobs/j/tailor?mode=draft";
+    responses[path] = {
+      ...resume,
+      tailoring_plan_json: {
+        ...resume.tailoring_plan_json,
+        prompt_version: "v10",
+      },
+      validation_report_json: {
+        ...resume.validation_report_json,
+        generation: {
+          mode: "draft",
+          fallback: "source",
+          review: "budget",
+          sent: 2,
+          ranked: 1,
+          master_chars: 321,
+          job_chars: 115,
+          brief_chars: 105,
+        },
+      },
+    };
+    const user = await start("Build resume", true);
+    await screen.findByText(/This draft uses original wording only/);
+    expect(screen.getByText(/Full draft · Profile/)).toBeTruthy();
+    expect(
+      screen.getByText(/321 characters of approved material/),
+    ).toBeTruthy();
+    expect(calls.filter((c) => c.path === path)).toHaveLength(1);
+    expect(calls.filter((c) => c.path === "/jobs/j/tailor")).toHaveLength(0);
+    await user.click(screen.getByRole("checkbox", { name: /Full draft/ }));
+    await user.click(await button("Build resume"));
+    await waitFor(() =>
+      expect(calls.filter((c) => c.path === path)).toHaveLength(2),
+    );
+  });
   it("opens the latest version locally and removes orphaned stack entries", async () => {
     responses["/jobs/j/variants"] = [resume];
     responses["/variants/variant"] = {

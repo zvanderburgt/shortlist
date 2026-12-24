@@ -1,3 +1,4 @@
+import { ResumeMode, tailorPath } from "./ResumeMode";
 import { useEffect, useRef, useState } from "react";
 import { GenerationDetails, wordingEvent } from "./GenerationDetails";
 import { answered, EvidenceQuestion } from "./EvidenceQuestion";
@@ -134,6 +135,10 @@ function Export({ variant }: { variant: Variant }) {
   );
 }
 
+function historyEntry(v: Variant): Summary {
+  return { ...v, prompt_version: v.tailoring_plan_json?.prompt_version };
+}
+
 export function Tailor({
   updateClaims,
   data,
@@ -159,6 +164,7 @@ export function Tailor({
   active: boolean;
   jobs: () => void;
 }) {
+  const [fullDraft, setFullDraft] = useState(false);
   const [historyState, setHistoryState] = useState<
     "loading" | "ready" | "failed"
   >("loading");
@@ -325,7 +331,9 @@ export function Tailor({
             open(latest);
           }
           setHistory(
-            built ? [built, ...list.filter((v) => v.id !== built.id)] : list,
+            built
+              ? [historyEntry(built), ...list.filter((v) => v.id !== built.id)]
+              : list,
           );
           setHistoryState("ready");
         }
@@ -358,7 +366,10 @@ export function Tailor({
   function store(v: Variant) {
     markBuilt(v.job_id);
     open(v);
-    setHistory((list) => [v, ...list.filter((x) => x.id !== v.id)]);
+    setHistory((list) => [
+      historyEntry(v),
+      ...list.filter((x) => x.id !== v.id),
+    ]);
     if (window.location.pathname === `/shortlist/${job}/tailor`)
       window.scrollTo(0, 0);
   }
@@ -388,6 +399,9 @@ export function Tailor({
                 ? "The Deep model writes a draft from verified evidence. A second request checks new wording and job coverage. Both can incur charges. Check applied edits before sharing. Contact details stay local."
                 : "Confirm an experience bullet in Experience to build a resume."}
             </p>
+            {verified && (
+              <ResumeMode checked={fullDraft} change={setFullDraft} />
+            )}
             {verified &&
               !contacts.length &&
               data.profile.preferences.resume_contact !== "" && (
@@ -412,7 +426,7 @@ export function Tailor({
                 onClick={() =>
                   canReplace() &&
                   run("Tailoring resume", async () =>
-                    store(await api<Variant>("/jobs/" + job + "/tailor", {})),
+                    store(await api<Variant>(tailorPath(job, fullDraft), {})),
                   )
                 }
               >
@@ -444,7 +458,9 @@ export function Tailor({
                   </option>
                   {history.map((v) => (
                     <option key={v.id} value={v.id}>
-                      v{v.version_num} · {v.kind} · {date(v.created_at)}
+                      v{v.version_num} ·{" "}
+                      {v.prompt_version === "v10" ? "Full draft" : v.kind} ·{" "}
+                      {date(v.created_at)}
                     </option>
                   ))}
                 </select>
@@ -471,6 +487,8 @@ export function Tailor({
             {variant.version_num}
           </h2>
           <p>
+            {variant.tailoring_plan_json?.prompt_version === "v10" &&
+              "Full draft · "}
             Profile v{variant.profile_version} · {date(variant.created_at)}
           </p>
           {variant.evidence_status === "stale" && (
@@ -486,16 +504,30 @@ export function Tailor({
               to check it against your current evidence.
             </p>
           )}
-          {generation?.review && generation.review !== "complete" && (
-            <p className="warning">
+          {generation?.mode === "draft" && generation.fallback && (
+            <p className="warning" role="status">
               {generation.review === "budget"
-                ? "The draft review reached your usage limit."
+                ? "Review reached your usage limit. "
                 : generation.review === "unavailable"
-                  ? "The draft review was unavailable."
-                  : "No new draft wording passed the initial checks."}{" "}
-              This version uses source wording and conservative edits.
+                  ? "Review was unavailable. "
+                  : ""}
+              {generation.fallback === "source"
+                ? "This draft uses original wording only."
+                : "Some proposed changes were omitted or replaced with original wording."}
             </p>
           )}
+          {generation?.mode !== "draft" &&
+            generation?.review &&
+            generation.review !== "complete" && (
+              <p className="warning">
+                {generation.review === "budget"
+                  ? "The draft review reached your usage limit."
+                  : generation.review === "unavailable"
+                    ? "The draft review was unavailable."
+                    : "No new draft wording passed the initial checks."}{" "}
+                This version uses source wording and conservative edits.
+              </p>
+            )}
           {generation && (
             <details className="card">
               <summary>
@@ -507,9 +539,10 @@ export function Tailor({
                 excluded for space
               </p>
               <p>
-                Education and project stacks are attached locally. Shortlist can
-                restore matching roles and skills. See Review selection for
-                individual omissions.
+                {generation.mode === "draft"
+                  ? `Full draft used ${generation.master_chars} characters of approved material, including project stacks for context. The job description went from ${generation.job_chars} to ${generation.brief_chars} characters. Education was added locally when space allowed.`
+                  : "Education and project stacks are attached locally. Shortlist can restore matching roles and skills."}{" "}
+                See Review selection for individual omissions.
               </p>
               <p>
                 {generation.proposed} model suggestions · {generation.local}{" "}
