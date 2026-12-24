@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Download, Plus, Sparkles } from "lucide-react";
 import {
@@ -151,7 +152,7 @@ function Sessions({
               You can leave and return while this draft is in progress.
             </p>
           )}
-          {error && <p>{error}</p>}
+          {error && <ErrorNotice message={error} />}
           {can_resume && (
             <p>
               {localOnly
@@ -197,18 +198,13 @@ function Sessions({
   return (
     <>
       {error && (
-        <div className="warning spread" role="alert">
-          Draft status unavailable. {error}
+        <ErrorNotice summary="Draft status unavailable." message={error}>
           <button className="secondary" onClick={() => setRetry((n) => n + 1)}>
             Retry draft status
           </button>
-        </div>
+        </ErrorNotice>
       )}
-      {actionError && (
-        <p role="alert" className="warning">
-          {actionError}
-        </p>
-      )}
+      {actionError && <ErrorNotice message={actionError} />}
       {sessions.filter(actionable).map(row)}
       {!!history.length && (
         <details>
@@ -1314,12 +1310,11 @@ export function MasterEditor({
             </div>
           )}
           {error && (
-            <div role="alert" className="warning spread">
-              {error}
+            <ErrorNotice message={error}>
               <button className="secondary" onClick={refresh}>
                 Reload résumé
               </button>
-            </div>
+            </ErrorNotice>
           )}
         </div>
       )}

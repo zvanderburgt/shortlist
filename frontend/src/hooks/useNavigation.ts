@@ -16,7 +16,7 @@ function current() {
 export function useNavigation() {
   const [path, setPath] = useState(current);
   const last = useRef<Record<string, string>>({});
-  const positions = useRef(new Map<string, number>());
+  const positions = useRef(new Map<string, { path: string; y: number }>());
   const heading = useRef<HTMLHeadingElement>(null);
 
   useLayoutEffect(() => {
@@ -48,7 +48,9 @@ export function useNavigation() {
     const switcher = document.activeElement?.closest(".section-switch, .steps");
     if (switcher && !switcher.closest("[hidden]")) return;
     heading.current.focus({ preventScroll: true });
-    window.scrollTo(0, positions.current.get(base) ?? 0);
+    // A digest shortcut can open a different set of results at the same route.
+    const saved = positions.current.get(base);
+    window.scrollTo(0, saved?.path === path ? saved.y : 0);
   }, [base]);
 
   useLayoutEffect(() => {
@@ -56,7 +58,8 @@ export function useNavigation() {
     const root = base.split("/")[1];
     last.current[root] = path;
     if (base === "/shortlist") last.current.discovery = path;
-    const remember = () => positions.current.set(base, window.scrollY);
+    const remember = () =>
+      positions.current.set(base, { path, y: window.scrollY });
     window.addEventListener("scroll", remember);
     return () => window.removeEventListener("scroll", remember);
   }, [path]);

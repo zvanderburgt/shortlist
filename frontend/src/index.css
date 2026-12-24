@@ -1922,3 +1922,247 @@ button.posting-title:hover {
     margin-top: 4px;
   }
 }
+
+.error-notice {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 8px 12px;
+  border: 1px solid #e8d9c8;
+  border-radius: 10px;
+  background: #fffbf5;
+  color: #723f18;
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.error-notice > svg {
+  flex: none;
+  margin-top: 7px;
+}
+.error-copy {
+  flex: 1 1 10rem;
+  padding-block: 5px;
+}
+.error-copy details {
+  border: 0;
+}
+.error-copy summary {
+  width: fit-content;
+  margin: 0;
+  min-height: 32px;
+}
+.error-detail {
+  max-height: 25dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  color: #493d34;
+  padding-block: 4px;
+}
+.error-notice button {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 14px;
+}
+.workspace-error {
+  position: sticky;
+  top: 8px;
+  z-index: 3;
+  margin-bottom: 12px;
+}
+@media (max-height: 440px) {
+  .workspace-error {
+    position: static;
+  }
+}
+
+.settings-navigation a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  margin-left: auto;
+  min-height: 44px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--green);
+}
+.settings-navigation a:hover {
+  text-decoration: underline;
+}
+@media (max-width: 660px) {
+  .settings-navigation a {
+    grid-column: 1 / -1;
+  }
+}
+@media (max-width: 540px) {
+  .settings-navigation a {
+    margin-inline: auto;
+  }
+  .settings-page .end > button:only-child,
+  .settings-page .end:has(> button.secondary + button.secondary) > button,
+  .settings-page .reset-actions button,
+  .settings-page .spread > h2 + button {
+    width: 100%;
+  }
+  .settings-page .end > .ghost + button,
+  .setup .end > .ghost + button {
+    flex: 1;
+  }
+  .settings-page .reset-actions {
+    gap: 14px;
+  }
+}
+@media (max-width: 820px), (pointer: coarse) {
+  .error-copy {
+    flex-basis: 8rem;
+  }
+  .error-notice button,
+  .error-copy summary,
+  .error-notice > a {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .error-notice > a {
+    display: flex;
+    align-items: center;
+  }
+  .error-notice > button {
+    margin-left: auto;
+  }
+}
+@media (max-width: 820px) {
+  .searchbox ul {
+    z-index: 2;
+  }
+}
+
+.digest-source span::after {
+  content: " · ";
+}
+@media (max-width: 820px), (pointer: coarse) {
+  .posting-select {
+    position: relative;
+    z-index: 1;
+    flex: 0 0 44px;
+    height: 44px;
+    place-items: center;
+    margin-inline: -10px -4px;
+    cursor: pointer;
+  }
+  .posting-preview button.posting-title,
+  .posting-sources a,
+  .digest-source a {
+    min-height: 44px;
+  }
+  .posting-sources a {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+@media (max-width: 660px) {
+  .digest-source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 10px;
+  }
+  .digest-source span::after {
+    content: none;
+  }
+  .digest-source a {
+    gap: 4px;
+    overflow-wrap: anywhere;
+  }
+  .digest-match .spread > span {
+    margin-left: 0;
+  }
+  .digest-totals strong {
+    font-variant-numeric: tabular-nums;
+  }
+  .inbox-pagination button {
+    flex: 1;
+    padding-inline: 6px;
+  }
+  .posting-preview + .row > button {
+    flex: 1 1 auto;
+    padding-inline: 8px;
+  }
+  .posting-actions > button {
+    flex: 1 1 9rem;
+  }
+}
+@media (max-width: 540px) {
+  .digest ~ .card.spread > button,
+  .digest-list > .end button,
+  .digest-footer button,
+  .filter-panel > .end button,
+  .add-job-form .end button {
+    width: 100%;
+  }
+  .inbox-results > .row:has(button) {
+    flex-basis: 100%;
+    justify-content: space-between;
+  }
+  .inbox-results > .row > button {
+    flex: 1 1 8rem;
+    background: #edf3ef;
+  }
+  .digest-actions > .end {
+    flex: 1 1 100%;
+  }
+  .digest-actions .secondary:not(.refresh-button) {
+    flex: 1;
+  }
+}
+@media (max-width: 410px) {
+  .digest-totals svg {
+    display: none;
+  }
+  .digest-totals strong {
+    grid-column: 1 / -1;
+    font-size: 20px;
+  }
+}
+@media (max-width: 360px) {
+  .job-navigation > button {
+    width: 100%;
+  }
+}
+@media (max-width: 660px) and (max-height: 740px) {
+  .digest .scenic-header {
+    padding: 14px;
+  }
+  .digest .trail {
+    display: none;
+  }
+}
+
+@media (max-width: 820px) {
+  dialog.dismiss-dialog {
+    padding: 14px;
+  }
+  .dismiss-dialog form {
+    max-height: calc(90dvh - 30px);
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .dismiss-dialog fieldset {
+    min-height: 0;
+    overflow-y: auto;
+    padding: 7px;
+    overscroll-behavior: contain;
+  }
+  .dismiss-dialog .end {
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+  .dismiss-dialog .end button:last-child {
+    flex: 1;
+    padding-inline: 8px;
+  }
+  dialog.dismiss-dialog p[role="alert"] {
+    margin: 0;
+  }
+}

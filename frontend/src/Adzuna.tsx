@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useState } from "react";
 import { api } from "./api";
 import type { Posting } from "./Inbox";
@@ -83,7 +84,7 @@ export function Adzuna({ score }: { score: (job: Posting) => void }) {
             </button>
           </div>
         </form>
-        {error && <p role="alert">{error}</p>}
+        {error && <ErrorNotice message={error} />}
         {items?.length === 0 && <p>No matches found.</p>}
         {items?.map((job, i) => (
           <div className="inset stack" key={job.url + i}>

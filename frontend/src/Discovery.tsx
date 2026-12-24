@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { SettingToggle } from "./SettingToggle";
 import { Matching } from "./Matching";
 import { DiscoveryCoverage } from "./DiscoveryCoverage";
@@ -636,7 +637,7 @@ function useActivity(
   schedule?: Schedule,
 ) {
   const [activity, set] = useState<Activity>();
-  const [failed, fail] = useState(false);
+  const [failure, fail] = useState("");
   const [revision, refresh] = useState(0);
   useEffect(() => {
     if (!activePanel) {
@@ -656,15 +657,20 @@ function useActivity(
         );
         if (controller.signal.aborted) return;
         set(result);
-        fail(false);
+        fail("");
         if (
           result.runs.some(
             (r) => r.status === "queued" || r.status === "running",
           )
         )
           delay = 2000;
-      } catch {
-        if (!controller.signal.aborted) fail(true);
+      } catch (error) {
+        if (!controller.signal.aborted)
+          fail(
+            error instanceof Error
+              ? error.message
+              : "Check your connection and retry.",
+          );
       }
       if (!controller.signal.aborted) timer = window.setTimeout(poll, delay);
     }
@@ -674,7 +680,7 @@ function useActivity(
       window.clearTimeout(timer);
     };
   }, [revision, activePanel, version, schedule]);
-  return { activity, failed, refresh };
+  return { activity, failed: !!failure, failure, refresh };
 }
 
 export function Discovery({
@@ -699,7 +705,7 @@ export function Discovery({
   const [chosen, choose] = useState("");
   const target = targets.find((t) => t.key === chosen);
   const [draft, edit] = useState(schedule);
-  const { activity, failed, refresh } = useActivity(
+  const { activity, failed, failure, refresh } = useActivity(
     activePanel,
     version,
     schedule,
@@ -760,12 +766,14 @@ export function Discovery({
           </p>
         </div>
         {failed ? (
-          <div role="alert" className="warning">
-            Couldn’t refresh discovery status.{" "}
+          <ErrorNotice
+            message={failure}
+            summary="Couldn’t refresh discovery status."
+          >
             <button className="secondary" onClick={() => refresh((v) => v + 1)}>
               Retry
             </button>
-          </div>
+          </ErrorNotice>
         ) : (
           activity && (
             <div
@@ -1017,7 +1025,7 @@ async function downloadDiagnostics(id: string) {
 }
 
 export function DiscoveryRuns({ run }: { run: Run }) {
-  const { activity, failed, refresh } = useActivity(true);
+  const { activity, failed, failure, refresh } = useActivity(true);
   const [expanded, setExpanded] = useState(false);
   const runs = activity?.runs ?? [];
   const visibleRuns = expanded ? runs : runs.slice(0, 3);
@@ -1026,12 +1034,14 @@ export function DiscoveryRuns({ run }: { run: Run }) {
       <h3>Discovery runs</h3>
       <DiscoveryCoverage />
       {failed && (
-        <p role="alert">
-          Couldn’t refresh discovery runs.{" "}
+        <ErrorNotice
+          message={failure}
+          summary="Couldn’t refresh discovery runs."
+        >
           <button className="secondary" onClick={() => refresh((v) => v + 1)}>
             Retry
           </button>
-        </p>
+        </ErrorNotice>
       )}
       {!failed && !activity && <p>Loading discovery runs…</p>}
       {activity?.runs.length === 0 && (

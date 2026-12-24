@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useEffect, useState } from "react";
 import { api, date } from "./api";
 
@@ -78,7 +79,7 @@ function GapReport() {
         Still missing from verified experience
       </label>
       {error ? (
-        <p role="alert">{error}</p>
+        <ErrorNotice message={error} />
       ) : !items ? (
         <p role="status">Loading gaps…</p>
       ) : !items.length ? (
@@ -269,7 +270,7 @@ function ExternalPackages({ changed }: { changed: () => void }) {
             Review import
           </button>
         )}
-        {error && <p role="alert">{error}</p>}
+        {error && <ErrorNotice message={error} />}
         {records.map((row) => (
           <div className="spread" key={row.id}>
             <span style={{ overflowWrap: "anywhere" }}>{description(row)}</span>

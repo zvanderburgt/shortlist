@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useEffect, useState } from "react";
 import { api } from "./api";
 
@@ -143,7 +144,7 @@ function Report() {
       });
     return () => controller.abort();
   }, []);
-  if (error) return <p role="alert">{error}</p>;
+  if (error) return <ErrorNotice message={error} />;
   return data ? (
     <Results data={data} />
   ) : (

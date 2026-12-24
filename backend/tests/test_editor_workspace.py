@@ -10,7 +10,14 @@ import respx
 from sqlalchemy import select
 
 from app.api.master import refresh_due
-from app.db.models import EditorialBlock, ExperienceDocument, ProfileClaim, SourceDocument
+from app.db.models import (
+    EditorialBlock,
+    ExperienceDocument,
+    ExperienceSession,
+    ProfileClaim,
+    ResumeMaster,
+    SourceDocument,
+)
 from app.resume import documents
 from app.resume.authoring import Block
 from app.resume.experience import evidence
@@ -367,6 +374,46 @@ async def local_import(client, text, destination="multiple", target_id=None, *, 
     return doc, await decide(
         client, ws, *(approval(b) for b in ws["blocks"] if b["status"] == "pending")
     )
+
+
+async def test_reset_experience_allows_clean_reimport(owners, test_env):
+    client, other = owners
+    factory, owner, *_ = test_env
+    text = "# Transit\n- Built routing.\n- Tested routing."
+    _, untouched = await local_import(other, text, "project")
+    doc, ws = await local_import(client, text, "project", approve=False)
+    heading, first, second = ws["blocks"]
+    await decide(client, ws, approval(heading), approval(first), approval(second, action="reject"))
+    preferences = dict(
+        target_roles=["Engineer"],
+        resume_sources=[doc["source_doc_id"]],
+        resume_contact=doc["source_doc_id"],
+    )
+    (await client.put("/api/profile", json=dict(preferences=preferences))).raise_for_status()
+    async with factory.begin() as db:
+        db.add(ResumeMaster(user_id=owner.id, automatic=True, outline={"old": True}))
+
+    assert (await client.post(API + "/reset", json={"confirmation": "yes"})).status_code == 422
+    assert (await view(client))["approved"] == 2
+    result = (await client.post(API + "/reset", json={"confirmation": "DELETE"})).raise_for_status()
+    prefs = result.json()["preferences"]
+    assert prefs["target_roles"] == ["Engineer"]
+    assert prefs["resume_sources"] is None and prefs["resume_contact"] is None
+    async with factory() as db:
+        for model in (
+            SourceDocument,
+            ProfileClaim,
+            EditorialBlock,
+            ExperienceSession,
+            ExperienceDocument,
+            ResumeMaster,
+        ):
+            assert not await db.scalar(select(model).where(model.user_id == owner.id))
+    assert (await view(client))["blocks"] == []
+    assert await view(other) == untouched
+    fresh, ws = await local_import(client, text, "project", approve=False)
+    assert fresh["source_doc_id"] != doc["source_doc_id"]
+    assert ws["pending"] == 3 and not ws["approved"]
 
 
 @pytest.mark.parametrize("correct_heading", [False, True])

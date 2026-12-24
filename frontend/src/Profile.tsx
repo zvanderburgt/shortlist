@@ -62,10 +62,12 @@ const levels = [
   "executive",
 ];
 function Hometown({
+  onEdit,
   initial,
   locations,
   cities,
 }: {
+  onEdit: () => void;
   initial: string;
   locations: string[];
   cities: string[];
@@ -77,6 +79,7 @@ function Hometown({
   function choose(value: string) {
     attempt.current++;
     busy(false);
+    onEdit();
     setTown(value);
     report("");
   }
@@ -114,6 +117,7 @@ function Hometown({
             }
           }
           if (city && coords.accuracy <= 50000) {
+            onEdit();
             setTown(city);
             report("Nearest listed city. Check the match before saving.");
           } else
@@ -201,7 +205,18 @@ function Preferences({
   const [guided, setGuided] = useState(false);
   const [changed, markChanged] = useState(false);
   useUnsaved(changed);
+  function track<T>(update: (value: T) => void) {
+    return (value: T) => {
+      markChanged(true);
+      update(value);
+    };
+  }
   const [step, setStep] = useState(0);
+  const progress = useRef<HTMLElement>(null);
+  function showQuestion(index: number) {
+    setStep(index);
+    progress.current?.focus();
+  }
   const p = profile.preferences;
   const [resumeContact, setResumeContact] = useState(
     p.resume_contact ?? "auto",
@@ -226,7 +241,10 @@ function Preferences({
     <form
       className="stack"
       noValidate={guided}
-      onChange={() => markChanged(true)}
+      onChange={(event) => {
+        if (!(event.target as HTMLElement).matches('[role="combobox"]'))
+          markChanged(true);
+      }}
       onSubmit={(e) => {
         e.preventDefault();
         if (guided) {
@@ -242,7 +260,7 @@ function Preferences({
           }
         }
         if (guided && step < 5) {
-          setStep(step + 1);
+          showQuestion(step + 1);
           return;
         }
         const f = new FormData(e.currentTarget);
@@ -303,11 +321,11 @@ function Preferences({
         });
       }}
     >
-      <div className="spread">
-        <small role="status">
+      <div className="spread preference-mode">
+        <small role="status" ref={progress} tabIndex={-1}>
           {guided
             ? "Question " + (step + 1) + " of 6 · All questions are optional"
-            : "Set the preferences that matter to you."}
+            : "All preferences are optional."}
         </small>
         <button
           className="secondary"
@@ -324,7 +342,7 @@ function Preferences({
           values={targets}
           options={roles}
           aliases={roleAliases}
-          change={setTargets}
+          change={track(setTargets)}
           placeholder="Try software developer, nurse, electrician…"
         />
         <small>
@@ -336,7 +354,7 @@ function Preferences({
           values={adjacent}
           options={adjacentChoices}
           aliases={roleAliases}
-          change={setAdjacent}
+          change={track(setAdjacent)}
           placeholder={
             targets.length === 0
               ? "Add target roles first, or type a related role"
@@ -354,7 +372,7 @@ function Preferences({
                   type="button"
                   className="secondary"
                   key={r}
-                  onClick={() => setAdjacent([...adjacent, r])}
+                  onClick={() => track(setAdjacent)([...adjacent, r])}
                 >
                   <Plus size={14} />
                   {r}
@@ -383,11 +401,12 @@ function Preferences({
           label="Preferred locations"
           values={locations}
           options={["Remote Canada", ...cities]}
-          change={setLocations}
+          change={track(setLocations)}
           placeholder="Search cities or add your own"
         />
         <div className="columns">
           <Hometown
+            onEdit={() => markChanged(true)}
             initial={p.hometown ?? ""}
             cities={cities}
             locations={locations}
@@ -644,14 +663,19 @@ function Preferences({
         </label>
       </div>
       <div hidden={guided && step !== 5}>
-        <CriteriaEditor value={criteria} change={setCriteria} cities={cities} />
+        <CriteriaEditor
+          value={criteria}
+          change={track(setCriteria)}
+          cities={cities}
+        />
       </div>
-      <div className="end">
+      <div className={guided ? "end question-actions" : "end preference-actions"}>
+        {!guided && changed && <small role="status">Unsaved changes</small>}
         {guided && step > 0 && (
           <button
             type="button"
             className="secondary"
-            onClick={() => setStep(step - 1)}
+            onClick={() => showQuestion(step - 1)}
           >
             Back
           </button>
@@ -1581,25 +1605,43 @@ export function ProfilePage(props: Props) {
   const count = data.claims.filter((c) => c.verified_by_user).length;
   return (
     <div className="stack">
-      <div className="hero">
-        <Trail />
+      {panel === "preferences" ? (
         <div>
-          <span className="eyebrow">YOUR PROFILE</span>
-          <h2>
-            {count
-              ? count + " confirmed detail" + (count === 1 ? "" : "s")
-              : hasExperience
-                ? "Review your experience"
-                : "Build your profile"}
-          </h2>
+          <h2>Job preferences</h2>
           <p>
-            {hasExperience
-              ? "Edit your master résumé and review suggestions before using them in applications."
-              : "Start with a résumé or describe your work. Set job preferences whenever you’re ready."}
+            Choose how Shortlist filters and ranks jobs. Set up searches in
+            Settings.
           </p>
         </div>
-      </div>
-      <div className="steps experience-panels">
+      ) : (
+        <div className="hero">
+          <Trail />
+          <div>
+            <span className="eyebrow">YOUR PROFILE</span>
+            <h2>
+              {panel === "import" && hasExperience
+                ? "Add to your profile"
+                : count
+                  ? count + " confirmed detail" + (count === 1 ? "" : "s")
+                  : hasExperience
+                    ? "Review your experience"
+                    : "Build your profile"}
+            </h2>
+            <p>
+              {panel === "import" && hasExperience
+                ? "Add a résumé, project or skill. Review the details before they go into your master résumé."
+                : hasExperience
+                  ? "Edit your master résumé and review suggestions before using them in applications."
+                  : "Start with a résumé or describe your work. Set job preferences whenever you’re ready."}
+            </p>
+          </div>
+        </div>
+      )}
+      <div
+        className="steps experience-panels"
+        role="group"
+        aria-label="Experience sections"
+      >
         {(!hasExperience || inProgress || panel === "import") && (
           <button
             aria-current={panel === "import" ? "page" : undefined}

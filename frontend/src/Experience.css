@@ -273,3 +273,79 @@
   white-space: pre-wrap;
   font: inherit;
 }
+
+.preference-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  padding-block: 10px;
+  border-top: 1px solid var(--border);
+  background: white;
+}
+.preference-actions small {
+  margin-right: auto;
+}
+form:has(.preference-actions) :is(input, button, textarea, select, summary) {
+  scroll-margin-bottom: 6rem;
+}
+@media (max-width: 820px) {
+  .workspace .preference-actions {
+    bottom: calc(76px + env(safe-area-inset-bottom));
+  }
+}
+@media (max-height: 500px) {
+  .end.preference-actions {
+    position: static;
+  }
+}
+
+@media (max-width: 660px) and (max-height: 740px) {
+  .hero .trail,
+  .hero .eyebrow {
+    display: none;
+  }
+  .hero:has(.trail) {
+    padding: 12px 16px;
+  }
+  .experience-paths > span {
+    display: none;
+  }
+  .experience-paths {
+    gap: 10px;
+  }
+}
+@media (max-width: 540px) {
+  .preference-mode > button {
+    width: 100%;
+  }
+  .end.preference-actions {
+    flex-wrap: nowrap;
+  }
+  .preference-actions small {
+    max-width: 8rem;
+  }
+  .preference-actions button,
+  .question-actions button:last-child,
+  .experience-intake > fieldset > .end button:last-child {
+    flex: 1 0 auto;
+    padding-inline: 10px;
+  }
+  .experience-intake > fieldset > .end button:nth-child(3) {
+    flex-basis: 100%;
+  }
+  .experience-intake > fieldset > .end button:nth-last-child(2).secondary {
+    flex: 1;
+    padding-inline: 8px;
+  }
+  .source-actions button {
+    flex: 1 1 7rem;
+    padding-inline: 6px;
+  }
+  .source-actions button:last-child {
+    flex-basis: 100%;
+  }
+  .master-editor > .spread:first-child > .end,
+  .master-editor > .spread:first-child > .end button {
+    flex: 1 1 100%;
+  }
+}

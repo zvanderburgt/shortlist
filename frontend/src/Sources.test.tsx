@@ -968,3 +968,31 @@ it("prepares suggested boards and role searches locally until the user saves", a
   await screen.findByRole("button", { name: "Unfollow Geotab" });
   expect(preferences.followed).toEqual([board]);
 });
+
+it("opens digest settings independently when sources are unavailable", async () => {
+  const request = vi.fn(async (url: string) =>
+    url === "/api/digests/settings"
+      ? Response.json({
+          at: "08:00",
+          timezone: "UTC",
+          min_fit: 55,
+          limit: 5,
+          mail: null,
+        })
+      : Response.json(
+          { detail: "Source catalog unavailable" },
+          { status: 503 },
+        ),
+  );
+  vi.stubGlobal("fetch", request);
+  render(
+    <Sources panelId="digest" navigate={vi.fn()} run={(_, fn) => void fn()} />,
+  );
+  await screen.findByLabelText("Minimum fit");
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    "/api/digests/settings",
+  ]);
+  expect(
+    screen.getByRole("link", { name: "Job preferences" }).getAttribute("href"),
+  ).toBe("/experience/preferences");
+});

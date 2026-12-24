@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useEffect, useRef, useState } from "react";
 import { ArrowRight, ShieldCheck } from "lucide-react";
 import { api, ApiError, Contact, Data, docName, Preview, Run } from "./api";
@@ -660,11 +661,7 @@ export function ExperienceIntake({
             </div>
           </>
         )}
-        {problem && (
-          <div className="warning" role="alert">
-            {problem}
-          </div>
-        )}
+        {problem && <ErrorNotice message={problem} />}
       </fieldset>
     </div>
   );

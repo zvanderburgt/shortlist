@@ -1428,6 +1428,20 @@ the last citation makes document-only facts private and unconfirmed. To keep
 a fact independently, attest to its exact wording and context during review.
 Editing the wording clears that attestation.
 
+## Start over with a clean experience upload
+
+Open **Settings → Models & system → Delete all experience**. Type `DELETE`
+and confirm to return to the first upload screen. This permanently removes
+saved sources and contact headers, experience and skills, draft sessions,
+review decisions and master résumé history. It clears source selections and
+turns off automatic master updates. Uploading the same file again starts a
+fresh review.
+
+Saved jobs and job-specific résumés remain, including any experience or
+contact details already copied into them. Job preferences, model connections
+and usage history remain too. Requests already sent to Deep may still count
+toward usage.
+
 ## Build a tailored resume
 
 Confirm the master resume and any skill uploads, then verify the details in

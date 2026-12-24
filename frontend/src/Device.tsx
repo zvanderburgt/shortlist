@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { QRCodeSVG } from "qrcode.react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
@@ -157,8 +158,7 @@ export function Device({
       )}
       {status.message && <p role="status">{status.message}</p>}
       {error && (
-        <p role="alert">
-          {error}{" "}
+        <ErrorNotice message={error}>
           <button
             className="secondary"
             type="button"
@@ -166,7 +166,7 @@ export function Device({
           >
             Retry status
           </button>
-        </p>
+        </ErrorNotice>
       )}
       <small>
         Login and logout take effect immediately. Test &amp; save applies the

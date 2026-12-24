@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { SettingToggle } from "./SettingToggle";
 import { useEffect, useState } from "react";
 import { useUnsaved } from "./hooks/useUnsaved";
@@ -70,6 +71,7 @@ function outcome(d: Delivery) {
 function useDigest<T>(path: string) {
   const [data, set] = useState<T>(),
     [state, setState] = useState<"loading" | "ready" | "failed">("loading"),
+    [failure, setFailure] = useState(""),
     [revision, refresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -80,8 +82,14 @@ function useDigest<T>(path: string) {
         set(value);
         setState("ready");
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setState("failed");
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setFailure(
+          error instanceof Error
+            ? error.message
+            : "Check your connection and retry.",
+        );
+        setState("failed");
       });
     return () => controller.abort();
   }, [path, revision]);
@@ -99,9 +107,10 @@ function useDigest<T>(path: string) {
     ) : (
       <>
         {state === "failed" && (
-          <p role="status" className="warning">
-            Couldn’t load {name}. {data && "Showing previous results."}
-          </p>
+          <ErrorNotice
+            message={failure}
+            summary={`Couldn’t load ${name}.${data ? " Showing previous results." : ""}`}
+          />
         )}
         <button
           type="button"
@@ -152,9 +161,14 @@ function Recommendations({ items }: { items: Recommendation[] }) {
           </span>
         )}
       </div>
-      <p>
-        {item.company} ·{" "}
-        <a href={item.url} target="_blank" rel="noopener noreferrer">
+      <p className="digest-source">
+        <span>{item.company}</span>
+        <a
+          href={item.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`${item.source} · ${item.title} at ${item.company}`}
+        >
           {item.source} <ArrowUpRight aria-hidden="true" size={15} />
         </a>
       </p>

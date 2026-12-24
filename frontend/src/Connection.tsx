@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { SettingToggle } from "./SettingToggle";
 import {
   useEffect,
@@ -909,7 +910,7 @@ export function Connection({
             workspace.
           </p>
         </div>
-        {initial.problem && <div className="info">{initial.problem}</div>}
+        {initial.problem && <ErrorNotice message={initial.problem} />}
         {experience && (
           <button className="secondary" type="button" onClick={experience}>
             Open Experience without a provider
@@ -1243,9 +1244,9 @@ export function Connection({
               )}
 
               {error && (
-                <div className="warning" role="alert">
-                  {error} {error.includes("ChatGPT") && <ManageUsage />}
-                </div>
+                <ErrorNotice message={error}>
+                  {error.includes("ChatGPT") && <ManageUsage />}
+                </ErrorNotice>
               )}
 
               <div className="end">

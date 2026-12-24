@@ -231,6 +231,19 @@ async def test_local_with_no_connection_or_token(clients, test_env):
         assert data["Created release notes."].content["source"] == "owner"
 
 
+async def test_provider_rejection_does_not_discard_checkpoint(clients):
+    client, _, provider = clients
+    body, _ = await review(client, dict(destination="role", **await source(client)))
+    provider.mock(return_value=httpx.Response(401, text="private provider details"))
+    created = (await client.post(RUN, json=body)).raise_for_status().json()
+    info = await status(client)
+    assert "connection" in info["error"] and info["can_resume"]
+    assert "private provider details" not in str(info)
+    response = await client.post(f"{RUN}/{created['id']}/resume")
+    assert response.status_code == 428
+    assert (await status(client))["can_resume"] and provider.call_count == 1
+
+
 async def test_resume_reuses_checkpoint_after_provider_failure(clients, test_env):
     factory, _, _, cfg = test_env
     cfg.llm_max_retries = 5
@@ -338,6 +351,22 @@ async def test_inflight_revocation_prevents_next_request(test_env, clients, chan
     async with factory() as db:
         assert (await db.get(ExperienceSession, key)).payload == {}
         assert not await db.scalar(select(EditorialBlock))
+
+
+async def test_reset_during_extraction_prevents_late_save(clients, monkeypatch):
+    client, _, provider = clients
+    body, _ = await review(client, dict(destination="project", notes=[note()]))
+
+    async def extract(*args, still_allowed, **kwargs):
+        assert await still_allowed()
+        (await client.post(API + "/reset", json={"confirmation": "DELETE"})).raise_for_status()
+        assert not await still_allowed()
+        return []
+
+    monkeypatch.setattr(authoring, "extract", extract)
+    (await client.post(RUN, json=body)).raise_for_status()
+    assert (await client.get(RUN)).json() == []
+    assert not provider.called
 
 
 async def test_oversize_and_missing_inputs_and_batch_boundaries(clients, test_env):

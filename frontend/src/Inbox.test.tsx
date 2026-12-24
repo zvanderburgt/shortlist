@@ -1,5 +1,12 @@
 import { afterEach, it, vi, expect } from "vitest";
-import { act, render, screen, cleanup, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  screen,
+  cleanup,
+  within,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Inbox } from "./Inbox";
 
@@ -473,7 +480,7 @@ it("filters, saves, dismisses and restores a grouped match without scoring", asy
   await user.selectOptions(screen.getByLabelText("Source"), "Lever");
   await user.type(screen.getByLabelText("Minimum fit"), "60");
   await screen.findByText("Warehouse lead");
-  expect(params.get("min_fit")).toBe("60");
+  await waitFor(() => expect(params.get("min_fit")).toBe("60"));
   expect(params.get("decision")).toBe("watch");
   expect(params.get("source")).toBe("Lever");
   expect(params.get("work_mode")).toBe("remote");
@@ -588,4 +595,43 @@ it("shows opportunity evidence and allows requesting a full review below the pre
         opts.method === "POST",
     ),
   ).toBe(true);
+});
+
+it("selects a posting without expanding it and returns focus to results on page changes", async () => {
+  const user = userEvent.setup();
+  vi.stubGlobal("fetch", async (url: string) => {
+    const second = url.includes("offset=10");
+    return Response.json({
+      items: [
+        {
+          id: second ? "2" : "1",
+          last_seen: "2026-01-01",
+          posting: {
+            title: second ? "Designer" : "Analyst",
+            company: "Pine",
+            url: "https://example.com/job",
+          },
+        },
+      ],
+      more: !second,
+    });
+  });
+  render(<Inbox score={vi.fn()} />);
+  const select = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "Select Analyst at Pine",
+  });
+  await user.click(select.labels![0]);
+  expect(select.checked).toBe(true);
+  expect(
+    screen
+      .getByRole("button", { name: "Analyst" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  const results = screen.getByRole("region", { name: "Postings" });
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByText("Designer");
+  expect(document.activeElement).toBe(results);
+  await user.click(screen.getByRole("button", { name: "Previous" }));
+  await screen.findByText("Analyst");
+  expect(document.activeElement).toBe(results);
 });

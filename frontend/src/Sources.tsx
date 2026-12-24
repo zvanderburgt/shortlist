@@ -1,10 +1,11 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { SettingToggle } from "./SettingToggle";
 import { ScopeSummary, type RunScope } from "./ScopeSummary";
 import { DigestSettings } from "./Digest";
 import { Discovery, Schedule } from "./Discovery";
 import { useEffect, useRef, useState } from "react";
 import { Trail } from "./Trail";
-import { Building2, Plus, Search } from "lucide-react";
+import { ArrowRight, Building2, Plus, Search } from "lucide-react";
 import { api, Run } from "./api";
 
 type Board = { name: string; url: string };
@@ -153,12 +154,17 @@ export function Sources({
       ? panelId
       : "boards"
     : localPanel;
-  const [openedSources, keepSources] = useState(panel !== "models");
+  const [openedDigest, keepDigest] = useState(panel === "digest");
   useEffect(() => {
-    if (panel !== "models") keepSources(true);
+    if (panel === "digest") keepDigest(true);
   }, [panel]);
+  const showSources = panel === "boards" || panel === "schedules";
+  const [openedSources, keepSources] = useState(showSources);
+  useEffect(() => {
+    if (showSources) keepSources(true);
+  }, [showSources]);
   return (
-    <div className="stack">
+    <div className="stack settings-page">
       <div
         className="section-switch settings-navigation"
         role="group"
@@ -184,15 +190,34 @@ export function Sources({
           </button>
         )}
         {navigate && (
-          <button onClick={() => navigate("/experience/preferences")}>
-            Job preferences
-          </button>
+          <a
+            href="/experience/preferences"
+            onClick={(event) => {
+              if (
+                event.button ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              )
+                return;
+              event.preventDefault();
+              navigate("/experience/preferences");
+            }}
+          >
+            Job preferences <ArrowRight size={15} aria-hidden />
+          </a>
         )}
       </div>
 
       {panel === "models" && models}
-      {(openedSources || panel !== "models") && (
-        <div hidden={panel === "models"}>
+      {openedDigest && (
+        <div hidden={panel !== "digest"}>
+          <DigestSettings run={run} expanded />
+        </div>
+      )}
+      {(openedSources || showSources) && (
+        <div hidden={!showSources}>
           <SourceSettings
             run={run}
             active={active}
@@ -256,13 +281,13 @@ function Suggestions({
 }) {
   const [open, setOpen] = useState(false);
   const [data, setData] = useState<SuggestedSources>();
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   const [attempt, retry] = useState(0);
   useEffect(() => {
     if (!open) return;
     const controller = new AbortController();
     setData(undefined);
-    setFailed(false);
+    setFailed("");
     api<SuggestedSources>(
       "/sources/suggestions",
       undefined,
@@ -272,8 +297,13 @@ function Suggestions({
       .then((result) => {
         if (!controller.signal.aborted) setData(result);
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          setFailed(
+            error instanceof Error
+              ? error.message
+              : "Check your connection and retry.",
+          );
       });
     return () => controller.abort();
   }, [open, version, attempt]);
@@ -287,12 +317,11 @@ function Suggestions({
           employer or use your JSearch quota.
         </p>
         {failed ? (
-          <div className="warning spread">
-            <p role="status">Couldn’t load suggestions.</p>
+          <ErrorNotice summary="Couldn’t load suggestions." message={failed}>
             <button className="secondary" onClick={() => retry(attempt + 1)}>
               Retry
             </button>
-          </div>
+          </ErrorNotice>
         ) : !data ? (
           <p role="status">Checking stored jobs…</p>
         ) : (
@@ -390,10 +419,6 @@ function SourceSettings({
   panel: string;
   navigate?: (path: string) => void;
 }) {
-  const [openedDigest, keepDigest] = useState(panel === "digest");
-  useEffect(() => {
-    if (panel === "digest") keepDigest(true);
-  }, [panel]);
   const [data, set] = useState<SourcesData>();
   const [query, search] = useState("");
   const [providerFilter, setProviderFilter] = useState("");
@@ -409,27 +434,31 @@ function SourceSettings({
   const [workdayQueries, setWorkdayQueries] = useState<Record<string, string>>(
     {},
   );
-  const [failed, fail] = useState(false);
+  const [failed, fail] = useState("");
   const [retry, refresh] = useState(0);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    fail(false);
+    fail("");
     api<SourcesData>("/sources", undefined, "GET", controller.signal)
       .then(set)
-      .catch(() => {
-        if (!controller.signal.aborted) fail(true);
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          fail(
+            error instanceof Error
+              ? error.message
+              : "Check your connection and retry.",
+          );
       });
     return () => controller.abort();
   }, [active, retry]);
   if (failed)
     return (
-      <div className="warning spread">
-        <p role="status">Couldn’t load sources.</p>
+      <ErrorNotice summary="Couldn’t load sources." message={failed}>
         <button className="secondary" onClick={() => refresh(retry + 1)}>
           Retry loading sources
         </button>
-      </div>
+      </ErrorNotice>
     );
   if (!data) return <p role="status">Loading sources…</p>;
   const {
@@ -782,18 +811,14 @@ function SourceSettings({
           run={run}
         />
       </div>
-      <div hidden={panel !== "digest"}>
-        {openedDigest && <DigestSettings run={run} expanded />}
-      </div>
       <div className="stack" hidden={panel !== "boards"}>
         <section className="card stack">
           <div className="scenic-header">
             <Trail scene="lookout" />
             <h2>Job sources</h2>
             <p>
-              Job preferences screen and rank postings after discovery. They
-              don’t start a web search for your role or city. Choose which
-              boards, feeds and searches to check below.
+              Choose where to look for jobs. Job preferences filter and rank
+              results. To search by role or city, add a search below.
             </p>
           </div>
           <div className="setting-group">
@@ -940,7 +965,7 @@ function SourceSettings({
                 vacancies.
               </small>
             )}
-            {findError && <p role="alert">{findError}</p>}
+            {findError && <ErrorNotice message={findError} />}
             {findResult && (
               <div className="stack">
                 {findResult.candidates.map((c) => {
@@ -1129,7 +1154,7 @@ function SourceSettings({
                 Enter <code>Company, https://...</code> or just a board URL (the
                 company name is inferred from the board slug).
               </p>
-              {bulkNote && <p role="alert">{bulkNote}</p>}
+              {bulkNote && <ErrorNotice message={bulkNote} />}
               <div className="end">
                 <button type="submit">Import boards</button>
               </div>

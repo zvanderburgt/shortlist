@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { BuildDisclosure } from "./ResumeBuild";
 import {
   Bookmark,
@@ -385,6 +386,12 @@ export function Inbox({
   function page(start: number) {
     update(filters, view, start);
   }
+  function changePage(start: number) {
+    set(undefined);
+    page(start);
+    results.current?.focus({ preventScroll: true });
+    results.current?.scrollIntoView?.({ block: "start" });
+  }
   const [data, set] = useState<Page>();
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
   const loading = state === "loading";
@@ -755,11 +762,7 @@ export function Inbox({
           </button>
         </p>
       )}
-      {error && (
-        <p role="alert" className="warning">
-          {error}
-        </p>
-      )}
+      {error && <ErrorNotice message={error} />}
       {undo && (
         <div role="status" className="info spread undo-bar">
           <span>
@@ -933,19 +936,21 @@ export function Inbox({
               <div className="posting-preview">
                 <div className="row">
                   {selectable && (
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${p.title} at ${p.company}`}
-                      disabled={pending || state !== "ready"}
-                      checked={selected.includes(id)}
-                      onChange={(event) =>
-                        select(
-                          event.target.checked
-                            ? [...selected, id]
-                            : selected.filter((key) => key !== id),
-                        )
-                      }
-                    />
+                    <label className="posting-select">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${p.title} at ${p.company}`}
+                        disabled={pending || state !== "ready"}
+                        checked={selected.includes(id)}
+                        onChange={(event) =>
+                          select(
+                            event.target.checked
+                              ? [...selected, id]
+                              : selected.filter((key) => key !== id),
+                          )
+                        }
+                      />
+                    </label>
                   )}
                   <h3>
                     <button
@@ -1072,7 +1077,7 @@ export function Inbox({
               >
                 {expanded[id] && (
                   <>
-                    <div className="row">
+                    <div className="row posting-sources">
                       {(links ?? [{ source, url: p.url }]).map((link) => (
                         <a
                           key={link.url}
@@ -1386,7 +1391,7 @@ export function Inbox({
                         )}
                       </div>
                     </details>
-                    <div className="row">
+                    <div className="row posting-actions">
                       {score &&
                         (job_id ? (
                           <button onClick={() => openRanked?.(job_id)}>
@@ -1426,14 +1431,11 @@ export function Inbox({
         )}
       </div>
       {state === "ready" && (offset > 0 || data?.more) && (
-        <div className="spread">
+        <div className="spread inbox-pagination">
           <button
             className="secondary"
             disabled={!offset}
-            onClick={() => {
-              set(undefined);
-              page(offset - 10);
-            }}
+            onClick={() => changePage(offset - 10)}
           >
             Previous
           </button>
@@ -1441,10 +1443,7 @@ export function Inbox({
           <button
             className="secondary"
             disabled={!data?.more}
-            onClick={() => {
-              set(undefined);
-              page(offset + 10);
-            }}
+            onClick={() => changePage(offset + 10)}
           >
             Next
           </button>

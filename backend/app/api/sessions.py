@@ -21,6 +21,7 @@ from app.llm.catalog import high_claim_limits
 from app.llm.connection import CAPS, resolve
 from app.llm.errors import BudgetExceededError, LLMError
 from app.llm.ledger import LlmBudgetLedger, exceeds
+from app.llm.plan import PlanError
 from app.llm.pricing import compute_cost_usd, resolve_model_rates
 from app.llm.vault import cipher
 from app.prompts.loader import load_prompt
@@ -47,6 +48,7 @@ PROMPTS = {
     "verify_master": "v1",
 }
 STALE = "Source, permissions, target or Deep settings changed. Review the latest preview."
+CONNECTION = "Check your Deep connection and model access before resuming this draft."
 UNCERTAIN = (
     "Deep may have charged for the interrupted step. Resume only to request that step again."
 )
@@ -406,12 +408,13 @@ async def authority(db, uid, data, base, *, lock=False):
         db, uid, data["doc_id"], data["target_id"], base, lock=lock
     )
     if (
-        problem
-        or route(cfg) != data["consent"]
+        route(cfg) != data["consent"]
         or bindings != data["bindings"]
         or confirmed(doc) != data["confirmed"]
     ):
         raise HTTPException(409, STALE)
+    if problem:
+        raise HTTPException(428, CONNECTION)
     return user, cfg, names, [*rules, *(PhraseDigest(*r) for r in data["restrictions"])]
 
 
@@ -423,7 +426,9 @@ async def check(factory, uid, key, ticket, base):
             return False
         try:
             await authority(db, uid, data, base)
-        except HTTPException:
+        except HTTPException as exc:
+            if exc.status_code == 428:
+                raise
             return False
         return bool(await db.scalar(select(Run.id).where(*active(uid, key, ticket))))
 
@@ -527,14 +532,26 @@ async def run(factory, uid, key, ticket, base):
             ticket = attempt
         except Exception as exc:
             # A timeout, interrupted process or lost response is never a free retry.
-            # Never copy provider errors, note excerpts or validation inputs to history.
-            stale = isinstance(exc, HTTPException) or (
-                isinstance(exc, LLMError) and exc.error_code == "evidence_changed"
-            )
+            # Only PlanError carries a sanitized provider message. Never store raw responses.
             message = UNCERTAIN if sent else "Draft interrupted. Resume from the saved step."
-            if isinstance(exc, BudgetExceededError):
+            stale = isinstance(exc, LLMError) and exc.error_code == "evidence_changed"
+            if isinstance(exc, PlanError):
+                if exc.status_code == 429:
+                    message = (
+                        f"{exc.detail} Resume when usage is available again. "
+                        "Drafts expire 24 hours after creation."
+                    )
+                else:
+                    message = f"{exc.detail} {UNCERTAIN}"
+            elif isinstance(exc, HTTPException):
+                stale = exc.status_code in (404, 409)
+                if exc.status_code == 428:
+                    message = CONNECTION
+                elif exc.status_code == 503:
+                    message = "Deep is temporarily unavailable. Try resuming later."
+            elif isinstance(exc, BudgetExceededError):
                 message = BUDGET
-            if isinstance(exc, ValueError):
+            elif isinstance(exc, ValueError):
                 message = "Deep returned unusable evidence. Review the source or retry the step."
             changes = dict(state="failed", error=message, ticket=None)
             if stale:
@@ -644,7 +661,10 @@ async def resume(
         if not row.payload:
             raise HTTPException(409, STALE)
         await authority(db, uid, row.payload, base, lock=True)
-    except HTTPException:
+    except HTTPException as exc:
+        if exc.status_code == 428:
+            await db.rollback()
+            raise
         row.state, row.ticket, row.payload, row.error = "failed", None, {}, STALE
         await db.commit()
         raise HTTPException(409, STALE) from None

@@ -476,7 +476,7 @@ export function Jobs({
             hidden={!adding}
             onChange={() => markDirty(true)}
             onReset={() => markDirty(false)}
-            className="card stack"
+            className="card stack add-job-form"
             onSubmit={(e) => {
               e.preventDefault();
               const form = e.currentTarget;

@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 /// <reference types="vite/client" />
 import { useRef, useState } from "react";
 import { Copy, FilePlus2, Plus } from "lucide-react";
@@ -86,7 +87,7 @@ export function ExperienceSources({
           or server and never follows links.
         </p>
       </div>
-      <div className="row">
+      <div className="row source-actions">
         <input
           hidden
           ref={input}
@@ -174,9 +175,10 @@ export function ExperienceSources({
             </summary>
             <div className="stack">
               {row.error && (
-                <p className="warning" role="alert">
-                  {row.error} Paste the text below or remove this file.
-                </p>
+                <ErrorNotice
+                  message={row.error}
+                  summary="Paste the text below or remove this file."
+                />
               )}
               <small>Destination · {destination}</small>
               <label>

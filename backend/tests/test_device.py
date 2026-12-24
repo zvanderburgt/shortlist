@@ -15,7 +15,9 @@ from app.llm.connection import Connection, candidate
 from app.llm.ledger import LlmBudgetLedger
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
+from tests.conftest import _make_client_for_user
 from tests.test_connection import BODY, KEY, URL, response
+from tests.test_experience_sessions import RUN, review, source, status
 
 PATH = "/api/connection/device/deep"
 CODE = "ABCD-9999"
@@ -124,7 +126,9 @@ class Runtime:
                             **event,
                             "item": dict(
                                 type="commandExecution" if outcome == "tool" else "agentMessage",
-                                text="bad" if outcome == "repair" else '{"ok":true}',
+                                text=outcome
+                                if outcome.startswith("{")
+                                else ("bad" if outcome == "repair" else '{"ok":true}'),
                             ),
                         },
                     )
@@ -225,6 +229,53 @@ async def test_cancel_and_expiry(workspace, runtime, expire, monkeypatch):
         assert not status.json()["connected"]
         assert ("expired" if expire else "canceled") in status.json()["message"]
         assert runtime.calls[-1][1:] == ("account/login/cancel", {"loginId": "local"})
+
+
+async def test_codex_limit_preserves_uploaded_resume(workspace, test_env, runtime):
+    _, cfg = workspace
+    factory, user, _, _ = test_env
+    runtime.accounts.add(user.id.hex + "deep")
+    codex.marker(cfg, user.id, "deep").touch()
+    settings = candidate(cfg, Connection.model_validate(SPLIT))
+    runtime.outcomes = ["usageLimitExceeded", '{"blocks":[]}']
+    async with _make_client_for_user(factory, user, settings) as client:
+        body, _ = await review(client, dict(destination="multiple", **await source(client)))
+        created = (await client.post(RUN, json=body)).raise_for_status().json()
+        info = await status(client)
+        assert info["stage"] == "extract 1/1"
+        assert "Codex usage limit reached" in info["error"] and info["can_resume"]
+        assert CODE not in str(info) and "Resume" in info["error"]
+        usage = (await client.get("/api/ops/llm-usage")).raise_for_status().json()
+        assert usage["recent_runs"][0]["error_code"] == "chatgpt_429"
+        (await client.post(f"{RUN}/{created['id']}/resume")).raise_for_status()
+        assert (await status(client))["state"] == "completed"
+        assert not runtime.outcomes
+
+
+async def test_codex_disconnect_before_dispatch_keeps_draft(
+    workspace, test_env, runtime, monkeypatch
+):
+    _, cfg = workspace
+    factory, user, _, _ = test_env
+    marker = codex.marker(cfg, user.id, "deep")
+    marker.touch()
+    settings = candidate(cfg, Connection.model_validate(SPLIT))
+    reserve = LlmBudgetLedger.reserve_attempt
+
+    async def disconnect(*args, **kwargs):
+        reservation = await reserve(*args, **kwargs)
+        marker.unlink()
+        return reservation
+
+    monkeypatch.setattr(LlmBudgetLedger, "reserve_attempt", disconnect)
+    async with _make_client_for_user(factory, user, settings) as client:
+        body, _ = await review(client, dict(destination="multiple", **await source(client)))
+        (await client.post(RUN, json=body)).raise_for_status()
+        info = await status(client)
+        assert "connection" in info["error"] and info["can_resume"]
+        marker.touch()
+        usage = (await client.get("/api/ops/llm-usage")).raise_for_status().json()
+        assert not usage["recent_runs"] and not runtime.calls
 
 
 async def test_device_turn_retries_and_repair(workspace, test_env, runtime):

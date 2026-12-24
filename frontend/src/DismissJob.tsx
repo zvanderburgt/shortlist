@@ -40,7 +40,7 @@ export function DismissJob({
       {visible && (
         <dialog
           ref={ref}
-          className="card"
+          className="card dismiss-dialog"
           aria-label={bulk ? "Dismiss selected jobs" : "Dismiss job"}
           onCancel={(event) => (saving ? event.preventDefault() : show(false))}
         >
@@ -112,22 +112,25 @@ export function DismissJob({
                 reduces priority for exact matches by up to 10 points on the
                 next ranking run. Restoring the job removes this preference.
               </small>
-              <div className="end">
-                <button
-                  type="button"
-                  className="ghost"
-                  onClick={() => show(false)}
-                >
-                  Cancel
-                </button>
-                <button>{saving ? "Dismissing…" : "Confirm dismissal"}</button>
-              </div>
-              {error && (
-                <p role="alert">
-                  Couldn’t save the dismissal. Try again or cancel.
-                </p>
-              )}
             </fieldset>
+            <div className="end">
+              <button
+                disabled={saving}
+                type="button"
+                className="ghost"
+                onClick={() => show(false)}
+              >
+                Cancel
+              </button>
+              <button disabled={saving}>
+                {saving ? "Dismissing…" : "Confirm dismissal"}
+              </button>
+            </div>
+            {error && (
+              <p role="alert">
+                Couldn’t save the dismissal. Try again or cancel.
+              </p>
+            )}
           </form>
         </dialog>
       )}

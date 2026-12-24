@@ -1,18 +1,29 @@
 """Owner-only master résumé workspace, decisions and current exports."""
 
 from io import BytesIO
+from typing import Literal
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_llm_client
+from app.api.profile import get_profile
 from app.api.variants import build_error
 from app.auth.deps import get_current_user
 from app.config import Settings
-from app.db.models import ExperienceDocument, User
+from app.db.models import (
+    CandidateProfile,
+    EditorialBlock,
+    ExperienceDocument,
+    ExperienceSession,
+    ProfileClaim,
+    ResumeMaster,
+    SourceDocument,
+    User,
+)
 from app.db.session import get_db
 from app.llm.connection import configured
 from app.llm.errors import LLMError
@@ -30,6 +41,48 @@ router = APIRouter(prefix="/api/experience", tags=["experience"])
 @router.get("/workspace")
 async def workspace(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     result = await documents.workspace(db, user.id)
+    await db.commit()
+    return result
+
+
+class ResetExperience(Contract):
+    confirmation: Literal["DELETE"]
+
+
+@router.post("/reset")
+async def reset_experience(
+    body: ResetExperience,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    uid = user.id
+    # Session workers claim their ticket before locking the profile, sources and claims.
+    # Removing tickets also prevents a late provider response from staging new blocks.
+    await db.execute(delete(ExperienceSession).where(ExperienceSession.user_id == uid))
+    profiles = await db.scalars(
+        select(CandidateProfile)
+        .where(CandidateProfile.user_id == uid)
+        .order_by(CandidateProfile.version.desc())
+        .with_for_update()
+    )
+    for profile in profiles:
+        prefs = dict(profile.preferences_json)
+        prefs.pop("resume_sources", None)
+        prefs.pop("resume_contact", None)
+        profile.preferences_json = prefs
+        profile.version += 1
+    await db.execute(
+        select(SourceDocument.id)
+        .where(SourceDocument.user_id == uid)
+        .order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
+        .with_for_update()
+    )
+    await db.execute(delete(ProfileClaim).where(ProfileClaim.user_id == uid))
+    await documents.owner_lock(db, uid)
+    for model in (EditorialBlock, ExperienceDocument, ResumeMaster, SourceDocument):
+        await db.execute(delete(model).where(model.user_id == uid))
+    await db.flush()
+    result = await get_profile(user, db)
     await db.commit()
     return result
 

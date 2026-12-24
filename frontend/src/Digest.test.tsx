@@ -160,6 +160,11 @@ it("keeps the scheduled report separate from current inbox results", async () =>
   render(<MorningDigest browse={browse} configure={configure} />);
   await screen.findByText(/Top matches/);
   expect(
+    screen
+      .getByRole("link", { name: "Lever · Nurse at Pine" })
+      .getAttribute("href"),
+  ).toBe("https://jobs.lever.co/pine");
+  expect(
     screen.queryByText(/Check Sources and Ops|budget cap reached/),
   ).toBeNull();
   await user.click(screen.getByText("Review discovered jobs"));

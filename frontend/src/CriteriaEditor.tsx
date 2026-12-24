@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { api, Criteria, CriteriaPreset, readable } from "./api";
@@ -478,11 +479,7 @@ export function CriteriaEditor({
         </fieldset>
         {pending && <small role="status">Working…</small>}
         {message && <p role="status">{message}</p>}
-        {error && (
-          <p role="alert" className="warning">
-            {error}
-          </p>
-        )}
+        {error && <ErrorNotice message={error} />}
       </div>
     </details>
   );

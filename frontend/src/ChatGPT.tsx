@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError } from "./api";
 
@@ -284,11 +285,13 @@ export function ChatGPT({
               page failed to load. Keep the address private.
             </small>
           ) : problem ? (
-            <p className="warning" role="alert">
-              {session.lan_trusted === false
-                ? "To paste a return URL, trust this address above and start a new sign-in."
-                : problem}
-            </p>
+            <ErrorNotice
+              message={
+                session.lan_trusted === false
+                  ? "To paste a return URL, trust this address above and start a new sign-in."
+                  : problem
+              }
+            />
           ) : session.pending && !busy && !link ? (
             <p role="status">
               This tab has no active return link. Choose Continue with ChatGPT
@@ -312,7 +315,7 @@ export function ChatGPT({
         </div>
       )}
       {(error || session.message) && (
-        <p role="alert">{error || session.message}</p>
+        <ErrorNotice message={error || session.message!} />
       )}
       <dialog ref={dialog} className="card" aria-labelledby="plan-title">
         <h2 id="plan-title">You’re using your ChatGPT plan</h2>

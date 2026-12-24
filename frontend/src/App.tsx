@@ -1,3 +1,4 @@
+import { ErrorNotice } from "./ErrorNotice";
 import { isFullDraft, useResumeBuild } from "./ResumeBuild";
 import { DeliveryHistory, MorningDigest } from "./Digest";
 import { DiscoveryRuns } from "./Discovery";
@@ -129,6 +130,71 @@ function LocalDiscovery({
   );
 }
 
+function ExperienceReset({
+  disabled,
+  remove,
+}: {
+  disabled: boolean;
+  remove: (confirmation: string) => void;
+}) {
+  const [confirmation, setConfirmation] = useState<string>();
+  return (
+    <section className="card stack" aria-label="Experience data">
+      <h2>Experience data</h2>
+      <p>
+        Permanently delete saved uploads, contact details, experience, skills,
+        drafts, review history and your master résumé. This also turns off
+        automatic master updates.
+      </p>
+      <p>
+        Saved jobs, job-specific résumés, job preferences, model connections and
+        usage history stay in place.
+      </p>
+      {confirmation === undefined ? (
+        <div>
+          <button
+            className="secondary danger-text"
+            disabled={disabled}
+            onClick={() => setConfirmation("")}
+          >
+            Delete all experience
+          </button>
+        </div>
+      ) : (
+        <>
+          <p role="alert">
+            This cannot be undone. Unsaved experience edits will be lost.
+            Requests already sent to Deep may still count toward usage.
+          </p>
+          <label>
+            Type DELETE to confirm
+            <input
+              autoComplete="off"
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+          </label>
+          <div className="row reset-actions">
+            <button
+              className="secondary"
+              onClick={() => setConfirmation(undefined)}
+            >
+              Cancel
+            </button>
+            <button
+              className="secondary danger-text"
+              disabled={disabled || confirmation !== "DELETE"}
+              onClick={() => remove(confirmation)}
+            >
+              Permanently delete all experience
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
 export function App() {
   const { health, refresh } = useHealth();
   const [local, readLocal] = useState(false);
@@ -172,6 +238,7 @@ export function App() {
   const [failures, setFailures] = useState<Record<string, string>>({});
   const working =
     page === "Shortlist" && building ? "Building resume" : pending[page];
+  const [experienceReset, setExperienceReset] = useState(0);
   const [experienceReady, setExperienceReady] = useState(false);
   useEffect(() => {
     if (base === "/experience/skills") setExperienceReady(false);
@@ -353,7 +420,7 @@ export function App() {
         <p className="info">
           Working locally in Shortlist. Connect a provider to draft with Deep.
         </p>
-        {error && <p role="alert">{error}</p>}
+        {error && <ErrorNotice message={error} />}
         {busy && <p role="status">{busy}…</p>}
         <fieldset disabled={!!busy}>
           <ProfilePage
@@ -399,11 +466,7 @@ export function App() {
   if (connectionPanel && !data)
     return (
       <>
-        {error && (
-          <p className="warning" role="alert">
-            {error}
-          </p>
-        )}
+        {error && error !== setup?.problem && <ErrorNotice message={error} />}
         {busy && <p role="status">{busy}…</p>}
         {connectionPanel}
       </>
@@ -414,7 +477,7 @@ export function App() {
         <Brand />
         <div className="card">
           <h1>{locked ? "Unlock workspace" : "Shortlist"}</h1>
-          {error && <p role="alert">{error}</p>}
+          {error && <ErrorNotice message={error} />}
           {busy ? (
             <p role="status">{busy}…</p>
           ) : locked && passwordMode && location.protocol !== "https:" ? (
@@ -590,17 +653,19 @@ export function App() {
             </div>
           )}
           {message && (
-            <div className="notice warning" role="alert">
-              {message} {message.includes("ChatGPT") && <ManageUsage />}
-              <button
-                className="ghost"
-                onClick={() => {
-                  setError("");
-                  setFailures((old) => ({ ...old, [page]: "" }));
-                }}
-              >
-                Dismiss
-              </button>
+            <div className="workspace-error">
+              <ErrorNotice message={message}>
+                {message.includes("ChatGPT") && <ManageUsage />}
+                <button
+                  className="ghost"
+                  onClick={() => {
+                    setError("");
+                    setFailures((old) => ({ ...old, [page]: "" }));
+                  }}
+                >
+                  Dismiss
+                </button>
+              </ErrorNotice>
             </div>
           )}
           {reached.length > 0 && !message && (
@@ -632,6 +697,7 @@ export function App() {
             <div hidden={view !== "Experience"}>
               {(page === "Experience" || last.experience) && (
                 <ProfilePage
+                  key={experienceReset}
                   active={page === "Experience" && !setup}
                   panel={
                     page === "Experience"
@@ -787,6 +853,27 @@ export function App() {
                         })}
                       </div>
                       <Upgrade />
+                      {page === "Settings" && (
+                        <ExperienceReset
+                          disabled={anyPending || !!building}
+                          remove={(confirmation) =>
+                            execute("Deleting experience", async () => {
+                              const profile = await api<Data["profile"]>(
+                                "/experience/reset",
+                                { confirmation },
+                              );
+                              patch({ profile, docs: [], claims: [] });
+                              setExperienceReady(false);
+                              setExperienceReset((n) => n + 1);
+                              setFailures((old) => ({
+                                ...old,
+                                Experience: "",
+                              }));
+                              navigate("/experience/import");
+                            })
+                          }
+                        />
+                      )}
                     </section>
                   }
                   run={run}

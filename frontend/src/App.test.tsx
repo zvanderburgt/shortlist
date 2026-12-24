@@ -164,6 +164,35 @@ afterEach(() => {
 });
 
 describe("Experience", () => {
+  it("requires explicit confirmation and returns to a clean upload after reset", async () => {
+    responses["/claims"] = [claim];
+    responses["/intake/documents"] = [preview];
+    responses["/experience/reset"] = { ...profile, version: 2 };
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByText("1 confirmed detail");
+    await user.click(await link("Settings"));
+    await user.click(await button("Models & system"));
+    await user.click(await button("Delete all experience"));
+    const confirm = "Permanently delete all experience";
+    await user.type(screen.getByLabelText("Type DELETE to confirm"), "delete");
+    expect((await button(confirm)).disabled).toBe(true);
+    await user.click(await button("Cancel"));
+    expect(calls.some((c) => c.path === "/experience/reset")).toBe(false);
+    await user.click(await button("Delete all experience"));
+    await user.type(screen.getByLabelText("Type DELETE to confirm"), "DELETE");
+    await user.click(await button(confirm));
+    await button("Yes, use my résumé");
+    expect(location.pathname).toBe("/experience/import");
+    expect(screen.queryByLabelText("Saved résumés and entries")).toBeNull();
+    expect(calls.filter((c) => c.path === "/experience/reset")).toEqual([
+      expect.objectContaining({
+        method: "POST",
+        body: { confirmation: "DELETE" },
+      }),
+    ]);
+  });
+
   it("focuses adjacent role options on selected target roles", async () => {
     const user = userEvent.setup();
     render(<App />);

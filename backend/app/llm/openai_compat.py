@@ -305,10 +305,14 @@ class OpenAICompatClient:
 
             async def check_consent(reservation=run_id):
                 nonlocal finalized
-                if still_allowed and not await still_allowed():
+                try:
+                    if still_allowed and not await still_allowed():
+                        raise LLMError("Evidence changed", error_code="evidence_changed")
+                except Exception:
+                    # Consent checks run before dispatch, even when the provider goes offline.
                     await self._ledger.release_unsent(reservation)
                     finalized = True
-                    raise LLMError("Evidence changed", error_code="evidence_changed")
+                    raise
 
             try:
                 # Revalidate after the budget wait and again after Codex session setup.
