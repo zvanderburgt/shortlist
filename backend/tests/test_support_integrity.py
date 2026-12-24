@@ -9,7 +9,7 @@ from app.db.models import ProfileClaim, ResumeVariant
 from app.resume.experience import evidence, limits
 from app.resume.library import library
 from app.resume.validator import PhraseDigest, prohibited
-from tests.test_drafting import bullet, outline, verdict
+from tests.test_drafting import bullet, verdict
 from tests.test_support import approve
 from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as setup
@@ -142,9 +142,9 @@ async def test_source_rules_survive_edits_and_only_their_own_withdrawal_releases
         for purpose in ("local", "matching", "resume"):
             assert cid not in {c.id for c in await evidence(db, user.id, purpose)}
         assert cid not in (await library(db, user.id))[0]
-    provider.mock(side_effect=[outline("real"), completion(lines=[bullet(ORIGINAL)])])
+    provider.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     assert (await client.post(job + "/tailor")).is_success
-    assert provider.call_count == 2
+    assert provider.call_count == 1
     for call in provider.calls:
         assert edit["claim_text"] not in call.request.content.decode()
         assert rule not in call.request.content.decode()
@@ -168,7 +168,7 @@ async def test_inherited_rules_block_review_and_legacy_replay(setup, test_env):
     cid = (await client.put(path, json=answer)).json()[1]["id"]
     rule = "Used Python to review invoices"
     writer = completion(lines=[bullet(rule, cid)])
-    route.mock(side_effect=[outline(cid), writer, verdict("supported")])
+    route.mock(side_effect=[writer, verdict("supported")])
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
     assert draft["validation_report_json"]["reviewed_indices"] == [0]
     assert rule in draft["rendered_markdown"]
@@ -199,14 +199,14 @@ async def test_inherited_rules_block_review_and_legacy_replay(setup, test_env):
     for path in (variant, legacy):
         assert (await client.get(path)).json()["evidence_status"] == "stale"
         assert (await client.post(path + "/render", json=replay)).status_code == 409
-    assert route.call_count == 3
-    route.mock(side_effect=[outline(cid), writer])
+    assert route.call_count == 2
+    route.mock(return_value=writer)
     result = await client.post(job + "/tailor")
     assert result.is_success, result.text
     assert fact in result.json()["rendered_markdown"] and rule not in result.text
     assert result.json()["validation_report_json"]["generation"]["locally_filtered"] == 1
-    assert route.call_count == 5
-    for call in route.calls[3:]:
+    assert route.call_count == 3
+    for call in route.calls[2:]:
         assert rule not in call.request.content.decode()
         assert "notes.md" not in call.request.content.decode()
 

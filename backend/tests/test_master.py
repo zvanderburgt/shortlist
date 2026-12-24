@@ -324,7 +324,7 @@ async def test_empty_master_clears_previous_result_without_spending(setup, test_
         assert record.revision is record.outline is record.usage is None
 
 
-async def test_worker_recovers_a_pre_migration_lease_only_after_expiry(setup, test_env):
+async def test_worker_retires_a_pre_migration_lease_without_spending_after_expiry(setup, test_env):
     client, _, _, route, _ = setup
     factory, user, _, cfg = test_env
     route.mock(return_value=outline("real"))
@@ -345,8 +345,8 @@ async def test_worker_recovers_a_pre_migration_lease_only_after_expiry(setup, te
         record = await db.get(ResumeMaster, user.id)
         record.due_at = datetime.now(UTC) - timedelta(seconds=1)
     await refresh_due({"factory": factory, "settings": cfg})
-    assert (await client.get("/api/master")).json()["state"] == "ready"
-    assert route.call_count == 1
+    assert (await client.get("/api/master")).json() == {"state": "stale", "automatic": True}
+    assert not route.called
 
 
 async def test_stale_request_cannot_replace_newer_master(setup, test_env):

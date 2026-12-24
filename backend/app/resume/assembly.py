@@ -14,10 +14,11 @@ from pydantic import (
 
 from app.jobs.scoring import qualification_coverage
 from app.resume.constraints import separate_notes
+from app.resume.experience import draft_issue, has_support
 from app.resume.export import chronology, layout, section, title
-from app.resume.grouping import clean, master_experience
+from app.resume.grouping import clean, master_experience, narrative_reference
 from app.resume.pii import scrub_resume_pii
-from app.resume.support import independent, relationship
+from app.resume.support import identity, relationship
 from app.resume.tailoring import ClaimId, Contract, lineage
 from app.resume.validator import prohibited
 
@@ -58,14 +59,34 @@ class Source:
                 prose = public
         except ValidationError:
             prose, master = "", []
-        self.master = {signature(item): item.parent_index is not None for item in master}
+        self.prose = prose.strip()
+        self.master = set()
+        for item in master:
+            path = [signature(item)]
+            while item.parent_index is not None:
+                item = master[item.parent_index]
+                path.append(signature(item))
+            self.master.add(tuple(path))
         self.lines = [line.expandtabs().rstrip() for line in prose.splitlines() if line.strip()]
 
     def supports(self, c, claims):
-        if signature(c) in self.master:
-            return bool(c.parent_id) == self.master[signature(c)]
+        path = [signature(c)]
+        node = c
+        while node.parent_id:
+            node = claims.get(node.parent_id)
+            if not node or len(path) >= 3:
+                return False
+            path.append(signature(node))
+        if tuple(path) in self.master:
+            return True
+        reference = (getattr(c, "experience", None) or {}).get("passage")
+        if reference:
+            return not c.parent_id and reference == narrative_reference(self.prose, c)
+        # A model quote found elsewhere in the file cannot substantiate this
+        # match. The cited words must also occur in the matched source block.
+        quote = clean(getattr(c, "original_text", None) or "")
         if c.category == "skill":
-            return any(clean(line) == c.claim_text for line in self.lines)
+            return any(clean(line) == c.claim_text and quote in clean(line) for line in self.lines)
         # Only accept contiguous, unambiguous blocks. Never combine a heading,
         # dates and a bullet found independently elsewhere in the same upload.
         heading = claims.get(c.parent_id) if c.parent_id else c
@@ -95,7 +116,9 @@ class Source:
                     continue
                 start += 1
             if c.kind == "heading":
-                return True
+                if quote in " ".join(clean(s) for s in self.lines[i:start]):
+                    return True
+                continue
             if start >= len(self.lines) or indent(self.lines[start]) < minimum:
                 continue
             depth = indent(self.lines[start])
@@ -104,10 +127,10 @@ class Source:
                     break
                 raw = self.lines[j].lstrip()
                 if not BULLET.match(raw):
-                    if j == start and raw == c.claim_text:
+                    if j == start and raw == c.claim_text and quote in raw:
                         return True
                     break
-                if clean(raw) == c.claim_text:
+                if clean(raw) == c.claim_text and quote in clean(raw):
                     return True
         return False
 
@@ -118,64 +141,107 @@ def scope(c):
     )
 
 
-def eligible(claims, documents, preferences, banned, names):
+def project_dates_fit(project, role):
+    """Reject known date conflicts without inferring missing months or endpoints."""
+    project_open, *project_dates = chronology({"date_range": project.date_range})
+    role_open, *role_dates = chronology({"date_range": role.date_range})
+    if not project_dates or not role_dates:
+        return True
+
+    def earlier(left, right):
+        return left[0] < right[0] or (
+            left[0] == right[0] and left[1] and right[1] and left[1] < right[1]
+        )
+
+    return not (
+        earlier(project_dates[0], project_dates[-1])
+        or earlier(project_dates[-1], role_dates[-1])
+        or (not role_open and (project_open or earlier(role_dates[0], project_dates[0])))
+    )
+
+
+def source_issue(c, doc_id, documents, sources, by_id):
+    memory = getattr(c, "experience", None) or {}
+    doc = documents.get(doc_id)
+    if issue := draft_issue(c, doc):
+        return issue
+    if memory.get("approved_role"):
+        role = by_id.get(c.parent_id)
+        document = documents.get(str(role.source_doc_id)) if role else None
+        if (
+            not role
+            or role.kind != "heading"
+            or role.category != "role"
+            or role.parent_id
+            or role.user_id != c.user_id
+            or (
+                role.source_doc_id
+                and (
+                    not document
+                    or document.user_id != role.user_id
+                    or not (
+                        document.confirmed_at or (role.experience or {}).get("approved_excerpt")
+                    )
+                )
+            )
+            or c.kind != "heading"
+            or c.category != "project"
+            or (doc_id and not memory.get("draft_document"))
+            or memory.get("anchor")
+            or memory["approved_role"] != relationship(c, role)
+        ):
+            return "Project link changed. Confirm the role, dates and assignment again."
+        if not project_dates_fit(c, role):
+            return "Date conflict. Check the project period against the role dates."
+    legacy_manual = not c.provenance and not doc_id and not c.kind and not c.parent_id
+    if not legacy_manual and c.provenance not in ("owner", "owner_correction"):
+        if not doc or not doc.confirmed_at or doc.user_id != c.user_id:
+            return "Source unavailable. Review and confirm the linked document."
+        if memory.get("attestation"):
+            if memory["attestation"] == [identity(c), doc.redacted_sha256]:
+                return None
+            return "Source or statement changed. Review the evidence and attest again."
+        if doc_id not in sources:
+            sources[doc_id] = Source(doc)
+        if not sources[doc_id].supports(c, by_id):
+            return "No exact evidence in this scope. Relink the source or attest this wording."
+    return None
+
+
+def eligible(claims, documents, preferences, banned, names, *, reasons=None):
     allowed = preferences.get("resume_sources")
     sources = {}
     facts = {}
     anchors = set()
     by_id = {c.id: c for c in claims}
+    if reasons is None:
+        reasons = {}
     for c in claims:
         doc_id = str(c.source_doc_id) if c.source_doc_id else None
         memory = getattr(c, "experience", None) or {}
         if not getattr(c, "verified_by_user", True) or memory.get("use", "resume") != "resume":
+            reasons[c.id] = "Confirm the fact and allow résumé use."
             continue
-        if memory.get("support_only") and not memory.get("sources") and not independent(c):
+        if memory.get("support_only") and not has_support(c):
+            reasons[c.id] = "Citation missing or conflicting. Review and relink the evidence."
             continue
         if allowed is not None and (doc_id or "manual") not in allowed:
+            reasons[c.id] = "Source excluded. Select this source in résumé settings."
             continue
-        if memory.get("approved_role"):
-            role = by_id.get(c.parent_id)
-            document = documents.get(str(role.source_doc_id)) if role else None
-            if (
-                not role
-                or role.kind != "heading"
-                or role.category != "role"
-                or role.parent_id
-                or role.user_id != c.user_id
-                or (
-                    role.source_doc_id
-                    and (
-                        not document
-                        or not document.confirmed_at
-                        or document.user_id != role.user_id
-                    )
-                )
-                or c.kind != "heading"
-                or c.category != "project"
-                or doc_id
-                or memory.get("anchor")
-                or memory["approved_role"] != relationship(c, role)
-            ):
-                continue
-        legacy_manual = not c.provenance and not doc_id and not c.kind and not c.parent_id
-        if not legacy_manual and c.provenance not in ("owner", "owner_correction"):
-            doc = documents.get(doc_id)
-            if not doc or not doc.confirmed_at:
-                continue
-            if doc_id not in sources:
-                sources[doc_id] = Source(doc)
-            if not sources[doc_id].supports(c, by_id):
-                continue
+        if issue := source_issue(c, doc_id, documents, sources, by_id):
+            reasons[c.id] = issue
+            continue
         # An interview answer may cite a nonprinting entry containing contact
         # details. Keep the permission and source checks, never its private text.
         anchors.add(c.id)
         values = [c.claim_text, c.employer_or_context, c.date_range or ""]
+        if any(prohibited(v, banned) for v in values):
+            reasons[c.id] = "Prohibited wording. Review the source exclusions or correct the fact."
+            continue
         if any(
-            scrub(v, names) != v
-            or prohibited(v, banned)
-            or re.search(r"\[REDACTED_|[\x00-\x1f]", v, re.I)
-            for v in values
+            scrub(v, names) != v or re.search(r"\[REDACTED_|[\x00-\x1f]", v, re.I) for v in values
         ):
+            reasons[c.id] = "Remove personal details, redaction markers or control characters."
             continue
         facts[c.id] = {
             "id": c.id,
@@ -190,41 +256,67 @@ def eligible(claims, documents, preferences, banned, names):
             "provenance": c.provenance,
         }
     rows = {}
-    for cid, c in facts.items():
-        if c["kind"] == "heading":
+
+    # Resolve heading failures before children so the owner sees the parent's remedy.
+    def order(pair):
+        item = pair[1]
+        return int(bool(item["parent_id"])) if item["kind"] == "heading" else 2
+
+    for cid, c in sorted(facts.items(), key=order):
+        parent_id = c["parent_id"]
+        if parent_id in reasons and reasons[parent_id] != "heading":
+            reasons[cid] = "Parent unavailable. " + reasons[parent_id]
             continue
         try:
             parents = lineage(c, facts)
         except ValueError:
+            reasons[cid] = "Invalid parent. Check the heading, context and dates."
             continue
-        # Owner answers can cite a verified heading without pretending to come from its file.
-        anchor = (getattr(by_id[cid], "experience", None) or {}).get("anchor")
-        if anchor and (anchor not in anchors or (c["parent_id"] and anchor != c["parent_id"])):
+        memory = getattr(by_id[cid], "experience", None) or {}
+        anchor = memory.get("anchor")
+        if anchor and (anchor not in anchors or (parent_id and anchor != parent_id)):
+            reasons[cid] = "Linked entry unavailable. Confirm its source and permissions."
             continue
         if parents and any(
             getattr(by_id[p["id"]], "user_id", None) != getattr(by_id[cid], "user_id", None)
             for p in parents
         ):
+            reasons[cid] = "Invalid assignment. Choose a heading in your library."
             continue
-        if anchor and anchor == c["parent_id"] and c["source_doc_id"] is None:
-            if len({p["source_doc_id"] for p in parents}) > 1 and not (
-                getattr(by_id[anchor], "experience", None) or {}
-            ).get("approved_role"):
+        if parents and c["source_doc_id"] != parents[0]["source_doc_id"]:
+            if not (
+                memory.get("approved_role")
+                or (
+                    anchor == parent_id
+                    and (c["source_doc_id"] is None or memory.get("draft_document"))
+                )
+            ):
+                reasons[cid] = "Sources differ. Explicitly link this detail to the heading."
                 continue
-        elif any(p["source_doc_id"] != c["source_doc_id"] for p in parents):
+        # A nested project can bridge documents only through an approved role.
+        if len(parents) == 2 and parents[0]["source_doc_id"] != parents[1]["source_doc_id"]:
+            if anchor != parent_id or not (getattr(by_id[parent_id], "experience", None) or {}).get(
+                "approved_role"
+            ):
+                reasons[cid] = "Confirm the project’s link to its role and both sources."
+                continue
+        if c["kind"] == "heading":
+            reasons[cid] = "heading"
             continue
         if c["kind"] == "stack" and not parents and not c["source_doc_id"]:
+            reasons[cid] = "Orphaned stack. Attach it to a project with a confirmed bullet."
             continue
-        rows[cid] = {
-            "id": cid,
-            "originals": [c, *parents],
-        }
-        row = rows[cid]
+        row = {"id": cid, "originals": [c, *parents]}
         kind = section(row)
         row["group"] = kind if kind in ("skill", "education") else scope(c)
         row["supports"] = ([p["id"] for p in parents] or [scope(c)]) if kind == "experience" else []
+        rows[cid] = row
     groups = {key for row in rows.values() for key in row["supports"]}
-    return {k: r for k, r in rows.items() if section(r) != "stack" or r["group"] in groups}
+    for cid, row in list(rows.items()):
+        if section(row) == "stack" and row["group"] not in groups:
+            reasons[cid] = "Orphaned stack. Confirm a bullet in the same project."
+            del rows[cid]
+    return rows
 
 
 def assessment(requirements, aliases, rows):

@@ -1,0 +1,441 @@
+"""Publish only explicit decisions on the precise source and wording the owner reviewed."""
+
+import uuid
+from datetime import UTC, datetime
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import Field, StrictBool
+
+from app.api.claims import invalidate_approvals, set_verified
+from app.api.support import classify
+from app.db.models import EditorialBlock, ProfileClaim, SourceDocument, new_claim_id
+from app.resume import documents as doc
+from app.resume import master
+from app.resume.assembly import project_dates_fit
+from app.resume.experience import Use, ancestry
+from app.resume.grouping import clean, valid_parent
+from app.resume.library import explanations, library
+from app.resume.revisions import fingerprint
+from app.resume.support import correction_link, identity, relationship
+from app.resume.tailoring import ClaimId, Contract
+from app.resume.validator import PhraseDigest
+
+
+class Decision(Contract):
+    id: ClaimId
+    action: Literal["approve", "reject", "edit", "dispute"]
+    use: Use
+    attest: StrictBool = False
+    edit_fact: StrictBool = False
+    text: str | None = Field(default=None, min_length=1, max_length=4000)
+    context: str | None = Field(default=None, min_length=1, max_length=255)
+    dates: str | None = Field(default=None, max_length=100)
+
+
+class Review(Contract):
+    revision: str
+    decisions: list[Decision] = Field(min_length=1, max_length=500)
+
+
+def reject(rec):
+    rec.state = "rejected"
+    rec.content = {}
+    rec.decided_at = datetime.now(UTC)
+
+
+def apply_edit(c, d):
+    if not d.attest or not d.text:
+        raise HTTPException(422, "Confirm the exact wording of your correction.")
+    c.original_text = c.original_text or c.claim_text
+    if (
+        c.kind == "heading"
+        and c.category == "project"
+        and not c.parent_id
+        and c.employer_or_context == c.claim_text
+        and d.context in (None, c.claim_text)
+    ):
+        if len(d.text) > 255:
+            raise HTTPException(422, "Shorten the project heading.")
+        c.employer_or_context = d.text
+    else:
+        c.employer_or_context = d.context or c.employer_or_context
+    c.claim_text = d.text
+    if "dates" in d.model_fields_set:
+        c.date_range = d.dates or None
+    c.provenance = "owner_correction"
+    invalidate_approvals(c)
+    data = {**(c.experience or {}), "use": d.use}
+    for k in ("conflict", "disputed"):
+        data.pop(k, None)
+    c.experience = {**data, "independent": identity(c)}
+    c.as_of = datetime.now(UTC).date()
+
+
+def validate(c, items):
+    parent = items.get(c.parent_id)
+    if c.kind == "heading" and c.category not in ("role", "project"):
+        raise HTTPException(422, "Only a job or a project can have a heading.")
+    if c.parent_id and (not parent or not valid_parent(c, parent) or not parent.verified_by_user):
+        raise HTTPException(409, "Confirm the linked heading, context and dates first.")
+    if parent and c.kind == "heading" and not project_dates_fit(c, parent):
+        raise HTTPException(422, "Check the project period against the role dates.")
+    if not ancestry(c, items):
+        raise HTTPException(422, "Check the role and project assignment.")
+
+
+def revise_heading(c, items, now, renamed=False):
+    for child in items.values():
+        if child.parent_id != c.id:
+            continue
+        if child.kind == "heading":
+            ctx = f"{c.employer_or_context} · {child.claim_text}"
+            dates = child.date_range
+        else:
+            ctx, dates = c.employer_or_context, c.date_range
+        if len(ctx) > 255:
+            raise HTTPException(422, "Shorten the employer or project heading.")
+        if (
+            renamed
+            or (ctx, dates) != (child.employer_or_context, child.date_range)
+            or (child.kind == "heading" and not project_dates_fit(child, c))
+        ):
+            child.employer_or_context = ctx
+            child.date_range = dates
+            child.updated_at = now
+            child.verified_by_user = False
+            invalidate_approvals(child)
+            if child.kind == "heading":
+                revise_heading(child, items, now, renamed=True)
+
+
+def heading_in_excerpt(title, dates, excerpt):
+    """A source can put the employer or project dates between title fields."""
+    remaining = clean(excerpt)
+    if dates and dates not in remaining:
+        return False
+    for part in title.split(" · "):
+        _, match, remaining = remaining.partition(part)
+        if not match:
+            return False
+    return True
+
+
+def fact(uid, b, d, items):
+    parent = items.get(b["parent"])
+    if b["parent"] and not parent:
+        raise HTTPException(409, "Select the parent heading too or approve it first.")
+    source = uuid.UUID(b["document_id"]) if b["document_id"] else None
+    meta = {"use": d.use}
+    if source:
+        meta["draft_document"] = b["document_hash"]
+        if b.get("local_source"):
+            meta["approved_excerpt"] = True
+    c = ProfileClaim(
+        id=new_claim_id(),
+        user_id=uid,
+        source_doc_id=source,
+        category=b["category"],
+        kind=b["kind"] if b["kind"] != "summary" else "bullet",
+        parent_id=b["parent"],
+        claim_text=b["fact"],
+        original_text=b["fact"],
+        employer_or_context=b["context"],
+        date_range=b["dates"],
+        provenance="owner",
+        verified_by_user=True,
+        experience=meta,
+    )
+    if parent and (
+        not source
+        or source != parent.source_doc_id
+        or (parent.experience or {}).get("approved_role")
+    ):
+        if c.kind == "heading":
+            meta["approved_role"] = relationship(c, parent)
+        else:
+            meta["anchor"] = parent.id
+    if b["source_hash"] or b["rules"]:
+        digest = b["source_hash"] or b["document_hash"] or fingerprint([b["quote"], b["source"]])
+        citation = dict(
+            document=digest,
+            filename=b["file"] or "Experience",
+            quote=b["quote"],
+            source_kind=b["source"],
+            scope_id=c.parent_id or c.id,
+            as_of=None,
+            linked_at=datetime.now(UTC).isoformat(),
+            restrictions=b["rules"],
+        )
+        # Heading dates and the employer are separate fields in the editor.
+        # Keep the full reviewed excerpt alongside the title used for comparison.
+        if c.kind == "heading" and heading_in_excerpt(c.claim_text, c.date_range, b["quote"]):
+            citation["excerpt"] = b["quote"]
+            citation["quote"] = c.claim_text
+        meta["sources"] = {digest: citation}
+        if b["source"] in {"project_notes", "agent_report", "master_resume"}:
+            meta["support_only"] = True
+            meta["correction_links"] = [correction_link(c, citation)]
+    if b["agent"]:
+        meta["independent"] = identity(c)
+    if d.action == "edit":
+        apply_edit(c, d)
+    validate(c, items)
+    peers = [
+        a
+        for a in items.values()
+        if (a.parent_id, a.kind, a.category, a.employer_or_context)
+        == (c.parent_id, c.kind, c.category, c.employer_or_context)
+    ]
+    if doc.claim_key(c) in {doc.claim_key(x) for x in peers}:
+        raise HTTPException(409, "This detail already exists. Review or reject the duplicate.")
+    if classify(c.claim_text, peers, "")[0] == "conflict":
+        raise HTTPException(409, "Conflicting measurement. Correct the existing detail first.")
+    return c
+
+
+async def decide(db, uid, review):
+    view = await doc.workspace(db, uid)
+    if view["revision"] != review.revision:
+        raise HTTPException(409, "Experience changed. Reload and compare before saving.")
+    items = await doc.claims(db, uid)
+    old = await doc.receipts(db, uid, ["pending", "approved"])
+    pending = {r.id: r for r in old if r.state == "pending"}
+    narratives = {
+        r.claim_id or r.id: r for r in old if r.state == "approved" and r.content.get("narrative")
+    }
+    entries = {e["id"]: e for e in view["blocks"]}
+    selected = {d.id: d for d in review.decisions}
+    if len(selected) != len(review.decisions) or not selected.keys() <= entries.keys():
+        raise HTTPException(409, "Review each current block once.")
+    targets = [entries[d.id]["claim_id"] or d.id for d in review.decisions if d.action != "reject"]
+    if len(set(targets)) != len(targets):
+        raise HTTPException(
+            409, "Choose one change per fact and review the alternatives separately."
+        )
+    now = datetime.now(UTC)
+    _, _, _, names, banned, *_ = await library(db, uid)
+    changed = set()
+    corrected = {
+        d.id
+        for d in review.decisions
+        if d.action == "edit" and (d.edit_fact or entries[d.id].get("original") is None)
+    }
+    promoted = {}
+    decisions = []
+
+    # A section can be reviewed in any display order. Resolve headings and
+    # original facts before proposals that cite them.
+    def order(d):
+        e = entries[d.id]
+        return (
+            bool(d.id in pending and pending[d.id].content["refs"]),
+            e["kind"] != "heading",
+            bool(e["parent_id"]),
+        )
+
+    for d in sorted(review.decisions, key=order):
+        r = pending.get(d.id)
+        if entries[d.id].get("removed") and d.action == "approve":
+            # Undoing an approved removal is distinct from rejecting a proposal.
+            prior = narratives[d.id]
+            prior.state, prior.content, prior.decided_at = "superseded", {}, now
+            continue
+        if d.id in narratives and (
+            not narratives[d.id].claim_id
+            or (
+                d.action == "edit" and not d.edit_fact and entries[d.id].get("original") is not None
+            )
+        ):
+            prior = narratives[d.id]
+            if d.action == "dispute":
+                reject(prior)
+                continue
+            if d.action != "edit" or not d.attest or not d.text:
+                raise HTTPException(422, "Confirm the corrected narrative.")
+            if d.use != "resume":
+                raise HTTPException(422, "Use the original facts to change permissions.")
+            r = EditorialBlock(
+                id=uuid.uuid4().hex,
+                user_id=uid,
+                state="pending",
+                claim_id=prior.claim_id,
+                content=dict(prior.content),
+                digest=fingerprint([prior.id, d.text]),
+            )
+            db.add(r)
+            prior.state = "superseded"
+            prior.content = {}
+        if r and d.action == "reject":
+            reject(r)
+            continue
+        if r:
+            b = r.content.copy()
+            if {b["parent"], *b["refs"]} & corrected:
+                raise HTTPException(409, "Save corrections before reviewing dependent wording.")
+            if not doc.current(b, items):
+                raise HTTPException(409, "The evidence changed. Request a fresh suggestion.")
+            if b["agent"] and not d.attest:
+                raise HTTPException(422, "Confirm your contribution to this agent report first.")
+            if b["document_id"]:
+                src = await db.get(
+                    SourceDocument, uuid.UUID(b["document_id"]), populate_existing=True
+                )
+                if not src or src.user_id != uid or src.redacted_sha256 != b["document_hash"]:
+                    raise HTTPException(409, "Recheck the current redacted document.")
+                if not src.confirmed_at:
+                    # Approve only this block. Keep the rest of a local import unconfirmed.
+                    b["local_source"] = True
+            b["parent"] = promoted.get(b["parent"], b["parent"])
+            b["refs"] = [promoted.get(k, k) for k in b["refs"]]
+            if b["reason"] and d.action != "edit":
+                raise HTTPException(422, "Resolve the conflicting evidence before approving.")
+            if d.action not in ("approve", "edit"):
+                raise HTTPException(422, "Reject this suggestion or resolve it manually.")
+            if b["refs"]:
+                if any(k not in items for k in b["refs"]):
+                    raise HTTPException(409, "Approve referenced facts before the overview.")
+                if d.action == "edit":
+                    if not d.attest or not d.text or b["action"] in ("remove", "move"):
+                        raise HTTPException(
+                            422, "Confirm a wording change, or edit the original fact."
+                        )
+                    b["text"] = d.text
+                    b.update(source="owner_correction", reason=None, rationale=None, ai=False)
+                if d.use != "resume":
+                    raise HTTPException(
+                        422, "Use the original fact’s permission controls to make this private."
+                    )
+                b["narrative"] = True
+            else:
+                c = fact(uid, b, d, items)
+                items[c.id] = c
+                db.add(c)
+                await db.flush()
+                changed.add(c.id)
+                promoted[r.id] = r.claim_id = c.id
+                if d.action == "edit":
+                    b.update(text=c.claim_text, fact=c.claim_text, source="owner_correction")
+                b.update(refs=[c.id], narrative=b["text"] != c.claim_text)
+            b["dependencies"] = doc.dependencies([*b["refs"], b["parent"]], items)
+            b["approved_use"] = d.use
+            b["attested"] = d.attest
+            r.content = b
+            r.state = "approved"
+            r.decided_at = now
+            decisions.append(r)
+        else:
+            c = items.get(d.id)
+            if c is None:
+                raise HTTPException(409, "This block has no editable source.")
+            if d.action in ("dispute", "reject"):
+                if d.action == "reject" and c.verified_by_user:
+                    raise HTTPException(422, "Use dispute to suspend an approved fact.")
+                c.verified_by_user = False
+                flag = "rejected" if d.action == "reject" else "disputed"
+                c.experience = {**(c.experience or {}), flag: True}
+            else:
+                if d.action == "edit":
+                    title = c.claim_text
+                    if (
+                        c.verified_by_user
+                        and d.text == title
+                        and d.context == c.employer_or_context
+                        and d.dates == c.date_range
+                        and d.attest
+                    ):
+                        c.experience = {**(c.experience or {}), "use": d.use}
+                    else:
+                        apply_edit(c, d)
+                        if c.kind == "heading":
+                            revise_heading(c, items, now, renamed=title != c.claim_text)
+                else:
+                    c.experience = {**(c.experience or {}), "use": d.use}
+                if (c.experience or {}).get("approved_role") and c.parent_id in items:
+                    c.experience = {
+                        **c.experience,
+                        "approved_role": relationship(c, items[c.parent_id]),
+                    }
+                set_verified(c, True)
+                validate(c, items)
+            c.updated_at = now
+            changed.add(c.id)
+        if r and r.claim_id:
+            for previous in old:
+                if (
+                    previous != r
+                    and previous.claim_id == r.claim_id
+                    and (
+                        previous.state == "approved"
+                        or (previous.state == "pending" and previous.id not in selected)
+                    )
+                ):
+                    previous.state = "superseded"
+                    previous.decided_at = now
+                    previous.content = {}
+    await db.flush()
+    reasons = await explanations(db, uid)
+    rows, *_ = await library(db, uid)
+    for k in changed:
+        c = items[k]
+        if not c.verified_by_user:
+            continue
+        if (c.experience or {}).get("use", "resume") == "resume" and reasons.get(k) not in {
+            "heading",
+            "citable",
+            "context",
+            "education",
+        }:
+            raise HTTPException(422, reasons.get(k, "Review the source and approval settings."))
+    for r in decisions:
+        b = r.content
+        if not doc.safe(b["text"], names, banned + [PhraseDigest(*x) for x in b["rules"]]):
+            raise HTTPException(422, "Check personal details and restricted wording.")
+        if (
+            b["narrative"]
+            and b["approved_use"] == "resume"
+            and not doc.allowed_wording(r, rows, items, names, banned)
+        ):
+            raise HTTPException(
+                422, "The proposed wording requires all supporting facts and permissions."
+            )
+    # Rebind a pending child to a just-approved parent. Preserve its original scope.
+    removed = {k for k, r in pending.items() if r.state == "rejected"}
+    for r in pending.values():
+        if r.state != "pending":
+            continue
+        b = r.content
+        if not ({b["parent"], *b["refs"]} & (promoted.keys() | removed)) and not (
+            b["parent"] in corrected and not b["refs"]
+        ):
+            continue
+        b = {
+            **b,
+            "parent": promoted.get(b["parent"], b["parent"]),
+            "refs": [promoted.get(k, k) for k in b["refs"]],
+        }
+        if removed.intersection(b["refs"]):
+            reject(r)
+            continue
+        if b["parent"] in removed:
+            b.update(reason="Related suggestion was rejected. Check the assignment.", parent=None)
+        # A pending detail inherits read-only fields in the editor. Show the
+        # corrected scope before asking the owner to confirm the assignment.
+        if r.content["parent"] in corrected and (parent := items.get(b["parent"])):
+            if b["kind"] == "heading":
+                b["context"] = f"{parent.employer_or_context} · {b['fact']}"
+            else:
+                b.update(context=parent.employer_or_context, dates=parent.date_range)
+        if {r.content["parent"], *r.content["refs"]} & corrected:
+            b.update(reason="A related fact was corrected. Check the wording and assignment.")
+        b["dependencies"] = {
+            **b["dependencies"],
+            **doc.dependencies([b["parent"], *b["refs"]], items),
+        }
+        r.content = b
+    await db.flush()
+    await doc.purge_stale(db, uid, rebuilding=True)
+    if changed:
+        await master.invalidate(db, uid)
+    await db.flush()
+    return await doc.workspace(db, uid)

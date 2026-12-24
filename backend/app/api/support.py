@@ -455,7 +455,7 @@ async def accept(
 ):
     rows = await owned_rows(db, user.id, True)
     changed = await apply_approval(db, user, body, plan(rows, body))
-    await commit_experience(db, user.id)
+    await commit_experience(db, user.id, withdrawn=body.supersedes)
     return await claim_reviews(db, user.id, list(changed.values()))
 
 
@@ -583,7 +583,7 @@ async def withdraw(
     changed = [c for c in rows.values() if remove_source(c, digest)]
     if not changed:
         raise HTTPException(404, "Source version not found.")
-    await commit_experience(db, user.id)
+    await commit_experience(db, user.id, withdrawn=digest)
     return await claim_reviews(db, user.id, changed)
 
 

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.db.models import Job, ProfileClaim, ResumeVariant, SourceDocument
 from app.resume.constraints import banned_facts
-from tests.test_drafting import bullet, outline, verdict, warm
+from tests.test_drafting import bullet, verdict
 from tests.test_variants import completion
 from tests.test_variants import setup as setup
 
@@ -47,12 +47,11 @@ async def test_replacing_citation_during_build_prevents_export(setup, stage):
                 return draft
         else:
             assert "Tested invoice payments." in request.content.decode()
-            draft = verdict("supported")
+            draft = verdict("supported")(request)
         # A second citation remains. Wording and permission alone cannot detect withdrawal.
         assert (await client.delete(f"/api/support/{cid}/{digest}")).is_success
         return draft
 
-    await warm(client, route)
     route.mock(side_effect=answer)
     result = await client.post(job + "/tailor")
     assert result.status_code == 409, result.text
@@ -64,7 +63,7 @@ async def test_saved_evidence_status_and_legacy_replay(setup, test_env):
     client, _, job, route, _ = setup
     claim = await cite(client, "Tested invoice payments")
     cid = claim["id"]
-    route.mock(side_effect=[outline(cid), completion(lines=[bullet(claim["claim_text"], cid)])])
+    route.mock(return_value=completion(lines=[bullet(claim["claim_text"], cid)]))
     original = (await client.post(job + "/tailor")).raise_for_status().json()
     path = "/api/variants/" + original["id"]
     assert (await client.get(path)).json()["evidence_status"] == "current"
@@ -100,7 +99,7 @@ async def test_saved_evidence_status_and_legacy_replay(setup, test_env):
     assert (
         await client.post("/api/claims/verify-bulk", json={"claim_ids": [cid], "verified": True})
     ).status_code == 409
-    assert route.call_count == 2
+    assert route.call_count == 1
 
 
 async def test_edited_support_claim_requires_fresh_attestation(setup):
@@ -127,7 +126,7 @@ async def test_responsibilities_are_local_and_recomputed_on_revision(setup, test
         text = "Built Python services for invoice processing"
         (await db.get(ProfileClaim, "real")).claim_text = text
         await db.commit()
-    route.mock(side_effect=[outline("real"), completion(lines=[bullet(text)])])
+    route.mock(return_value=completion(lines=[bullet(text)]))
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
     for key in ("_criteria", "posting_revision", "evidence_revision", "demonstrations"):
         assert all(key not in call.request.content.decode() for call in route.calls)
@@ -141,7 +140,7 @@ async def test_responsibilities_are_local_and_recomputed_on_revision(setup, test
     item = revision.json()["validation_report_json"]["responsibilities"]["items"][0]
     assert item["available"] == "demonstrated" and item["displayed"] == "missing"
     assert item["omission_reason"] == "selection"
-    assert route.call_count == 2
+    assert route.call_count == 1
 
 
 async def test_legacy_questions_keep_restrictions(setup, test_env):
@@ -167,7 +166,7 @@ async def test_explicit_correction_is_tied_to_the_exact_entry(setup):
     rule = {"use": "resume", "excluded": ["Designed the workflow platform"]}
     denied = await client.put(path + "/permissions", json=rule)
     assert denied.is_success
-    route.mock(side_effect=[outline("different"), completion(lines=[bullet(text)])])
+    route.mock(return_value=completion(lines=[bullet(text)]))
     assert (await client.post(job + "/tailor")).status_code == 409
     assert all(text not in call.request.content.decode() for call in route.calls)
     approved = await client.put(
@@ -175,16 +174,16 @@ async def test_explicit_correction_is_tied_to_the_exact_entry(setup):
         json={**rule, "confirm_correction": True, "updated_at": denied.json()["updated_at"]},
     )
     assert approved.is_success, approved.text
-    route.mock(side_effect=[outline("real"), completion(lines=[bullet(text[3:])])])
+    route.mock(return_value=completion(lines=[bullet(text[3:])]))
     result = await client.post(job + "/tailor")
     assert result.is_success, result.text
     assert text in result.json()["rendered_markdown"]
     assert not result.json()["validation_report_json"]["suggestions"]
     changed = await client.patch(path, json={"claim_text": text[3:], "verified_by_user": True})
     assert not changed.json()["experience"].get("correction_approval")
-    route.mock(side_effect=[outline("different"), completion(lines=[bullet(text[3:])])])
+    route.mock(return_value=completion(lines=[bullet(text[3:])]))
     assert (await client.post(job + "/tailor")).status_code == 409
-    assert route.call_count == 6
+    assert route.call_count == 3
     assert len((await client.get(job + "/variants")).json()) == 1
 
 
@@ -206,9 +205,8 @@ async def test_inherited_wording_restriction_during_review_stops_save(setup):
             anchor + "/permissions", json=dict(use="resume", excluded=[draft["text"]])
         )
         assert changed.is_success
-        return verdict("supported")
+        return verdict("supported")(request)
 
-    await warm(client, route)
     route.mock(side_effect=review)
     response = await client.post(job + "/tailor")
     assert response.status_code == 409 and route.call_count == 2

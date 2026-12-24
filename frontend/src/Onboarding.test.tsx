@@ -59,6 +59,7 @@ it("keeps edits across questions and imports text before saving or extracting", 
       next={vi.fn()}
     />,
   );
+  await user.click(screen.getByRole("button", { name: "Job Preferences" }));
   const radius = screen.getByLabelText(/Commute radius/);
   await user.type(radius, "0");
   await user.click(screen.getByText("Guide me through setup"));
@@ -77,19 +78,20 @@ it("keeps edits across questions and imports text before saving or extracting", 
   await next();
   await next();
   await user.click(screen.getByText(/Save & continue/));
-  expect(
-    JSON.parse(String(request.mock.calls[0][1].body)).preferences
-      .min_salary_cad,
-  ).toBe("85K");
-  expect(
-    JSON.parse(String(request.mock.calls[0][1].body)).preferences.criteria,
-  ).toEqual(profile.preferences.criteria);
+  const save = request.mock.calls.find(([path]) => path === "/api/profile")!;
+  expect(JSON.parse(String(save[1].body)).preferences.min_salary_cad).toBe(
+    "85K",
+  );
+  expect(JSON.parse(String(save[1].body)).preferences.criteria).toEqual(
+    profile.preferences.criteria,
+  );
+  await user.click(screen.getByText("Yes, use my résumé"));
   const file = new File(["sample"], "resume.pdf", { type: "application/pdf" });
   await user.upload(await screen.findByLabelText(/Import PDF or DOCX/), file);
   expect(await screen.findByDisplayValue("Imported text")).toBeTruthy();
-  expect(request.mock.calls[1][1].body).toBe(file);
+  expect(request.mock.calls.at(-1)?.[1].body).toBe(file);
   await user.type(screen.getByLabelText("Resume text"), " edited");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.filter(([, init]) => init.body)).toHaveLength(2);
 });
 
 it("uses the server challenge to sign in and revokes the session on lock", async () => {

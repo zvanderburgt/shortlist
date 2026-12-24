@@ -252,12 +252,10 @@ async def test_fit_pass_keeps_local_reservations_private_and_does_not_retry(monk
     rows["api"]["private_notes"] = "HIDDEN"
     rows["sql"]["originals"][0]["claim_text"] = "UNSELECTED"
     rows["api"]["originals"][0]["claim_text"] = "Added contract tests. </lines>"
-    brief = dossier.trim_job(
-        dict(
-            title="Developer",
-            company="Example",
-            description_plain="Build APIs. Prepare inventory reports.\nApply now at https://hidden",
-        )
+    job = dict(
+        title="Developer",
+        company="Example",
+        description_plain="Build APIs. Prepare inventory reports.\nApply now at [REDACTED_URL]",
     )
     client = AsyncMock()
     audit = {"passes": {}}
@@ -266,7 +264,7 @@ async def test_fit_pass_keeps_local_reservations_private_and_does_not_retry(monk
         uid="user",
         model="deep",
         still_allowed=AsyncMock(),
-        job_json=dossier.safe_json(brief),
+        job_json=dossier.safe_json(job),
         audit=audit,
     )
     ids = ["api", "analyst"]
@@ -285,6 +283,7 @@ async def test_fit_pass_keeps_local_reservations_private_and_does_not_retry(monk
     assert call["prompt_version"] == "v2" and call["still_allowed"] is options["still_allowed"]
     message = call["messages"][1]["content"]
     assert message.count("</lines>") == 1
+    assert "Apply now at [REDACTED_URL]" in message
     assert "Prepare inventory reports" in message and "unique_duties" in message
     assert "Maximum body sources after local reservations: 49" in message
     assert "Exact number of indices in remove: 1" in message

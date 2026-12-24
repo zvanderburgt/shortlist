@@ -1,0 +1,1543 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, Download, Plus, Sparkles } from "lucide-react";
+import {
+  api,
+  ApiError,
+  date,
+  readable,
+  type Data,
+  type Run,
+  type EvidenceUse,
+} from "./api";
+import { Usage } from "./EvidenceQuestion";
+import { useUnsaved } from "./hooks/useUnsaved";
+import {
+  blockedUse,
+  canAsk,
+  canGroup,
+  describe,
+  narrative,
+  differences,
+  missingParent,
+  needsReview,
+  outline,
+  permission,
+  unchanged,
+  type Decision,
+  type Entry,
+  type Section,
+  type Workspace,
+} from "./masterEditorModel";
+import "./MasterEditor.css";
+
+type EditorProps = {
+  data: Pick<Data, "claims" | "docs" | "profile">;
+  localOnly?: boolean;
+  run: Run;
+  patch: (data: Partial<Data>) => void;
+  onAdd: (targetId?: string) => void;
+  onStrengthen: (targetId?: string) => void;
+  active: boolean;
+};
+
+function focusAt(id: string) {
+  const element = document.getElementById(id);
+  element?.focus({ preventScroll: true });
+  element?.scrollIntoView?.({ block: "nearest" });
+}
+
+function message(error: unknown) {
+  return error instanceof Error
+    ? error.message
+    : "Check your connection and try again.";
+}
+
+type Session = {
+  id: string;
+  state:
+    "pending" | "running" | "failed" | "completed" | "cancelled" | "expired";
+  stage: string;
+  error?: string | null;
+  created_at: string;
+  can_resume: boolean;
+};
+const running = (session: Session) =>
+  session.state === "pending" || session.state === "running";
+
+function Sessions({
+  active,
+  refresh,
+  onAdd,
+  run,
+  localOnly,
+}: Pick<EditorProps, "active" | "onAdd" | "run" | "localOnly"> & {
+  refresh: () => void;
+}) {
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const unfinished = useRef(new Set<string>());
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const [actionError, setActionError] = useState("");
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!active || busy) return;
+    let timer: number | undefined;
+    const controller = new AbortController();
+    async function poll() {
+      try {
+        const result = await api<Session[]>(
+          "/experience/sessions",
+          undefined,
+          "GET",
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (
+          result.some(
+            (s) => s.state === "completed" && unfinished.current.has(s.id),
+          )
+        )
+          refresh();
+        unfinished.current = new Set(
+          result.filter((s) => running(s) || s.can_resume).map((s) => s.id),
+        );
+        setSessions(result);
+        setError("");
+        if (result.some(running)) timer = window.setTimeout(poll, 2000);
+      } catch (e) {
+        if (!controller.signal.aborted) setError(message(e));
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [active, busy, retry, refresh]);
+
+  function update(id: string, action: "cancel" | "resume") {
+    run(
+      action === "resume" ? "Resuming draft" : "Cancelling draft",
+      async () => {
+        setBusy(id);
+        setActionError("");
+        try {
+          await api(
+            "/experience/sessions/" + encodeURIComponent(id) + "/" + action,
+            {},
+          );
+        } catch (e) {
+          setActionError(message(e));
+          if (e instanceof ApiError && [401, 428].includes(e.status)) throw e;
+        } finally {
+          setBusy("");
+          setRetry((n) => n + 1);
+        }
+      },
+    );
+  }
+
+  function row(session: Session) {
+    const { id, state, stage, error, can_resume } = session;
+    return (
+      <div className="spread" key={id}>
+        <div>
+          <strong>
+            Draft {state} · {readable(stage)}
+          </strong>
+          <p>{date(session.created_at)}</p>
+          {running(session) && (
+            <p role="status">
+              You can leave and return while this draft is in progress.
+            </p>
+          )}
+          {error && <p>{error}</p>}
+          {can_resume && (
+            <p>
+              {localOnly
+                ? "Connect a provider to resume."
+                : "Resuming can use your Deep budget."}
+            </p>
+          )}
+          {(state === "expired" || (state === "failed" && !can_resume)) && (
+            <p>Start again and reselect any supporting files.</p>
+          )}
+        </div>
+        <div className="end">
+          {can_resume && !localOnly && (
+            <button
+              className="secondary"
+              disabled={!!busy}
+              onClick={() => update(id, "resume")}
+            >
+              Resume draft
+            </button>
+          )}
+          {(running(session) || can_resume) && (
+            <button
+              className="secondary danger-text"
+              disabled={!!busy}
+              onClick={() => update(id, "cancel")}
+            >
+              Cancel draft
+            </button>
+          )}
+          {state === "failed" && !can_resume && (
+            <button className="secondary" onClick={() => onAdd()}>
+              Start again
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  const actionable = (s: Session) =>
+    running(s) || s.can_resume || s.state === "failed";
+  const history = sessions.filter((s) => !actionable(s));
+  return (
+    <>
+      {error && (
+        <div className="warning spread" role="alert">
+          Draft status unavailable. {error}
+          <button className="secondary" onClick={() => setRetry((n) => n + 1)}>
+            Retry draft status
+          </button>
+        </div>
+      )}
+      {actionError && (
+        <p role="alert" className="warning">
+          {actionError}
+        </p>
+      )}
+      {sessions.filter(actionable).map(row)}
+      {!!history.length && (
+        <details>
+          <summary>Draft history ({history.length})</summary>
+          {history.map(row)}
+        </details>
+      )}
+    </>
+  );
+}
+
+function Diff({ before, after }: { before: string; after: string }) {
+  const { original, proposed } = differences(before, after);
+  return (
+    <div className="columns master-diff">
+      <div>
+        <small>Before</small>
+        <div>
+          {original.map((part, i) =>
+            part.changed ? <del key={i}>{part.text}</del> : part.text,
+          )}
+        </div>
+      </div>
+      <div>
+        <small>After</small>
+        <div>
+          {after
+            ? proposed.map((part, i) =>
+                part.changed ? <ins key={i}>{part.text}</ins> : part.text,
+              )
+            : "Removed from the narrative"}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Evidence({ entry }: { entry: Entry }) {
+  const review = needsReview(entry);
+  const sameFact = entry.facts.length === 1 && entry.facts[0] === entry.text;
+  return (
+    <>
+      {review && entry.quote && entry.quote !== entry.text && (
+        <blockquote>{entry.quote}</blockquote>
+      )}
+      {!!entry.facts.length && !sameFact && (
+        <div>
+          <strong>{review ? "Included facts" : "Original facts"}</strong>
+          <ul>
+            {entry.facts.map((fact, i) => (
+              <li key={i}>{fact}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+type Save = (decisions: Decision[]) => void;
+
+function ReviewGroup({
+  entries,
+  byId,
+  save,
+  selected,
+  change,
+}: {
+  entries: Entry[];
+  byId: Map<string, Entry>;
+  save: Save;
+  selected: string[];
+  change: (ids: string[]) => void;
+}) {
+  const exact = entries.filter(unchanged);
+  const picked = entries.filter((e) => selected.includes(e.id));
+  const missing = missingParent(picked, byId);
+
+  if (!picked.length && !exact.length) return null;
+  return (
+    <div className="master-group inset">
+      {!!exact.length && (
+        <button
+          className="secondary"
+          onClick={() => {
+            change(exact.map((e) => e.id));
+          }}
+        >
+          Approve unchanged text in this section ({exact.length})
+        </button>
+      )}
+      {!!picked.length && (
+        <>
+          <div>
+            <strong>Selected for approval</strong>
+            <ul>
+              {picked.map((e) => (
+                <li key={e.id}>
+                  {describe(e)} · {permission[e.use]}
+                </li>
+              ))}
+            </ul>
+          </div>
+          {missing && <p className="warning">{missing}</p>}
+          <div className="end">
+            <button
+              className="ghost"
+              onClick={() => {
+                change([]);
+              }}
+            >
+              Clear selection
+            </button>
+            <button
+              disabled={!!missing}
+              onClick={() =>
+                save(
+                  picked.map((e) => ({
+                    id: e.id,
+                    action: "approve",
+                    use: e.use,
+                  })),
+                )
+              }
+            >
+              Approve selected ({picked.length})
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+type Draft = {
+  revision: string;
+  entry: Entry;
+  text: string;
+  context: string;
+  dates: string;
+  use: EvidenceUse;
+  attested: boolean;
+  editFact?: boolean;
+};
+
+function Correction({
+  draft,
+  change,
+  current,
+  revision,
+  save,
+  missing,
+}: {
+  draft: Draft;
+  change: (next?: Draft) => void;
+  current?: Entry;
+  revision: string;
+  save: Save;
+  missing: string;
+}) {
+  const { text, context, dates, use, entry, attested } = draft;
+  const stale = draft.revision !== revision;
+  const fixed = !draft.editFact && narrative(entry);
+  const report = entry.agent_report || current?.agent_report;
+  const inherited = !!entry.parent_id && entry.kind !== "heading";
+  const blocked =
+    !current ||
+    stale ||
+    missing ||
+    !text.trim() ||
+    (report && !attested) ||
+    blockedUse(current);
+  function update(patch: Partial<Draft>) {
+    change({ ...draft, attested: false, ...patch });
+  }
+  function cancel() {
+    if (
+      (text === (draft.editFact ? entry.original : entry.text) &&
+        context === entry.context &&
+        dates === (entry.dates ?? "") &&
+        use === entry.use) ||
+      window.confirm("Discard your unsaved correction?")
+    ) {
+      change();
+      focusAt("master-block-" + entry.id);
+    }
+  }
+  return (
+    <form
+      className="inset stack"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cancel();
+        }
+      }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (blocked) return;
+        save([
+          {
+            id: entry.id,
+            action: "edit",
+            ...(draft.editFact && { edit_fact: true }),
+            attest: true,
+            text,
+            use,
+            ...(!fixed && { context, dates: dates || null }),
+          },
+        ]);
+      }}
+    >
+      {current?.reason && <p className="warning">{current.reason}</p>}
+      {current?.quote && <blockquote>{current.quote}</blockquote>}
+      {stale && (
+        <div className="stack">
+          <p className="warning">
+            This résumé changed while you were editing.{" "}
+            {current
+              ? "Compare the latest saved version with your correction before saving."
+              : "This block is no longer available. Copy your correction before closing."}
+          </p>
+          {current &&
+          (entry.original !== undefined) !==
+            (current.original !== undefined) ? (
+            <p>
+              The approved wording changed. Copy your correction and reopen the
+              original fact or wording to review it.
+            </p>
+          ) : (
+            current && (
+              <>
+                <Diff
+                  before={describe(current)}
+                  after={describe({ ...entry, text, context, dates })}
+                />
+                <p>Current use · {permission[current.use]}</p>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() =>
+                    update({ revision, entry: current, use: current.use })
+                  }
+                >
+                  Continue from latest version
+                </button>
+              </>
+            )
+          )}
+        </div>
+      )}
+      <label>
+        Wording
+        <textarea
+          autoFocus
+          required
+          rows={3}
+          maxLength={4000}
+          value={text}
+          onChange={(e) => update({ text: e.target.value })}
+        />
+      </label>
+      {fixed ? (
+        <p>
+          Wording only · {permission[use]}. The cited facts keep their
+          permissions.
+        </p>
+      ) : (
+        <>
+          <div className="columns">
+            <label>
+              Employer or context
+              <input
+                required
+                readOnly={inherited}
+                maxLength={255}
+                value={context}
+                onChange={(e) => update({ context: e.target.value })}
+              />
+            </label>
+            <label>
+              Dates (optional)
+              <input
+                readOnly={inherited}
+                maxLength={100}
+                value={dates}
+                onChange={(e) => update({ dates: e.target.value })}
+              />
+            </label>
+          </div>
+          {inherited && (
+            <small>
+              Edit the parent heading to change the context or dates.
+            </small>
+          )}
+          <Usage value={use} change={(use) => update({ use })} />
+        </>
+      )}
+      <p>
+        Saving confirms your correction as your own statement. It uses no Deep
+        requests.
+      </p>
+      {report && (
+        <label className="check">
+          <input
+            type="checkbox"
+            required
+            checked={attested}
+            onChange={(e) => update({ attested: e.target.checked })}
+          />
+          I confirm this is my contribution
+        </label>
+      )}
+      {missing && <p className="warning">{missing}</p>}
+      <div className="end">
+        <button type="button" className="ghost" onClick={cancel}>
+          Cancel edit
+        </button>
+        <button disabled={!!blocked}>Save as my correction</button>
+      </div>
+    </form>
+  );
+}
+
+function ReviewActions({
+  entry,
+  save,
+  missing,
+  use,
+  setUse,
+}: {
+  entry: Entry;
+  save: Save;
+  missing: string;
+  use: EvidenceUse;
+  setUse: (use: EvidenceUse) => void;
+}) {
+  const [confirmed, confirm] = useState(false);
+  const { id, agent_report, action } = entry;
+  const remove = action === "remove";
+  if (blockedUse(entry))
+    return (
+      <p className="warning">
+        Review the original facts and their permissions before using this
+        wording for résumés.
+      </p>
+    );
+  return (
+    <>
+      {remove && (
+        <p>
+          Remove this wording from the narrative. The underlying fact stays in
+          your records.
+        </p>
+      )}
+      {narrative(entry) ? (
+        <p>{permission[use]} · Change permissions on the original fact.</p>
+      ) : (
+        !remove && <Usage value={use} change={setUse} />
+      )}
+      {agent_report && (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={confirmed}
+            onChange={(e) => confirm(e.target.checked)}
+          />
+          I confirm this is my contribution
+        </label>
+      )}
+      {missing && <p>{missing}</p>}
+      <button
+        disabled={!!missing || (agent_report && !confirmed)}
+        onClick={() =>
+          save([
+            {
+              id,
+              action: "approve",
+              use,
+              ...(agent_report ? { attest: true } : {}),
+            },
+          ])
+        }
+      >
+        {remove
+          ? "Approve removal"
+          : use === "resume"
+            ? "Approve for résumés"
+            : use === "private"
+              ? "Keep private"
+              : "Approve for matching"}
+      </button>
+    </>
+  );
+}
+
+const statuses = {
+  approved: "Approved",
+  private: "Private",
+  excluded: "Excluded",
+  conflict: "Needs clarification",
+  pending: "Needs your review",
+};
+const changes = {
+  add: "New text",
+  replace: "Replacement",
+  remove: "Removal",
+  move: "Move",
+};
+
+function Block({
+  entry,
+  byId,
+  save,
+  onAdd,
+  onStrengthen,
+  edit,
+  checked,
+  toggle,
+  editing,
+  revision,
+  use,
+  setUse,
+}: {
+  entry: Entry;
+  byId: Map<string, Entry>;
+  save: Save;
+  edit: (fact?: boolean) => void;
+  checked: boolean;
+  toggle: () => void;
+  editing: boolean;
+  use: EvidenceUse;
+  setUse: (use: EvidenceUse) => void;
+  revision: string;
+} & Pick<EditorProps, "onAdd" | "onStrengthen">) {
+  const {
+    id,
+    status,
+    action,
+    reason,
+    previous,
+    kind,
+    source,
+    ai,
+    text,
+    history,
+    claim_id,
+  } = entry;
+  const review = needsReview(entry);
+  const heading = kind === "heading";
+  const parent = entry.parent_id && byId.get(entry.parent_id);
+  const old = claim_id && byId.get(claim_id);
+  const priorParent = old && old.parent_id && byId.get(old.parent_id);
+  const originalFact =
+    ai &&
+    kind !== "summary" &&
+    entry.facts.length === 1 &&
+    entry.facts[0] !== text
+      ? entry.facts[0]
+      : "";
+  const before = previous || (action === "remove" ? text : originalFact);
+  const scope =
+    heading &&
+    ["project", "role"].includes(entry.category) &&
+    !review &&
+    status !== "excluded";
+  return (
+    <>
+      <div className="spread">
+        <div className="row">
+          <span
+            className={
+              "status-pill " +
+              (review
+                ? "status-pending"
+                : status === "approved"
+                  ? "status-ready"
+                  : "status-loading")
+            }
+          >
+            {ai && review && "AI suggestion · "}
+            {statuses[status]}
+          </span>
+          {heading && (
+            <small>{entry.category === "project" ? "Project" : "Role"}</small>
+          )}
+          {review && <small>{changes[action]}</small>}
+          {entry.agent_report && <small>Agent report</small>}
+          {kind === "stack" && !parent && (
+            <small>Technology stack · No linked project</small>
+          )}
+        </div>
+        {canGroup(entry) && use === entry.use && (
+          <label className="check">
+            <input
+              type="checkbox"
+              aria-label={"Select for approval · " + text}
+              checked={checked}
+              onChange={toggle}
+            />
+            Select for approval
+          </label>
+        )}
+      </div>
+      {action === "move" && (
+        <p className="info">
+          Move from{" "}
+          {priorParent ? describe(priorParent) : "the previous position"} to{" "}
+          {parent ? describe(parent) : "a standalone section"}.
+        </p>
+      )}
+      {review && before ? (
+        <Diff before={before} after={action === "remove" ? "" : text} />
+      ) : heading ? (
+        <h4>{text}</h4>
+      ) : (
+        <div className={kind === "bullet" ? "master-bullet" : ""}>
+          {review && ai ? <ins>{text}</ins> : text}
+        </div>
+      )}
+      {(!parent ||
+        heading ||
+        entry.context !== parent.context ||
+        entry.dates !== parent.dates) &&
+        (entry.context || entry.dates) && (
+          <p>{[entry.context, entry.dates].filter(Boolean).join(" · ")}</p>
+        )}
+      {review &&
+        old &&
+        (entry.context !== old.context || entry.dates !== old.dates) && (
+          <p>
+            Previous context ·{" "}
+            {[old.context, old.dates].filter(Boolean).join(" · ") || "None"}
+          </p>
+        )}
+      <small>
+        {source === "resume" ? "From your résumé" : readable(source)}
+        {!review && " · " + permission[entry.use]}
+      </small>
+      {reason && (
+        <p
+          className={
+            status === "conflict" || status === "excluded" ? "warning" : ""
+          }
+        >
+          {reason}
+        </p>
+      )}
+      {status === "conflict" && !reason && (
+        <p className="warning">
+          Which details can you confirm? Check the source and save your
+          correction.
+        </p>
+      )}
+      {entry.removed && (
+        <button
+          className="secondary"
+          onClick={() => save([{ id, action: "approve", use: entry.use }])}
+        >
+          Restore to narrative
+        </button>
+      )}
+      {status === "excluded" && !entry.removed && (
+        <p>
+          Check the source selection, linked evidence and permissions in your
+          experience records.
+        </p>
+      )}
+      <Evidence entry={entry} />
+      <div className="spread">
+        <details>
+          <summary>Source and history</summary>
+          <div className="master-evidence">
+            <p>{readable(source)}</p>
+            {entry.quote && (!review || entry.quote === text) && (
+              <blockquote>{entry.quote}</blockquote>
+            )}
+            {history.length ? (
+              <ol>
+                {history.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ol>
+            ) : (
+              <small>No earlier changes</small>
+            )}
+            {!review && status !== "excluded" && (
+              <button
+                className="secondary danger-text"
+                onClick={() => {
+                  if (
+                    window.confirm(
+                      claim_id
+                        ? "Suspend this fact and stop using it in résumés immediately?"
+                        : "Remove this wording from the master résumé and keep the cited facts?",
+                    )
+                  )
+                    save([{ id, action: "dispute", use: entry.use }]);
+                }}
+              >
+                {claim_id ? "Dispute fact" : "Remove narrative"}
+              </button>
+            )}
+          </div>
+        </details>
+        <div className="end">
+          {scope && (
+            <>
+              <button className="ghost" onClick={() => onAdd(claim_id ?? id)}>
+                Add detail
+              </button>
+              <button
+                className="ghost"
+                onClick={() => onStrengthen(claim_id ?? id)}
+              >
+                Strengthen this {entry.category}
+              </button>
+            </>
+          )}
+          {review && !(status === "conflict" && id === claim_id) && (
+            <button
+              className="secondary danger-text"
+              onClick={() => save([{ id, action: "reject", use: entry.use }])}
+            >
+              Reject
+            </button>
+          )}
+          {entry.original !== undefined && (
+            <button
+              className="secondary"
+              disabled={editing}
+              onClick={() => edit(true)}
+            >
+              Edit fact and permissions
+            </button>
+          )}
+          {!entry.removed &&
+            action !== "remove" &&
+            action !== "move" &&
+            !blockedUse(entry) && (
+              <button
+                className="secondary"
+                disabled={editing}
+                onClick={() => edit()}
+              >
+                {status === "conflict" ? "Resolve" : "Edit"}
+              </button>
+            )}
+        </div>
+      </div>
+      {status === "pending" && (
+        <div className="end">
+          <ReviewActions
+            use={use}
+            setUse={setUse}
+            key={revision}
+            entry={entry}
+            save={save}
+            missing={missingParent([entry], byId)}
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
+function AskDeep({
+  entries,
+  revision,
+  submit,
+  close,
+}: {
+  entries: Entry[];
+  revision: string;
+  submit: (ids: string[], instruction: string) => void;
+  close: () => void;
+}) {
+  const [instruction, setInstruction] = useState("");
+  const [selection, setSelection] = useState<string[]>([]);
+  const [scope, setScope] = useState("all");
+  const [base, setBase] = useState(revision);
+  useUnsaved(!!instruction);
+  const eligible = entries.filter(canAsk);
+  const byId = new Map(entries.map((e) => [e.id, e]));
+  function belongsTo(entry: Entry, id: string) {
+    const visited = new Set<string>();
+    let parent = entry.parent_id;
+    while (parent && !visited.has(parent)) {
+      if (parent === id) return true;
+      visited.add(parent);
+      parent = byId.get(parent)?.parent_id ?? null;
+    }
+    return false;
+  }
+  const groups = entries.filter(
+    (e) =>
+      e.kind === "heading" && eligible.some((item) => belongsTo(item, e.id)),
+  );
+  const chosen = eligible.filter(
+    (e) =>
+      scope === "all" ||
+      (scope === "custom" ? selection.includes(e.id) : belongsTo(e, scope)),
+  );
+  const stale = base !== revision;
+  const personal = /\S+@\S+\.\S+|(?:\+?\d[ ().-]*){10,}|https?:\/\//i.test(
+    instruction,
+  );
+  function cancel() {
+    if (!instruction || window.confirm("Discard your request to Deep?")) {
+      close();
+      window.requestAnimationFrame(() => focusAt("master-ask"));
+    }
+  }
+  return (
+    <form
+      className="inset stack"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (
+          chosen.length &&
+          chosen.length <= 250 &&
+          instruction.trim() &&
+          !personal &&
+          !stale
+        )
+          submit(
+            chosen.map((e) => e.claim_id ?? e.id),
+            instruction.trim(),
+          );
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          cancel();
+        }
+      }}
+    >
+      <label>
+        Ask Deep about
+        <select
+          autoFocus
+          value={scope}
+          onChange={(e) => setScope(e.target.value)}
+        >
+          <option value="all">Whole approved master</option>
+          <option value="custom">Selected details</option>
+          {groups.map((e) => (
+            <option key={e.id} value={e.id}>
+              {describe(e)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {scope === "custom" ? (
+        <fieldset>
+          <legend>Choose approved details</legend>
+          {eligible.map((entry) => (
+            <label className="check" key={entry.id}>
+              <input
+                type="checkbox"
+                checked={selection.includes(entry.id)}
+                onChange={(e) =>
+                  setSelection(
+                    e.target.checked
+                      ? [...selection, entry.id]
+                      : selection.filter((id) => id !== entry.id),
+                  )
+                }
+              />
+              {describe(entry)}
+            </label>
+          ))}
+        </fieldset>
+      ) : (
+        <details>
+          <summary>Included details ({chosen.length})</summary>
+          <ul>
+            {chosen.map((e) => (
+              <li key={e.id}>{describe(e)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <label>
+        What should Deep change?
+        <textarea
+          rows={3}
+          required
+          maxLength={2000}
+          value={instruction}
+          aria-invalid={personal}
+          aria-describedby="master-request-help"
+          placeholder="Explain why we added retries and shorten this paragraph."
+          onChange={(e) => setInstruction(e.target.value)}
+        />
+      </label>
+      <p className={personal ? "warning" : ""} id="master-request-help">
+        Leave out personal details, links and private material. Deep receives
+        your request and {chosen.length} approved{" "}
+        {chosen.length === 1 ? "detail" : "details"} for drafting and
+        verification. Requests may incur charges. Review each change before it
+        takes effect.
+      </p>
+      {stale && (
+        <div className="warning spread">
+          Your résumé changed. Check the included details again.
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => setBase(revision)}
+          >
+            Use current selection
+          </button>
+        </div>
+      )}
+      {chosen.length > 250 && (
+        <p className="warning">Narrow the selection to 250 details or fewer.</p>
+      )}
+      {!chosen.length && <p>Select at least one approved detail.</p>}
+      <div className="end">
+        <button className="ghost" type="button" onClick={cancel}>
+          Cancel request
+        </button>
+        <button
+          disabled={
+            personal ||
+            chosen.length > 250 ||
+            !chosen.length ||
+            !instruction.trim() ||
+            stale
+          }
+        >
+          Request suggestions
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function jump(id: string) {
+  focusAt("master-" + id);
+}
+
+function SectionPicker({ sections }: { sections: Section[] }) {
+  return (
+    <div>
+      <label className="master-picker">
+        Go to section
+        <select value="" onChange={(e) => jump(e.target.value)}>
+          <option value="" disabled>
+            Choose a section
+          </option>
+          {sections.map((section) => (
+            <option key={section.id} value={section.id}>
+              {section.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div
+        className="master-outline"
+        role="navigation"
+        aria-label="Résumé sections"
+      >
+        <strong>Sections</strong>
+        {sections.map(({ id, label, entries }) => {
+          const count = entries.filter(needsReview).length;
+          return (
+            <button key={id} className="ghost" onClick={() => jump(id)}>
+              {label}
+              {count > 0 && " (" + count + ")"}
+            </button>
+          );
+        })}
+        <button className="ghost" onClick={() => jump("top")}>
+          <ArrowUp size={16} aria-hidden />
+          Back to top
+        </button>
+      </div>
+    </div>
+  );
+}
+
+async function download(bundle: boolean) {
+  const file = await api<Blob>(
+    bundle ? "/experience/bundle" : "/experience/master.md",
+  );
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = bundle ? "master-resume.zip" : "master-resume.md";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+export function MasterEditor({
+  data,
+  run,
+  patch,
+  onAdd: add,
+  onStrengthen,
+  active,
+  localOnly,
+}: EditorProps) {
+  const [workspace, setWorkspace] = useState<Workspace>();
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [working, setWorking] = useState("");
+  const [note, setNote] = useState("");
+  const [refreshKey, setRefreshKey] = useState(0);
+  const refresh = useCallback(() => setRefreshKey((n) => n + 1), []);
+  const [draft, setDraft] = useState<Draft>();
+  const [ask, setAsk] = useState(false);
+  const [downloadOpen, setDownloadOpen] = useState(false);
+  const [selection, setSelection] = useState<{
+    revision: string;
+    ids: string[];
+  }>();
+  const [permissions, setPermissions] = useState<{
+    revision: string;
+    values: Record<string, EvidenceUse>;
+  }>();
+  const [cursor, setCursor] = useState("");
+  const request = useRef<AbortController | undefined>(undefined);
+  const [destination, setDestination] = useState("");
+  useEffect(() => {
+    if (!destination || working) return;
+    if (active) jump(destination);
+    setDestination("");
+  }, [destination, working, active]);
+  useUnsaved(!!draft || !!working);
+
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    void api<Workspace>(
+      "/experience/workspace",
+      undefined,
+      "GET",
+      controller.signal,
+    )
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(result.blocks))
+          throw new Error("Unable to load your résumé.");
+        setWorkspace(result);
+        setError("");
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setError(message(e));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [active, data.claims, data.docs, data.profile, refreshKey]);
+
+  const sections = useMemo(() => outline(workspace?.blocks ?? []), [workspace]);
+  const blocks = sections.flatMap((section) => section.entries);
+  const byId = new Map(blocks.map((entry) => [entry.id, entry]));
+  const revision = workspace?.revision ?? "";
+  const overrides =
+    permissions?.revision === revision ? permissions.values : {};
+  const selected = selection?.revision === revision ? selection.ids : [];
+  const pending = blocks.filter(needsReview);
+  const canRequest = !localOnly && blocks.some(canAsk);
+  function onAdd(targetId?: string) {
+    if (
+      (draft || ask) &&
+      !window.confirm("Leave your unfinished edit to add experience?")
+    )
+      return;
+    add(targetId);
+  }
+  function reviewNext() {
+    const index = pending.findIndex((entry) => entry.id === cursor);
+    const id = pending[(index + 1) % pending.length].id;
+    setCursor(id);
+    jump("block-" + id);
+  }
+  function perform(label: string, operation: () => Promise<void>) {
+    run(label, async () => {
+      setWorking(label);
+      setNote("");
+      setError("");
+      try {
+        await operation();
+      } catch (e) {
+        if (e instanceof ApiError && [401, 428].includes(e.status)) throw e;
+        setDestination("feedback");
+        if (e instanceof ApiError && e.status === 409) {
+          setNote(e.message + " Check the latest version before trying again.");
+          refresh();
+        } else setError(message(e));
+      } finally {
+        setWorking("");
+      }
+    });
+  }
+  function save(decisions: Decision[]) {
+    perform("Saving decisions", async () => {
+      const result = await api<Workspace>("/experience/decisions", {
+        revision,
+        decisions,
+      });
+      request.current?.abort();
+      setLoading(false);
+      setWorkspace(result);
+      setSelection(undefined);
+      if (decisions.some((d) => d.action === "edit")) setDraft(undefined);
+      setNote("Saved. " + result.pending + " left to review.");
+      const originals = new Set(
+        decisions.map(({ id }) => byId.get(id)?.claim_id ?? id),
+      );
+      const target =
+        result.blocks.find((e) => originals.has(e.id)) ??
+        result.blocks.find(needsReview);
+      setDestination(target ? "block-" + target.id : "feedback");
+      patch({ claims: await api<Data["claims"]>("/claims") });
+    });
+  }
+  function submit(ids: string[], instruction: string) {
+    perform("Requesting suggestions", async () => {
+      const result = await api<Workspace>("/experience/ask", {
+        revision,
+        ids,
+        instruction,
+      });
+      request.current?.abort();
+      setLoading(false);
+      setWorkspace(result);
+      setAsk(false);
+      const first = result.blocks.find(
+        (e) => needsReview(e) && !byId.has(e.id),
+      );
+      setDestination(first ? "block-" + first.id : "feedback");
+      setNote(
+        result.pending
+          ? "Deep finished. Review the proposed changes below."
+          : "Deep returned no new changes.",
+      );
+    });
+  }
+  function correction(entry?: Entry) {
+    return (
+      draft && (
+        <Correction
+          draft={draft}
+          change={setDraft}
+          current={entry}
+          revision={revision}
+          save={save}
+          missing={entry ? missingParent([entry], byId) : ""}
+        />
+      )
+    );
+  }
+  return (
+    <div className="master-editor stack" id="master-top" tabIndex={-1}>
+      <div className="spread">
+        <div>
+          <h2>Master résumé</h2>
+          {workspace && (
+            <p>
+              {workspace.approved} approved · {pending.length} to review
+            </p>
+          )}
+        </div>
+        <div className="end">
+          <button
+            className={pending.length ? "secondary" : ""}
+            onClick={() => onAdd()}
+          >
+            <Plus size={16} aria-hidden />
+            Add experience
+          </button>
+          {!!pending.length && (
+            <button onClick={reviewNext}>
+              Review next ({pending.length})<ArrowDown size={16} aria-hidden />
+            </button>
+          )}
+        </div>
+      </div>
+      <Sessions
+        localOnly={localOnly}
+        active={active}
+        refresh={refresh}
+        onAdd={onAdd}
+        run={run}
+      />
+      {loading && (
+        <p role="status">
+          {workspace ? "Updating résumé…" : "Loading résumé…"}
+        </p>
+      )}
+      {working && <p role="status">{working}…</p>}
+      {(note || error) && (
+        <div tabIndex={-1} id="master-feedback" className="stack">
+          {note && (
+            <div className="info" role="status">
+              {note}
+            </div>
+          )}
+          {error && (
+            <div role="alert" className="warning spread">
+              {error}
+              <button className="secondary" onClick={refresh}>
+                Reload résumé
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {workspace && (
+        <fieldset className="stack" disabled={!!working} aria-busy={!!working}>
+          {!!blocks.length && (
+            <div className="row">
+              <button className="secondary" onClick={() => onStrengthen()}>
+                Strengthen my profile
+              </button>
+              <button
+                className="secondary"
+                id="master-ask"
+                disabled={!canRequest || ask}
+                onClick={() => setAsk(true)}
+              >
+                <Sparkles size={16} aria-hidden />
+                Ask Deep
+              </button>
+              <button
+                className="secondary"
+                aria-controls="master-download"
+                aria-expanded={downloadOpen}
+                onClick={() => setDownloadOpen(!downloadOpen)}
+              >
+                <Download size={16} aria-hidden />
+                Download
+              </button>
+            </div>
+          )}
+          {!canRequest && !!blocks.length && (
+            <p>
+              {localOnly
+                ? "Connect a provider to ask Deep for changes."
+                : "Approve a detail or skill for résumés to ask Deep for changes."}
+            </p>
+          )}
+          {ask && !localOnly && (
+            <AskDeep
+              entries={blocks}
+              revision={revision}
+              submit={submit}
+              close={() => setAsk(false)}
+            />
+          )}
+          <div
+            className="inset stack"
+            id="master-download"
+            hidden={!downloadOpen}
+          >
+            {workspace.approved ? (
+              <>
+                <p>
+                  {workspace.approved} approved ·{" "}
+                  {Math.max(0, blocks.length - workspace.approved)} omitted.
+                  Pending edits keep the last approved wording in use.
+                </p>
+                <div className="row">
+                  <button
+                    onClick={() =>
+                      perform("Downloading master", () => download(false))
+                    }
+                  >
+                    Download approved master
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() =>
+                      perform("Downloading bundle", () => download(true))
+                    }
+                  >
+                    Download approved Markdown bundle
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="spread">
+                <p>No approved résumé content yet.</p>
+                {!pending.length && blocks.length > 0 && (
+                  <button
+                    className="secondary"
+                    onClick={() => jump("block-" + blocks[0].id)}
+                  >
+                    Check use and sources
+                  </button>
+                )}
+                {!!pending.length && (
+                  <button className="secondary" onClick={reviewNext}>
+                    Review a block
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          {draft && !byId.has(draft.entry.id) && correction()}
+          {!blocks.length ? (
+            <p className="empty-state">
+              Your draft will appear here. Add a job, project or skill to get
+              started.
+            </p>
+          ) : (
+            <div className="master-page">
+              <SectionPicker sections={sections} />
+              <div className="stack">
+                {sections.map(({ id, name, entries }, i) => {
+                  const groupIds = entries.map((e) => e.id);
+                  const picked = selected.filter((key) =>
+                    groupIds.includes(key),
+                  );
+                  function choose(ids: string[]) {
+                    setSelection({
+                      revision,
+                      ids: [
+                        ...selected.filter((key) => !groupIds.includes(key)),
+                        ...ids,
+                      ],
+                    });
+                  }
+                  return (
+                    <section
+                      key={id}
+                      id={"master-" + id}
+                      tabIndex={-1}
+                      aria-label={sections[i].label}
+                    >
+                      {sections[i - 1]?.name !== name && <h3>{name}</h3>}
+                      {entries.map((entry) => {
+                        const checked = picked.includes(entry.id);
+                        return (
+                          <article
+                            className="master-block"
+                            tabIndex={-1}
+                            key={entry.id}
+                            id={"master-block-" + entry.id}
+                            aria-label={entry.text}
+                            data-review={needsReview(entry)}
+                            data-nested={
+                              !!entry.parent_id &&
+                              byId.get(entry.parent_id)?.category === "project"
+                            }
+                          >
+                            {draft?.entry.id === entry.id ? (
+                              correction(entry)
+                            ) : (
+                              <Block
+                                entry={entry}
+                                byId={byId}
+                                revision={revision}
+                                save={save}
+                                onAdd={onAdd}
+                                onStrengthen={onStrengthen}
+                                checked={checked}
+                                editing={!!draft}
+                                use={overrides[entry.id] ?? entry.use}
+                                setUse={(use) => {
+                                  choose(
+                                    picked.filter((key) => key !== entry.id),
+                                  );
+                                  setPermissions({
+                                    revision,
+                                    values: { ...overrides, [entry.id]: use },
+                                  });
+                                }}
+                                toggle={() =>
+                                  choose(
+                                    checked
+                                      ? picked.filter((key) => key !== entry.id)
+                                      : [...picked, entry.id],
+                                  )
+                                }
+                                edit={(editFact = false) => {
+                                  choose(
+                                    picked.filter((key) => key !== entry.id),
+                                  );
+                                  setDraft({
+                                    entry,
+                                    revision,
+                                    editFact,
+                                    text: editFact
+                                      ? (entry.original ?? entry.text)
+                                      : entry.text,
+                                    context: entry.context,
+                                    dates: entry.dates ?? "",
+                                    use: overrides[entry.id] ?? entry.use,
+                                    attested: false,
+                                  });
+                                }}
+                              />
+                            )}
+                          </article>
+                        );
+                      })}
+                      <ReviewGroup
+                        entries={entries.filter(
+                          (e) =>
+                            e.id !== draft?.entry.id &&
+                            (!overrides[e.id] || overrides[e.id] === e.use),
+                        )}
+                        byId={byId}
+                        save={save}
+                        selected={picked}
+                        change={choose}
+                      />
+                      <button
+                        className="ghost master-return"
+                        onClick={() => jump("top")}
+                      >
+                        <ArrowUp size={16} aria-hidden />
+                        Back to top
+                      </button>
+                    </section>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </fieldset>
+      )}
+    </div>
+  );
+}

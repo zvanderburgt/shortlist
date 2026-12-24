@@ -130,6 +130,8 @@ class ResumeMaster(Base):
         Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
     )
     automatic: Mapped[bool] = mapped_column(Boolean, default=False)
+    # NULL preserves the original outline-only opt-in for existing owners.
+    suggestion_inputs: Mapped[dict[str, str] | None] = mapped_column(JSONBType)
     state: Mapped[str] = mapped_column(String(16), default="empty")
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     ticket: Mapped[uuid.UUID | None] = mapped_column(Uuid)
@@ -611,3 +613,58 @@ class PendingTarget(Base):
     target: Mapped[str] = mapped_column(String(220), primary_key=True)
     due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     manual: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ExperienceSession(Base):
+    """One bounded, owner-approved import, including restartable stage checkpoints."""
+
+    __tablename__ = "experience_sessions"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    state: Mapped[str] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(50))
+    payload: Mapped[dict] = mapped_column(JSONBType, default=dict)
+    error: Mapped[str | None] = mapped_column(Text)
+    ticket: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class EditorialBlock(Base):
+    """Staged wording and review receipts. No row here independently establishes a fact."""
+
+    __tablename__ = "editorial_blocks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    digest: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(16))
+    claim_id: Mapped[str | None] = mapped_column(String(64))
+    content: Mapped[dict] = mapped_column(JSONBType)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ExperienceDocument(Base):
+    """Immutable Markdown projection. Only current authorized revisions can be served."""
+
+    __tablename__ = "experience_documents"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    path: Mapped[str] = mapped_column(String(96), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(12), primary_key=True)
+    revision: Mapped[str] = mapped_column(String(64), primary_key=True)
+    markdown: Mapped[str] = mapped_column(Text)
+    blocks: Mapped[list] = mapped_column(JSONBType)
+    current: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

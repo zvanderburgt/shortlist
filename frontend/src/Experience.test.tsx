@@ -1,7 +1,15 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  within,
+  fireEvent,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ProfilePage } from "./Profile";
+import repositoryPrompt from "./repository-experience-prompt.md?raw";
+import { topics } from "./EvidenceQuestion";
 import { references } from "./SupportingImport";
 import { Claim, Data } from "./api";
 
@@ -38,6 +46,32 @@ const stack: Claim = {
   as_of: "2025-10-01",
 };
 
+function workspace(claim: Claim) {
+  return {
+    revision: "base",
+    approved: 1,
+    pending: 0,
+    markdown: "",
+    blocks: [
+      {
+        id: claim.id,
+        claim_id: claim.id,
+        parent_id: null,
+        kind: "heading",
+        category: claim.category,
+        text: claim.claim_text,
+        context: claim.employer_or_context,
+        status: "approved",
+        use: "resume",
+        source: "resume",
+        facts: [],
+        history: [],
+        action: "add",
+      },
+    ],
+  };
+}
+
 function setup(claims: Claim[], responses: Record<string, unknown>) {
   const user = userEvent.setup();
   const profile = {
@@ -56,7 +90,26 @@ function setup(claims: Claim[], responses: Record<string, unknown>) {
   const calls: { path: string; body: unknown }[] = [];
   vi.stubGlobal("scrollTo", vi.fn());
   vi.stubGlobal("fetch", async (path: string, init: RequestInit) => {
-    calls.push({ path, body: init.body && JSON.parse(String(init.body)) });
+    if (path === "/api/experience/sessions" && !init.body)
+      return Response.json([]);
+    if (path === "/api/experience/workspace")
+      return Response.json(
+        responses[path] ?? {
+          blocks: [],
+          approved: 0,
+          pending: 0,
+          revision: "base",
+          markdown: "",
+        },
+      );
+    if (path === "/api/intake/documents") return Response.json([]);
+    calls.push({
+      path,
+      body:
+        init.body instanceof Blob
+          ? init.body
+          : init.body && JSON.parse(String(init.body)),
+    });
     return Response.json(responses[path] ?? {});
   });
   const patch = vi.fn();
@@ -68,51 +121,132 @@ function setup(claims: Claim[], responses: Record<string, unknown>) {
       next={vi.fn()}
     />,
   );
+  const advanced = screen.queryByText(
+    "Sources, permissions and existing claims",
+  );
+  if (advanced) fireEvent.click(advanced);
   return { user, calls, patch };
 }
 
-it("keeps notes separate from resume text and reviews them before additive extraction", async () => {
-  const doc = {
-    source_doc_id: "notes",
-    redacted_text: "Built maps",
-    redacted_sha256: "hash",
-    warnings: [],
-    contact_header: {},
-  };
-  const { user, calls, patch } = setup([role], {
-    "/api/intake/scrub-preview": doc,
-    "/api/intake/documents/notes/redaction": doc,
-    "/api/intake/extractions": { id: "job" },
-    "/api/intake/extractions/job": { pending: false },
-    "/api/claims": [role, project],
+const primary = {
+  source_doc_id: "notes",
+  filename: "Notes",
+  redacted_text: "Built maps",
+  redacted_sha256: "hash",
+  warnings: [],
+  contact_header: {},
+};
+const scope = {
+  authorization: "token",
+  provider: "Sample provider",
+  calls: 3,
+  characters: 27,
+  sources: [
+    { name: "Notes", text: "Built maps", withheld: false },
+    { name: "Pasted notes 1.md", text: "Managed suppliers", withheld: true },
+  ],
+  warnings: ["Private sections withheld."],
+};
+it("keeps both entry drafts on Back and sends a marked report only after review", async () => {
+  const { user, calls } = setup([], {
+    "/api/intake/scrub-preview": primary,
+    "/api/experience/preview": scope,
+    "/api/experience/sessions": { id: "session", state: "running" },
   });
-  await user.click(screen.getByText("Add more experience"));
+  await user.click(screen.getByText("Yes, use my résumé"));
   await user.type(screen.getByLabelText("Resume text"), "Other text");
-  await user.click(screen.getByText("Describe your experience"));
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  await user.click(screen.getByText("No, start from scratch"));
   await user.type(screen.getByLabelText("Experience notes"), "Built maps");
   await user.click(screen.getByText("Preview redactions"));
-  await screen.findByLabelText("Redacted text");
+  await user.click(screen.getByText("Copy prompt for my coding agent"));
+  expect(await navigator.clipboard.readText()).toBe(repositoryPrompt);
+  await user.click(screen.getByText("Paste notes"));
+  await user.selectOptions(
+    screen.getByLabelText("Document type"),
+    "agent_report",
+  );
+  await user.type(
+    screen.getByLabelText(/Text from Pasted/),
+    "Managed suppliers",
+  );
   expect(calls).toEqual([
     {
       path: "/api/intake/scrub-preview",
-      body: expect.objectContaining({ raw_text: "Built maps" }),
+      body: expect.objectContaining({
+        raw_text: "Built maps",
+        full_name: null,
+      }),
     },
   ]);
-  const extract = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Extract experience & skills",
-  });
-  expect(extract.disabled).toBe(true);
-  await user.click(screen.getByLabelText(/I reviewed/));
-  await user.click(extract);
-  expect(calls[3]).toEqual({
-    path: "/api/intake/extractions",
+  await user.click(screen.getByText("Review draft scope"));
+  expect(await screen.findByText("Private sections withheld.")).toBeTruthy();
+  expect(screen.getByText(/Sample provider/).textContent).toContain(
+    "3 requests",
+  );
+  expect(calls.map((c) => c.path)).toEqual([
+    "/api/intake/scrub-preview",
+    "/api/experience/preview",
+  ]);
+  await user.click(screen.getByText("Create my draft"));
+  expect(calls.at(-1)).toEqual({
+    path: "/api/experience/sessions",
     body: {
       source_doc_id: "notes",
       redacted_sha256: "hash",
-      confirm_redaction_reviewed: true,
+      destination: "multiple",
+      local: false,
+      authorization: "token",
+      notes: [
+        {
+          filename: "Pasted notes 1.md",
+          text: "Managed suppliers",
+          kind: "agent_report",
+        },
+      ],
     },
   });
-  expect(patch).toHaveBeenCalledWith({ claims: [role, project] });
+});
+
+it("keeps valid files usable when one upload cannot be parsed, and never follows linked notes", async () => {
+  const { user, calls } = setup([role], {
+    "/api/intake/read-file": { text: "First report" },
+    "/api/experience/preview": scope,
+    "/api/experience/sessions": { id: "session", state: "completed" },
+  });
+  await user.click(screen.getByRole("button", { name: "Add experience" }));
+  const markdown = Object.assign(new File([""], "report.md"), {
+    arrayBuffer: async () => new TextEncoder().encode("See [[Missing]]").buffer,
+  });
+  const broken = new File([new Uint8Array(5 * 1024 * 1024 + 1)], "scan.pdf");
+  await user.upload(screen.getByLabelText("Supporting files"), [
+    new File(["doc"], "one.docx"),
+    broken,
+    markdown,
+  ]);
+  expect(await screen.findByText("Missing · not supplied")).toBeTruthy();
+  expect(screen.getByText(/Choose files up to 5 MiB/)).toBeTruthy();
+  expect(screen.getByDisplayValue("First report")).toBeTruthy();
+  await user.click(screen.getByText("Remove scan.pdf"));
+  await user.selectOptions(
+    screen.getAllByLabelText("Document type")[0],
+    "master_resume",
+  );
+  await user.click(screen.getByText("Preview redactions"));
+  await user.click(screen.getByText("Save locally"));
+  expect(calls.map((c) => c.path)).toEqual([
+    "/api/intake/read-file",
+    "/api/experience/preview",
+    "/api/experience/sessions",
+  ]);
+  expect(calls.at(-1)?.body).toMatchObject({
+    local: true,
+    authorization: "token",
+    notes: [
+      { filename: "one.docx", kind: "master_resume", text: "First report" },
+      { filename: "report.md", kind: "project_notes", text: "See [[Missing]]" },
+    ],
+  });
 });
 
 it("keeps role context when filtered and confirms only that project's drafts", async () => {
@@ -196,7 +330,7 @@ it("reviews multiple facts locally before one scoped confirmation", async () => 
   );
   await user.click(screen.getByText("Review facts"));
   expect(calls).toHaveLength(0);
-  await user.click(screen.getByText("Confirm facts"));
+  await user.click(screen.getByText("Save privately"));
   expect(calls[0].body).toMatchObject({
     topic: "ownership",
     state: "answered",
@@ -206,30 +340,77 @@ it("reviews multiple facts locally before one scoped confirmation", async () => 
   expect(await screen.findByText(/Question 2 of/)).toBeTruthy();
 });
 
-it("adds a missing stack under its project as a draft", async () => {
-  const { user, calls } = setup([role, project], { "/api/claims": stack });
-  await user.click(screen.getByText("Add project detail"));
-  await user.selectOptions(screen.getByLabelText(/Detail for Maps/), "stack");
-  await user.type(
-    screen.getByLabelText("Experience or skill"),
-    stack.claim_text,
+it("preselects a project when adding a detail and preserves the reviewed destination", async () => {
+  const confirmed = { ...project, verified_by_user: true };
+  const { user, calls } = setup([role, confirmed], {
+    "/api/experience/workspace": workspace(confirmed),
+    "/api/intake/scrub-preview": primary,
+    "/api/experience/preview": scope,
+    "/api/experience/sessions": { id: "session", state: "completed" },
+  });
+  await user.click(await screen.findByRole("button", { name: "Add detail" }));
+  expect(
+    screen.getByLabelText<HTMLSelectElement>(/What are you adding/).value,
+  ).toBe("detail");
+  expect(screen.getByLabelText<HTMLSelectElement>("Add to").value).toBe(
+    "project",
   );
-  await user.click(screen.getByText("Save for review"));
-  expect(calls[0].body).toMatchObject({
-    kind: "stack",
-    parent_id: project.id,
-    category: "project",
-    employer_or_context: project.employer_or_context,
-    verified_by_user: false,
+  await user.type(
+    screen.getByRole("textbox", { name: "Experience or skill" }),
+    "Stack: React",
+  );
+  await user.click(screen.getByText("Preview redactions"));
+  await user.click(screen.getByText("Save locally"));
+  expect(calls.at(-1)?.body).toMatchObject({
+    target_id: "project",
+    destination: "detail",
+    local: true,
   });
 });
+
+it.each([true, false])(
+  "shows prior facts and explicitly chooses supersession (%s)",
+  async (supersede) => {
+    const answered = {
+      ...role,
+      experience: { answers: { scale: { ids: ["fact"], state: "answered" } } },
+    };
+    const { user, calls } = setup(
+      [
+        answered,
+        {
+          ...stack,
+          kind: "bullet",
+          id: "fact",
+          parent_id: role.id,
+          claim_text: "Processed 12 files.",
+        },
+      ],
+      { "/api/claims/role/answers": [role] },
+    );
+    await user.click(screen.getAllByTitle("Sources and use limits")[0]);
+    await user.click(screen.getByText(/Use & limits/));
+    await user.click(screen.getByText("Reopen"));
+    expect(calls).toHaveLength(0);
+    await user.click(
+      screen.getByText(
+        supersede ? "Replace previous facts" : "Keep previous facts",
+      ),
+    );
+    expect(calls[0].body).toMatchObject({
+      topic: "scale",
+      state: "reset",
+      supersede,
+    });
+  },
+);
 
 it("edits a bullet in place without rewriting its context or dates", async () => {
   const { user, calls } = setup([role, project, stack], {
     "/api/claims/stack": stack,
   });
   await user.click(screen.getByText(stack.claim_text));
-  const field = screen.getByLabelText("Experience or skill");
+  const field = screen.getByRole("textbox", { name: "Experience or skill" });
   expect(document.activeElement).toBe(field);
   expect(field.closest("li")).toBeTruthy();
   await user.type(field, ", TypeScript");
@@ -327,4 +508,56 @@ it("approves a public project and correction without sending its private mapping
     use: "resume",
   });
   expect(JSON.stringify(calls)).not.toMatch(/HiddenCodename|IGNORE-MARKER/);
+});
+
+it.each(["vendors", "queues", "files", "items"])(
+  "recognizes reported scale in %s and prioritizes explicitly reopened questions",
+  (unit) => {
+    const detail = {
+      ...stack,
+      kind: "bullet" as const,
+      parent_id: role.id,
+      verified_by_user: true,
+      claim_text: "Processed 230 " + unit,
+    };
+    expect(topics(role, [detail], [])).not.toContain("scale");
+    const reopened = {
+      ...role,
+      experience: {
+        answer_history: [
+          {
+            state: "answered",
+            topic: "scale",
+            at: "2025-01-01",
+            supersede: false,
+          },
+        ],
+      },
+    };
+    expect(topics(reopened, [detail], [])[0]).toBe("scale");
+  },
+);
+
+it("starts Strengthen from the editor and explicitly allows an answer on résumés", async () => {
+  const { user, calls } = setup([role], {
+    "/api/claims/role/answers": [role],
+    "/api/experience/workspace": workspace(role),
+  });
+  await user.click(
+    await screen.findByRole("button", { name: "Strengthen my profile" }),
+  );
+  await user.type(
+    screen.getByLabelText(/personally responsible/),
+    "Tested an intake form.",
+  );
+  await user.click(screen.getByText("Review facts"));
+  await user.selectOptions(screen.getByLabelText("Allow use for"), "resume");
+  await user.click(screen.getByText("Confirm for résumés"));
+  expect(calls[0].body).toMatchObject({
+    state: "answered",
+    use: "resume",
+    facts: ["Tested an intake form."],
+  });
+  await user.click(screen.getByText("Skip until reopened"));
+  expect(calls[1].body).toMatchObject({ state: "skipped", facts: [] });
 });

@@ -7,90 +7,34 @@ from types import SimpleNamespace
 
 from app.api.variants import posting
 from app.resume.assembly import eligible
-from app.resume.dossier import context_ids, master, trim_job
+from app.resume.dossier import context_ids, master
 from app.resume.master import Outline, assemble
 
 
-def test_trim_job_keeps_role_and_conditions_in_place_even_under_benefits():
-    intro = """About the role
-As a Senior Engineer, you'll own the core billing service.
-About the team
-Our team partners with Product and Support in six countries.
-What you'll do
-- Deliver REST APIs and debug production incidents.
-- Use AI-assisted workflows daily and validate generated tests.
-Required qualifications
-C# or Java, SQL and 3+ years' experience.
-Preferred qualifications
-Experience with Go is a plus."""
-    conditions = """Remote in Canada only. No sponsorship.
-Travel may be needed twice a year.
-Work authorization is required.
-Home office stipend may depend on location."""
+def test_posting_keeps_complete_text_except_privacy_and_prohibited_content():
+    description = """About Example
+Our mission is to make commerce simpler.
+
+Benefits & perks
+- Medical, dental and vision insurance
+- Home office stipend may depend on location.
+Required:
+- Join the on-call rotation.
+- Join the on-call rotation.
+Apply now at [Careers](https://company.example/apply) or email jobs@example.test."""
     job = SimpleNamespace(
         title="Senior Engineer",
         company="Example",
-        description_plain=f"""About Example
-Our mission is to make commerce simpler.
-{intro}
-How Example will support you
-Benefits & perks
-- Medical, dental and vision insurance
-- Unlimited paid time off
-- 401(k) matching
-{conditions}
-Example is an equal opportunity employer.
-We do not discriminate based on religion or race.
-Learn more about us at https://company.example
-Apply now
-https://company.example/apply
-Forbidden phrase""",
+        description_plain=description + "\nForbidden phrase",
+        extracted_json={"private": "secret"},
     )
-    safe = posting(job, set(), ["Forbidden phrase"])
-    original = deepcopy(safe)
-    assert trim_job({**safe, "extracted_json": {"private": "secret"}}) == {
+    assert posting(job, set(), ["Forbidden phrase"]) == {
         "title": job.title,
         "company": job.company,
-        "description_plain": f"{intro}\n{conditions}",
+        "description_plain": description.replace(
+            "https://company.example/apply", "[REDACTED_URL]"
+        ).replace("jobs@example.test", "[REDACTED_EMAIL]"),
     }
-    assert safe == original
-
-
-def _trim(description):
-    job = {"title": "Engineer", "company": "Company", "description_plain": description}
-    return trim_job(job)["description_plain"]
-
-
-def test_dedup_preserves_verbatim_duty_and_changed_frequency_negation_or_scope():
-    first = "• Join the on-call rotation every 4 weeks."
-    others = """Join the on-call rotation every 6 weeks.
-You will not join the on-call rotation every 4 weeks.
-May join the on-call rotation every 4 weeks.
-Preferred: Join the on-call rotation every 4 weeks."""
-    source = f"{first}\n- JOIN  the on call rotation every 4 weeks\n{others}\n{first}"
-    assert _trim(source) == f"{first}\n{others}"
-    tiers = f"Required:\n{first}\nPreferred:\n{first}"
-    assert _trim(tiers) == tiers
-
-
-def test_trim_is_conservative_on_unknown_structure_and_mixed_lines():
-    unknown = """The assignment / notes
-Benefits administration is the product's core domain.
-Build  coverage for medical insurance claims. Test .NET services.
-We offer competitive benefits but you must be based in Toronto.
-We are a leading provider, and this role might require travel.
-Onsite? TBD. Eligibility is not guaranteed.
-For the first 90 days
-Plan and run a pilot with Legal."""
-    assert _trim(unknown) == unknown
-    assert (
-        _trim(
-            "Our mission is to connect everyone. Build APIs with [Go]([REDACTED_URL]). "
-            "Read our privacy policy. SQL is preferred."
-        )
-        == "Build APIs with Go. SQL is preferred."
-    )
-    assert _trim("Use fetch() with [Rust](https://example.test).") == "Use fetch() with Rust."
 
 
 def _claim(key, text, context, *, category="role", dates=None, parent=None, kind="bullet", **extra):

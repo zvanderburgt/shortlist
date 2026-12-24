@@ -458,11 +458,11 @@ The workspace opens on **Digest**. Select a total to browse found jobs in **Shor
 
 1. **Experience → Job Preferences** — Set roles, locations, work arrangements and pay.
    Choose **Guide me through setup** for six questions, or edit everything on one page.
-   Paste a resume or import a PDF or DOCX under **Add Experience**
-   and check the local contact header. Edit the preview and confirm the exact
-   text before extraction. Editing that text clears consent.
-2. Confirm individual details under **Experience & Skills**. Edits need another review. Use **Add detail**
-   to enter facts locally without a model call.
+2. In **Experience**, start with a résumé or describe your work. Review personal
+   details, then add optional project notes, a master résumé or an agent report.
+   Choose **Save locally** or review what Deep will receive and select
+   **Create my draft**. In **Experience & Skills**, review the highlighted
+   suggestions, edit details, add experience or strengthen a project.
 3. **Shortlist** opens on untouched discoveries. Select a title to read the posting,
    save it, dismiss it or choose **Build resume**. This runs Fast
    scoring and builds a resume with the Deep model. **Score with Fast** stops at the assessment.
@@ -1207,10 +1207,10 @@ approaches to bullet structure, keyword relevance and job requirements. Shortlis
 uses original instructions, retains the verified-evidence check for tailoring,
 and never asks for estimated results. No third-party skill runs at runtime.
 
-For a two-to-three-page resume, aim for one successful call in 15–45 seconds
-without repair. Check the results against the source for missing facts, invented
-metrics, duplicated bullets and incorrect employers. Live latency varies by provider and model. The offline tests exercise both prompt templates
-with synthetic input and simulate provider responses.
+The estimate before **Create my draft** includes extraction, drafting and
+verification for each batch. Repairs can add requests. Check results for
+missing facts, invented metrics, duplicated bullets and incorrect employers.
+Offline tests use synthetic inputs and simulated provider responses.
 
 ### Resume extraction and timeouts
 
@@ -1222,44 +1222,37 @@ The limit is 5 MiB and 200,000 characters. Text PDFs can have up to 30 pages.
 Scans need OCR elsewhere. DOCX import reads paragraphs, tables, text boxes,
 headers and footers. Complex layouts can change order. Paste is always available.
 
-Extraction follows the saved Fast thinking setting in **Settings → Models & system → Model connection**.
-You can paste a conventional resume or a detailed career document. Both plain
-text and Markdown are supported. The v4 prompt preserves labeled skill lists,
-separates career summaries from skills
-and keeps project stacks with their work. For Markdown resumes, use a section
-such as `## Experience`, then `### Role — Employer` and `#### Project`. Shortlist
-uses unambiguous source lines to recover context. Re-extraction skips matching
-facts with the same context and dates. Existing verified facts keep their stored
-context and IDs. **Show duplicate details** reveals matching older copies.
-The career-record conventions Shortlist's claims model was written against —
-how roles, projects, open date ranges and claim limits are stored, where each
-fact came from, and how the ledger maps onto them — are in
-[experience-model.md](docs/experience-model.md),
-[experience-provenance.md](docs/experience-provenance.md) and
-[experience-claims-import.md](docs/experience-claims-import.md).
+**Create my draft** uses your Deep connection. Shortlist shows the included
+passages, withheld material, provider and usage estimate before starting.
+Contact details, education, private notes and excluded sections stay local.
+Check redactions yourself. For structured imports, use `## Experience`,
+`### Role — Employer`, a line like `Remote · 2021–2023` and `#### Project`.
+You can also start with a paragraph and supply missing details later.
 
-Under **My Profile → Experience & Skills**, choose **Add job or project** to save a new entry
-without running extraction. Enter one accomplishment per line. Shortlist saves
-a separate local source and creates unverified drafts for new lines. Job entries
-require an employer. Projects can stand alone. Review contact details before
-verification. Verified claims can be used for matching and tailoring.
+For a mixed batch, Deep extracts facts with `extract_claims/v5`. Notes-only
+batches use `extract_support/v1`. Each batch gets a writing pass with
+`build_master/v3` and an independent check with `verify_master/v1`.
+Proposed wording and links still require your review. Shortlist saves
+checkpoints for up to 24 hours. Completed batches remain available in the
+editor. Cancellation, expiration or completion clears temporary session
+contents. Retained proposals and citation excerpts stay with the workspace.
+An interrupted request may have been billed. Check **Usage** before resuming.
 
-Expand a group to **Confirm all** visible drafts or **Delete group**. The review
-filters determine which claims are visible. Deleting requires confirmation,
-keeps original sources and invalidates exports that depend on deleted facts.
-Use **Needs review** to limit deletion to drafts.
+**Save locally** creates reviewable entries without using Deep. Use a line
+starting with `# ` for a simple job or project heading and one detail per
+line. You can continue with Deep later by reviewing the saved primary source
+and adding any supporting files again.
 
-If the model reports truncation or returns incomplete JSON at
-the cap, Usage shows `output_limit`. Shortlist keeps the preview and skips the
-automatic repair. Review the text and retry with thinking off or another Fast model.
+See the [experience model](docs/experience-model.md),
+[source tracking](docs/experience-provenance.md) and
+[career record import](docs/experience-claims-import.md) guides for the
+underlying records and supported formats.
 
+#### Legacy extraction API
 
-Once the API accepts the confirmed preview, extraction continues on the server
-even if you switch pages, put the tab to sleep, or close the browser. Reopening
-Shortlist reconnects to your active run or loads the completed drafts in
-**Experience & Skills**. Checking progress never resubmits the resume. The single
-API worker keeps progress in memory. Restarting the API interrupts pending work.
-Saved previews and completed drafts survive.
+The existing single-document extraction endpoint uses `extract_claims/v4`
+for eligible unstructured prose. Its in-memory progress ends on an API
+restart. Existing confirmed facts retain their IDs and permissions.
 
 The standard extraction deadline is 240 seconds per attempt, including a separate
 deadline for any JSON repair. OpenCode Go DeepSeek V4.1 Flash with an explicit
@@ -1274,7 +1267,7 @@ treated as defaults even when present in an older .env file. To pin the limits
 for High and Max, set `LLM_GO_HIGH_CLAIMS_TOKENS` and
 `GO_HIGH_CLAIMS_TIMEOUT_SECONDS`. Other tasks keep `LLM_TIMEOUT_SECONDS`.
 Shortlist does not automatically resend an extraction after a model timeout.
-Check **Usage** for the recorded failure and consider lowering Fast thinking.
+Check **Usage** for the recorded failure and consider lowering Deep thinking.
 The synchronous endpoint below remains available to API clients.
 
 ## Demo: Privacy-Safe Resume Claim Intake API (Session 2)
@@ -1305,7 +1298,7 @@ curl -sS -X POST http://127.0.0.1:8000/api/intake/extract-claims \
   }' | jq .
 ```
 
-Only `redacted_text` is transmitted to the configured LLM using the versioned, SHA-256-hashed `extract_claims/v1.yaml` prompt. Draft claims are stored with `verified_by_user: false` and linked to `source_doc_id`.
+The legacy endpoint sends eligible redacted prose to Deep with `extract_claims/v4`. Extracted claims start with `verified_by_user: false` and remain linked to their source.
 
 3. **Review, edit, verify claims, set search preferences, and inspect spend telemetry:**
 
@@ -1390,7 +1383,14 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
 
 ## Link supporting project documents
 
-Start by importing your resume and confirming a role or project. In **Experience & Skills**,
+Use **Add experience** to include supporting documents before the first
+draft or alongside a new job, project or detail. You can paste text, add
+files, or do both. The composer accepts up to 32 supporting documents and
+400,000 characters across the submission. The [repository agent prompt](docs/repository-experience-prompt.md)
+is available in the composer. Mark the result as an agent report and
+confirm your own contribution before using any proposed facts.
+
+For the separate local citation workflow, confirm a role or project. Then
 choose **Attach documents** on that entry, or **Import supporting documents** to choose
 where each file belongs. For a career notebook, select the Markdown master together
 with the supporting notes. Shortlist reports `[[note#section|alias]]` links by filename
@@ -1450,8 +1450,8 @@ one-time approval. Editing only the header preserves text confirmation.
 
 ### Building a resume
 
-**Build resume** uses Deep for the master and full draft from Inbox, the
-application detail page and the resume workspace. Fast may score a job first
+**Build resume** uses your approved experience to write a job-specific draft.
+Fast may score a job first
 in Inbox. Scoring alone, opening history, downloading and saving a manual
 revision never generate a resume.
 
@@ -1462,48 +1462,50 @@ selection before upgrading. For one release, `?mode=draft` is an equivalent
 deprecated alias. Explicit Standard, unknown and repeated modes return 422.
 Upgrade the UI, API and worker together.
 
-#### Deep master resume
+#### Master résumé editor
 
-Open **Deep master resume** in Experience to build, preview or download the
-Markdown used by Full draft. Deep organizes all resume-approved experience
-and skills from selected sources by theme, orders the material and chooses
-career highlights. Shortlist inserts the approved wording under the original
-roles and projects and includes any records Deep left out. Positioning
-statements and project stacks provide context only. They cannot be cited
-as evidence for a bullet, achievement or skill. Review permissions and wording before use. Original
-files, private notes, contact details and education stay outside these calls.
+Open **Experience & Skills** to review the master. Approve unchanged text
+by section or select individual proposals. Check the cited facts and where
+they will be used. A supporting fact starts private. A change to a shared
+detail applies to its project, role and master together. **Ask Deep** sends
+selected approved facts and a screened instruction for editing and
+verification. Rejecting an edit leaves your approved wording in place.
+Corrections and disputes can invalidate dependent suggestions.
 
-Enable **Automatically update as experience changes** to let the worker
-refresh the master in the background. This is off by default because each
-rebuild sends records to your Deep provider and can incur charges. Changes
-made close together share a pending refresh. The worker checks every 20 seconds
-and waits for 15 seconds without further edits. The master is independent
-of any posting and reused while its approved evidence, Deep model settings
-and prompt still match. Shortlist stores an outline of IDs and themes and
-reconstructs the Markdown from current records. A stale master is hidden.
-A build refreshes a missing or outdated master even when automatic updates
-are off. A Deep provider, model or reasoning change invalidates the master
-and schedules a refresh for accounts with automatic updates enabled.
-Concurrent builds can wait up to 20 seconds for a matching refresh. If it
-is still running, the API returns 409 with Retry-After. Check status before
-retrying. If the provider context window is too small, narrow the selected
-resume sources. Shortlist never silently trims the master.
+The approved Markdown download contains only currently permitted content.
+The ZIP includes `master-resume.md`, `roles/<id>.md` and `projects/<id>.md`
+where those headings exist. Working drafts and approvals are stored separately
+in the database. Shortlist reconstructs the approved view locally for job
+builds. Building an application never starts a master refresh.
 
-Apply migrations through `0027_master_build_revision` and restart the API
-and worker. Older outlines require a refresh on next use. The master
-endpoints are `GET /api/master` for status and preview,
-`POST /api/master` for an on-demand build, and `PUT /api/master` with
-`{"enabled":true}` or `{"enabled":false}` for automatic updates.
+**Background suggestions** is optional. Enabling it sends eligible originals
+in groups of up to 20, followed by changed facts on subsequent updates.
+Suggestions require review before publication. Existing automatic outline
+users retain their preference, paused until renewed. Turn off the legacy
+setting and enable suggestions to receive edits. Explicitly renewing the
+outline via the legacy API resumes paid outline updates. The legacy outline remains available through `/api/master`.
+
+Upgrade the API, worker and frontend together and apply migrations through
+`0028_experience_documents`. The first editor visit creates Markdown from
+current records without a model call or a change to permissions.
 
 #### Writing and cutting the page
 
-The v12 writer gets the v2 master and a shorter copy of the scrubbed posting.
+The v13 writer gets approved original facts, approved wording as guidance,
+and the full saved plain-text posting after privacy checks. Shortlist masks
+recognized contact details and URLs
+and excludes lines containing prohibited wording. It keeps company context,
+benefits, application instructions and repeated duties. The writer, verifier
+and page fitter all use the same posting. Fast scoring and discovery
+summaries do not replace it. Longer postings can increase input token costs.
+
 It looks for distinct examples across your career. It can keep an independent
 sentence from a longer source, combine compatible actions within a project
 and shorten skill groups while keeping parenthetical lists together.
-Deep chooses and phrases each line with source citations. Shortlist checks
-scope, restrictions, qualifications and measurements. A fresh conversation
-with Deep checks proposed changes against their citations before any cuts.
+Deep maps duties to examples privately and cites the sources for each
+assertion in the proposed page. Shortlist checks scope, restrictions,
+qualifications and measurements. Before any cuts, the v6 reviewer checks
+proposed changes against their source excerpts in a fresh conversation.
 Unchanged source lines rely on your approval. Rejected edits revert to
 original wording. An unavailable review permits only originals.
 
@@ -1519,9 +1521,8 @@ or insufficient cuts stop the build. Check **Generation report** for master
 reuse, removals and usage. Totals include failed attempts in this build.
 Separate background refreshes appear in Usage.
 
-A warm build uses one writer pass, at most one
-verification pass and at most one fitting pass. A cold build also needs a
-master pass. Retries and schema repair can add paid provider requests.
+A build uses one writer pass, at most one verification pass and at most
+one fitting pass. Retries and schema repair can add paid provider requests.
 Check Usage and history before retrying an interrupted build.
 
 Review meaning and qualifications before sending. The writer and verifier can miss the

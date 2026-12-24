@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.resume.grouping import valid_parent
 
-FULL_DRAFT_VERSIONS = ("v10", "v11", "v12")
+FULL_DRAFT_VERSIONS = ("v10", "v11", "v12", "v13")
 WRITER_VERSION = FULL_DRAFT_VERSIONS[-1]
 EDITABLE_VERSIONS = frozenset(FULL_DRAFT_VERSIONS) | {"v4", "v5", "v6", "v7", "v8", "v9"}
 PROMPT_VERSIONS = EDITABLE_VERSIONS | {"v1", "v2", "v3"}

@@ -1,0 +1,563 @@
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, expect, it, vi } from "vitest";
+import { MasterEditor } from "./MasterEditor";
+import { type Profile, type Run } from "./api";
+import { type Entry, type Workspace } from "./masterEditorModel";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function entry(id: string, fields: Partial<Entry> = {}): Entry {
+  return {
+    id,
+    claim_id: null,
+    category: "role",
+    parent_id: null,
+    text: id,
+    context: "Lake",
+    kind: "bullet",
+    dates: null,
+    status: "pending",
+    source: "resume",
+    quote: id,
+    previous: null,
+    ai: false,
+    use: "resume",
+    reason: null,
+    action: "add",
+    facts: [id],
+    history: [],
+    agent_report: false,
+    ...fields,
+  };
+}
+function approved(id: string, fields: Partial<Entry> = {}) {
+  return entry(id, { status: "approved", claim_id: id, ...fields });
+}
+function workspace(blocks: Entry[], revision = "base"): Workspace {
+  return {
+    revision,
+    blocks,
+    approved: blocks.filter((e) => e.status === "approved").length,
+    pending: blocks.filter(
+      (e) => e.status === "pending" || e.status === "conflict",
+    ).length,
+    markdown: "untrusted cache",
+  };
+}
+
+function setup(
+  blocks: Entry[],
+  options: {
+    active?: boolean;
+    localOnly?: boolean;
+    responses?: Record<string, () => unknown>;
+  } = {},
+) {
+  const user = userEvent.setup();
+  const calls: { path: string; method: string; body: unknown }[] = [];
+  const fetch = vi.fn(async (path: string, init: RequestInit) => {
+    const key = path.replace(/^\/api\/experience\//, "");
+    calls.push({
+      path: key,
+      method: init.method!,
+      body: init.body && JSON.parse(String(init.body)),
+    });
+    const value =
+      options.responses?.[key]?.() ??
+      (key === "workspace"
+        ? workspace(blocks)
+        : key === "decisions" || key === "ask"
+          ? workspace([], "saved")
+          : []);
+    return value instanceof Response ? value : Response.json(value);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const run: Run = (_, fn) => {
+    void fn();
+  };
+  const props = {
+    data: { profile: {} as Profile, claims: [], docs: [] },
+    active: options.active ?? true,
+    localOnly: options.localOnly,
+    patch: vi.fn(),
+    onAdd: vi.fn(),
+    onStrengthen: vi.fn(),
+    run,
+  };
+  const view = render(<MasterEditor {...props} />);
+  return { user, calls, props, view };
+}
+const button = (name: string | RegExp) =>
+  screen.getByRole<HTMLButtonElement>("button", { name });
+const block = (name: string) => within(screen.getByRole("article", { name }));
+const select = (name: string) =>
+  block(name).getByRole("checkbox", { name: /Select for approval/ });
+
+it("groups nested projects with their role in parent-first order, preserving private siblings and skipping changes in use", async () => {
+  const { user, calls, props } = setup([
+    entry("Built maps", { parent_id: "Maps", ai: true }),
+    entry("Private scale", { parent_id: "Maps", use: "private", ai: true }),
+    entry("Maps", {
+      parent_id: "Engineer",
+      kind: "heading",
+      category: "project",
+      ai: true,
+    }),
+    entry("Engineer", { kind: "heading", ai: true }),
+    entry("Changed permission", { parent_id: "Engineer" }),
+  ]);
+  await screen.findByRole("button", { name: /Review next \(5\)/ });
+  await user.click(button(/Review next/));
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: "Engineer" }),
+  );
+  await user.selectOptions(
+    block("Changed permission").getByRole("combobox"),
+    "private",
+  );
+  expect(screen.queryByText(/Approve unchanged/)).toBeNull();
+  await user.click(select("Built maps"));
+  expect(button("Approve selected (1)").disabled).toBe(true);
+  await user.click(select("Maps"));
+  await user.click(select("Engineer"));
+  await user.click(button("Approve selected (3)"));
+  expect(calls.find((c) => c.path === "decisions")?.body).toEqual({
+    revision: "base",
+    decisions: ["Engineer", "Maps", "Built maps"].map((id) => ({
+      id,
+      action: "approve",
+      use: "resume",
+    })),
+  });
+  await waitFor(() => expect(props.patch).toHaveBeenCalledWith({ claims: [] }));
+});
+
+it("previews only verbatim résumé text and keeps unresolved or agent-supplied facts out of shortcuts", async () => {
+  const { user, calls } = setup([
+    entry("Original", { quote: "- Original" }),
+    entry("Rewrite", { ai: true }),
+    entry("Unclear dates", { status: "conflict", reason: "Which year?" }),
+    entry("Report", {
+      agent_report: true,
+      source: "agent_report",
+      use: "private",
+      ai: true,
+    }),
+  ]);
+  await user.click(
+    await screen.findByRole("button", {
+      name: /Approve unchanged text in this section \(1\)/,
+    }),
+  );
+  expect(button("Approve selected (1)")).toBeTruthy();
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  expect(block("Unclear dates").getByText("Which year?")).toBeTruthy();
+  expect(
+    block("Unclear dates").queryByRole("button", { name: /Approve/ }),
+  ).toBeNull();
+  const report = block("Report");
+  expect(
+    report.queryByRole("checkbox", { name: /Select for approval/ }),
+  ).toBeNull();
+  expect(
+    report.getByRole<HTMLButtonElement>("button", { name: "Keep private" })
+      .disabled,
+  ).toBe(true);
+  await user.click(report.getByLabelText("I confirm this is my contribution"));
+  await user.selectOptions(report.getByRole("combobox"), "resume");
+  await user.click(report.getByRole("button", { name: "Approve for résumés" }));
+  expect(calls.find((c) => c.path === "decisions")?.body).toEqual({
+    revision: "base",
+    decisions: [
+      { id: "Report", action: "approve", use: "resume", attest: true },
+    ],
+  });
+});
+
+it("edits a disputed agent statement locally and requires confirmation of the exact new wording", async () => {
+  const { user, calls, props } = setup(
+    [
+      entry("Owned product", {
+        agent_report: true,
+        status: "conflict",
+        use: "local",
+      }),
+    ],
+    { localOnly: true },
+  );
+  await user.click(await screen.findByRole("button", { name: "Resolve" }));
+  await user.click(screen.getByLabelText("I confirm this is my contribution"));
+  const field = screen.getByLabelText("Wording");
+  await user.clear(field);
+  await user.type(field, "Tested product");
+  expect(button("Save as my correction").disabled).toBe(true);
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  await user.click(button("Add experience"));
+  expect(props.onAdd).not.toHaveBeenCalled();
+  await user.click(screen.getByLabelText("I confirm this is my contribution"));
+  await user.click(button("Save as my correction"));
+  expect(calls.find((c) => c.path === "decisions")?.body).toEqual({
+    revision: "base",
+    decisions: [
+      {
+        id: "Owned product",
+        action: "edit",
+        attest: true,
+        use: "local",
+        text: "Tested product",
+        dates: null,
+        context: "Lake",
+      },
+    ],
+  });
+});
+
+it("keeps corrections across a stale revision and shows the latest changes before retrying", async () => {
+  let old = true;
+  const { user, calls } = setup([], {
+    responses: {
+      workspace: () =>
+        old
+          ? workspace([approved("Draft")])
+          : workspace(
+              [approved("Draft", { text: "Changed elsewhere" })],
+              "new",
+            ),
+      decisions: () => {
+        if (old) {
+          old = false;
+          return Response.json(
+            { detail: "Another tab changed this." },
+            { status: 409 },
+          );
+        }
+        return workspace([], "updated");
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Wording"), " updated");
+  await user.click(button("Save as my correction"));
+  expect(
+    (
+      await screen.findByRole("article", { name: "Changed elsewhere" })
+    ).querySelector(".master-diff")?.textContent,
+  ).toContain("Changed elsewhere");
+  expect(screen.getByDisplayValue("Draft updated")).toBeTruthy();
+  expect(button("Save as my correction").disabled).toBe(true);
+  await user.click(button("Continue from latest version"));
+  await user.click(button("Save as my correction"));
+  expect(
+    calls.filter((c) => c.path === "decisions").at(-1)?.body,
+  ).toMatchObject({ revision: "new" });
+});
+
+it("scopes paid requests to eligible project details, screens instructions and previews word changes without overwriting the original", async () => {
+  const entries = [
+    approved("Engineer", { kind: "heading" }),
+    approved("Maps", {
+      category: "project",
+      kind: "heading",
+      parent_id: "Engineer",
+    }),
+    approved("Built 3 maps", {
+      parent_id: "Maps",
+      history: ["Approved in May"],
+    }),
+    approved("City College", { category: "education" }),
+    approved("Docker", { kind: "stack", parent_id: "Maps" }),
+    approved("Summary", { kind: "summary", claim_id: null, parent_id: "Maps" }),
+    approved("Other skill", { category: "skill" }),
+    entry("Private", { use: "private", status: "private", parent_id: "Maps" }),
+    entry("Pending", { parent_id: "Maps" }),
+  ];
+  const { user, calls, props } = setup(entries, {
+    responses: {
+      ask: () =>
+        workspace(
+          [
+            ...entries,
+            entry("Built 4 maps", {
+              ai: true,
+              previous: "Built 3 maps",
+              claim_id: "Built 3 maps",
+              action: "replace",
+              parent_id: "Maps",
+            }),
+          ],
+          "after",
+        ),
+    },
+  });
+  await user.click(
+    await screen.findByRole("button", { name: "Strengthen this project" }),
+  );
+  expect(props.onStrengthen).toHaveBeenCalledWith("Maps");
+  await user.click(block("Maps").getByRole("button", { name: "Add detail" }));
+  expect(props.onAdd).toHaveBeenCalledWith("Maps");
+  await user.click(block("Built 3 maps").getByText("Source and history"));
+  expect(screen.getByText("Approved in May")).toBeTruthy();
+  await user.click(button("Ask Deep"));
+  await user.selectOptions(screen.getByLabelText("Ask Deep about"), "Maps");
+  const instruction = screen.getByLabelText("What should Deep change?");
+  await user.type(instruction, "me@example.com");
+  expect(button("Request suggestions").disabled).toBe(true);
+  await user.clear(instruction);
+  await user.type(instruction, "Clarify the number");
+  await user.click(button("Request suggestions"));
+  expect(calls.find((c) => c.path === "ask")?.body).toEqual({
+    revision: "base",
+    ids: ["Built 3 maps"],
+    instruction: "Clarify the number",
+  });
+  const changed = await screen.findByRole("article", { name: "Built 4 maps" });
+  expect(changed.querySelector("del")?.textContent).toBe("3");
+  expect(changed.querySelector("ins")?.textContent).toBe("4");
+  expect(block("Built 3 maps")).toBeTruthy();
+  await user.click(within(changed).getByRole("button", { name: "Reject" }));
+  expect(calls.find((c) => c.path === "decisions")?.body).toEqual({
+    revision: "after",
+    decisions: [{ id: "Built 4 maps", action: "reject", use: "resume" }],
+  });
+});
+
+it("loads a fresh, authenticated file for each download and disables Ask Deep in local mode", async () => {
+  const url = vi.fn(() => "blob:download");
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = url;
+      static revokeObjectURL = vi.fn();
+    },
+  );
+  const names: string[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    names.push(this.download);
+  });
+  const { user, calls } = setup([approved("Approved text"), entry("Draft")], {
+    localOnly: true,
+    responses: {
+      "master.md": () =>
+        new Response("Fresh", { headers: { "Content-Type": "text/markdown" } }),
+      bundle: () =>
+        new Response("archive", {
+          headers: { "Content-Type": "application/zip" },
+        }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Download" }));
+  expect(screen.getByText(/1 omitted/)).toBeTruthy();
+  expect(button("Ask Deep").disabled).toBe(true);
+  vi.useFakeTimers();
+  await act(async () => {
+    fireEvent.click(button("Download approved master"));
+  });
+  await act(async () => {
+    fireEvent.click(button("Download approved Markdown bundle"));
+  });
+  expect(
+    calls
+      .filter((c) => ["master.md", "bundle"].includes(c.path))
+      .map((c) => c.method),
+  ).toEqual(["GET", "GET"]);
+  expect(url).toHaveBeenCalledTimes(2);
+  expect(names).toEqual(["master-resume.md", "master-resume.zip"]);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+});
+
+it("pauses hidden sessions, resumes only on request, polls through completion and reloads the workspace", async () => {
+  vi.useFakeTimers();
+  let state = "failed";
+  const { calls, view, props } = setup([], {
+    active: false,
+    responses: {
+      sessions: () => [
+        {
+          id: "123",
+          state,
+          stage: "verify",
+          can_resume: state === "failed",
+          created_at: "2026-10-11",
+        },
+      ],
+      "sessions/123/resume": () => {
+        state = "running";
+        return { state };
+      },
+      workspace: () =>
+        workspace(state === "completed" ? [entry("Finished")] : []),
+    },
+  });
+  expect(calls).toEqual([]);
+  await act(async () => view.rerender(<MasterEditor {...props} active />));
+  await act(async () => {
+    fireEvent.click(button("Resume draft"));
+  });
+  expect(
+    calls.some((c) => c.path === "sessions/123/resume" && c.method === "POST"),
+  ).toBe(true);
+  view.rerender(<MasterEditor {...props} />);
+  const count = calls.length;
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(calls.length).toBe(count);
+  await act(async () => view.rerender(<MasterEditor {...props} active />));
+  state = "completed";
+  await act(async () => vi.advanceTimersByTimeAsync(2500));
+  expect(block("Finished")).toBeTruthy();
+  const after = calls.length;
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(calls.length).toBe(after);
+});
+
+it("recovers independently from load errors and cancels the selected session", async () => {
+  let fail = true,
+    cancelled = false;
+  const failure = () => Response.json({ detail: "Try later" }, { status: 503 });
+  const { user, calls } = setup([], {
+    responses: {
+      sessions: () =>
+        fail
+          ? failure()
+          : [
+              {
+                id: "abcd",
+                state: cancelled ? "cancelled" : "running",
+                stage: "writing",
+                created_at: "2026-10-11",
+              },
+            ],
+      workspace: () => (fail ? failure() : workspace([entry("Recovered")])),
+      "sessions/abcd/cancel": () => {
+        cancelled = true;
+        return { state: "cancelled" };
+      },
+    },
+  });
+  await screen.findByText("Retry draft status");
+  fail = false;
+  await user.click(button("Reload résumé"));
+  await user.click(button("Retry draft status"));
+  expect(block("Recovered")).toBeTruthy();
+  await user.click(button("Cancel draft"));
+  await screen.findByText(/Draft history/);
+  expect(
+    calls.some((c) => c.path === "sessions/abcd/cancel" && c.method === "POST"),
+  ).toBe(true);
+});
+
+it("keeps a removal separate from suspending its underlying fact", async () => {
+  const fact = approved("Maintained queues");
+  const removal = entry("Remove queues", {
+    claim_id: fact.id,
+    action: "remove",
+    ai: true,
+    previous: fact.text,
+    source: "Deep",
+  });
+  const { user, calls } = setup([fact, removal], {
+    responses: { decisions: () => workspace([fact], "current") },
+  });
+  await screen.findByRole("button", { name: "Approve removal" });
+  const proposal = block("Remove queues");
+  expect(proposal.queryByRole("checkbox")).toBeNull();
+  expect(proposal.queryByRole("combobox")).toBeNull();
+  expect(proposal.getByText(/underlying fact stays/)).toBeTruthy();
+  await user.click(button("Approve removal"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: fact.text }),
+    ),
+  );
+  await user.click(screen.getByText("Source and history"));
+  vi.spyOn(window, "confirm")
+    .mockReturnValueOnce(false)
+    .mockReturnValueOnce(true);
+  await user.click(button("Dispute fact"));
+  expect(calls.filter((c) => c.path === "decisions")).toHaveLength(1);
+  await user.click(button("Dispute fact"));
+  expect(
+    calls.filter((c) => c.path === "decisions").map((c) => c.body),
+  ).toEqual([
+    {
+      revision: "base",
+      decisions: [{ id: removal.id, action: "approve", use: "resume" }],
+    },
+    {
+      revision: "current",
+      decisions: [{ id: fact.id, action: "dispute", use: "resume" }],
+    },
+  ]);
+});
+
+it("retains a custom scope and instruction after a provider error without sending again automatically", async () => {
+  const { user, calls } = setup([approved("One"), approved("Two")], {
+    responses: {
+      ask: () =>
+        Response.json({ detail: "Provider unavailable" }, { status: 503 }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Ask Deep" }));
+  await user.selectOptions(screen.getByLabelText("Ask Deep about"), "custom");
+  await user.click(screen.getByLabelText("Two · Lake"));
+  await user.type(
+    screen.getByLabelText("What should Deep change?"),
+    "Make it shorter",
+  );
+  await user.click(button("Request suggestions"));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Provider unavailable",
+  );
+  expect(screen.getByDisplayValue("Make it shorter")).toBeTruthy();
+  expect(calls.filter((c) => c.path === "ask")).toHaveLength(1);
+  await user.click(button("Request suggestions"));
+  expect(calls.filter((c) => c.path === "ask").map((c) => c.body)).toEqual(
+    Array(2).fill({
+      revision: "base",
+      ids: ["Two"],
+      instruction: "Make it shorter",
+    }),
+  );
+});
+
+it("shows a first draft against its source, keeps original facts visible and supports keyboard navigation", async () => {
+  const { user } = setup([
+    entry("Reviewed 12 invoices", {
+      ai: true,
+      quote: "Reviewed 10 invoices",
+      facts: ["Reviewed 10 invoices"],
+    }),
+    approved("Reduced wait time", { facts: ["Cut wait by 5 minutes"] }),
+  ]);
+  const proposed = await screen.findByRole("article", {
+    name: "Reviewed 12 invoices",
+  });
+  expect(proposed.querySelector("del")?.textContent).toBe("10");
+  expect(proposed.querySelector("ins")?.textContent).toBe("12");
+  expect(
+    block("Reduced wait time").getByText("Cut wait by 5 minutes"),
+  ).toBeTruthy();
+  button(/Review next/).focus();
+  await user.keyboard("{Enter}");
+  expect(document.activeElement).toBe(proposed);
+  await user.click(within(proposed).getByRole("button", { name: "Edit" }));
+  expect(document.activeElement).toBe(screen.getByLabelText("Wording"));
+  await user.keyboard("{Escape}");
+  expect(document.activeElement).toBe(proposed);
+});

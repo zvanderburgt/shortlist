@@ -15,14 +15,27 @@ def fact_key(text):
     return key(text), tuple(MEASUREMENT.findall(clean(text)))
 
 
+def correction_link(claim, source):
+    """Bind a confirmed correction to its exact wording and the reviewed source."""
+    return sha256_text(identity(claim) + json.dumps(source, sort_keys=True))
+
+
 def supporting_citations(claim):
-    """Older imports could link a case-folded unit to a different measurement."""
-    measurements = fact_key(claim.claim_text)[1]
-    return [
-        source
-        for source in (claim.experience or {}).get("sources", {}).values()
-        if not measurements or measurements == fact_key(source.get("quote", ""))[1]
-    ]
+    """Require matching words, scope and units, even for unmeasured facts."""
+    memory = claim.experience or {}
+    scope = memory.get("anchor") or getattr(claim, "parent_id", None)
+    wording, units = fact_key(claim.claim_text)
+    links = memory.get("correction_links")
+    result = []
+    for source in memory.get("sources", {}).values():
+        if scope and scope != source.get("scope_id"):
+            continue
+        quote, measurements = fact_key(source.get("quote", ""))
+        if units == measurements and (
+            wording == quote or (links and correction_link(claim, source) in links)
+        ):
+            result.append(source)
+    return result
 
 
 def identity(claim):

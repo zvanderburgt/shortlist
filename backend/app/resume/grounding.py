@@ -274,11 +274,72 @@ def _supports_action(clause, part, summary, nouns):
     )
 
 
-def _claim(proposal, source, summary, nouns):
+# v13 can move a whole purpose phrase before its object. Keep terms in order
+# within each phrase. Never turn a beneficiary, implementation detail or a
+# subordinate action into a tool or the object of a different action.
+_PURPOSE_NOUN = re.compile(
+    r"(?:(?:the|an?) )?([\w+#.-]+(?: [\w+#.-]+){0,3}) for "
+    r"([a-z][a-z-]*(?: [a-z][a-z-]*){0,3})"
+)
+_RELATION = re.compile(
+    r"\b(?:and|or|for|in|by|to|from|of|on|at|with|using|via|as|through|across|"
+    r"that|which|who|while|without|including|excluding|used|written|developed|built|"
+    r"based|managed|assigned|operated|serving|supporting|providing|handling)\b",
+    re.I,
+)
+_CAVEAT = re.compile(
+    r"\b(?:initially|temporarily|partly|preliminary|pending|assisted|oversaw|guided|"
+    r"supervis\w*|colleagues?|contractors?|partners?|mentors?|another|others?|"
+    r"unsuccessful|unsuccessfully|simulated|theoretical|tentative|provisional|"
+    r"intended|aspired|target|goal|proposal|attempt|planned|yet|solely|primarily|"
+    r"except|excluding|offline|unreleased|prototype|evaluation only|nonproduction)\b",
+    re.I,
+)
+
+
+def _purpose_phrase(proposal, source, summary, nouns):
+    verb, body = _action(source)
+    match = _PURPOSE_NOUN.fullmatch(body)
+    if (
+        not match
+        or _FIXED.search(source)
+        or _RELATION.search(" ".join(match.groups()))
+        # A final "planning" in "reports for budget planning" is the
+        # subject of the reports, not an assertion that work is complete.
+        or _limited(source.removesuffix(" planning"))
+        or _CAVEAT.search(source)
+        or _context(body)[0]
+        or re.search(r"\d", source)
+        or verb.capitalize() not in _DIRECT
+    ):
+        return False
+    obj, purpose = match.groups()
+    phrase = f"{purpose} {obj}"
+    action, changed = _action(proposal, summary)
+    if action == verb:
+        return re.sub(r"^(?:an?|the) ", "", changed) == phrase
+    return nouns and verb.capitalize() in ACTIVITIES and proposal == phrase
+
+
+def _strict_relation(proposal, source, summary):
+    """Changing a measured or qualified action may not change its arguments."""
+    if not (
+        re.search(r"\d", source + proposal)
+        or _CAVEAT.search(source)
+        or len(_context(source)[0]) > 1
+        or re.search(r" (?:in|using|with) \S+.* and .* (?:in|using|with) ", source)
+    ):
+        return True
+    return _action(source) == _action(proposal, summary)
+
+
+def _claim(proposal, source, summary, nouns, natural):
     source, proposal = _clean(polish(source)), _clean(proposal)
     if not source or not proposal or (summary and _PASSIVE.match(source)):
         return False
     if source == proposal or (source[0].lower() + source[1:]) == proposal:
+        return True
+    if natural and _purpose_phrase(proposal, source, summary, nouns):
         return True
     if _limited(source) or _limited(proposal) or _PASSIVE.match(source):
         return False
@@ -286,6 +347,8 @@ def _claim(proposal, source, summary, nouns):
         return False
     # Never promote an attributed action or a goal to the candidate's own verb.
     if not re.match(rf"^{_VERB} ", source, re.I):
+        return False
+    if natural and not _strict_relation(proposal, source, summary):
         return False
     # Consume a source action only once. The next assertion must match a later one.
     parts = _actions(source)
@@ -317,26 +380,26 @@ def _summary_body(text, records):
     )
 
 
-def _bound(text, sources, summary, nouns):
+def _bound(text, sources, summary, nouns, natural):
     # Match whole clauses before splitting at 'and' so tool lists can contain
     # internal conjunctions. Each citation must account for its own assertion.
     @cache
     def match(index, start):
         if index == len(sources) - 1:
-            return _claim(text[start:], sources[index], summary, nouns)
+            return _claim(text[start:], sources[index], summary, nouns, natural)
         for split in _BOUNDARY.finditer(text, start):
             if "and" in split[0] and _limited(sources[index]):
                 continue
-            if _claim(text[start : split.start()], sources[index], summary, nouns) and match(
-                index + 1, split.end()
-            ):
+            if _claim(
+                text[start : split.start()], sources[index], summary, nouns, natural
+            ) and match(index + 1, split.end()):
                 return True
         return False
 
     return match(0, 0)
 
 
-def safe(item: Suggestion, rows: dict) -> bool:
+def safe(item: Suggestion, rows: dict, *, natural=False) -> bool:
     """Use only the cited public records. The caller also checks visibility and bans."""
     keys, text = item.source_ids, item.text
     if (
@@ -396,4 +459,83 @@ def safe(item: Suggestion, rows: dict) -> bool:
             return False
         if selected or (len(records) == 1 and _retry_edit(text, sources[0])):
             return True
-    return _bound(text, sources, summary, nouns)
+    return _bound(text, sources, summary, nouns, natural)
+
+
+def supporting_excerpt(text, quote, original):
+    """Require an exact whole-word excerpt, preserving case, digits and units."""
+    if quote == original:
+        return True
+    if not re.search(r"(?<![\w.+#-])" + re.escape(quote) + r"(?![\w+#-])", original):
+        return False
+
+    # Do not accept a vague prefix or a quote of an unrelated action from
+    # the same record. Check the complete original independently as well.
+    def terms(value):
+        return {t for t in _terms(_clean(value)) if re.search(r"\w", t)}
+
+    required = terms(text) & terms(original)
+    return bool(required) and required <= terms(quote) and len(terms(quote)) >= 2
+
+
+def _partition(item, *, group=True):
+    """Resolve literal spans left to right, allowing only neutral separators."""
+    cursor = 0
+    groups = []
+    for span in item.assertions:
+        start = item.text.find(span.text, cursor)
+        if (
+            start < 0
+            or not re.search(r"\w", span.text)
+            or len(set(span.source_ids)) != len(span.source_ids)
+            or not re.fullmatch(r"[ ,;.·]*(?:and )?", item.text[cursor:start])
+            or (start and item.text[start - 1].isalnum() and span.text[0].isalnum())
+        ):
+            return []
+        cursor = start + len(span.text)
+        if group and groups and groups[-1][0] == span.source_ids:
+            groups[-1][2] = cursor
+        else:
+            groups.append([span.source_ids, start, cursor])
+    if item.text[cursor:].strip(" ."):
+        return []
+    return groups
+
+
+def refines(proposal, reviewed):
+    """A verifier can discover additional claims but cannot bundle separate ones."""
+    proposed = _partition(proposal, group=False)
+    for keys, start, end in _partition(reviewed, group=False):
+        covered = [ids for ids, left, right in proposed if start < right and end > left]
+        if len(covered) != 1 or not set(keys) <= set(covered[0]):
+            return False
+    return True
+
+
+def current(item, rows):
+    """v13 admission, repeated for the independent review, locked save and replay."""
+    groups = _partition(item)
+    ordered = [k for keys, _, _ in groups for k in keys]
+    if (
+        not groups
+        or len(set(ordered)) != len(ordered)
+        or len(ordered) != len(item.source_ids)
+        or set(ordered) != set(item.source_ids)
+        or not set(ordered) <= rows.keys()
+    ):
+        return False
+    # The writer may list IDs in a different order than the prose. Resolve
+    # by assertion, without moving any content out of its original heading.
+    line = item.model_copy(update={"source_ids": ordered})
+    if not safe(line, rows, natural=True):
+        return False
+    if len(groups) == 1:
+        return True
+    # A valid complete line does not prove a particular partition of it.
+    # Check each group separately to prevent borrowing an adjacent citation.
+    for keys, start, end in groups:
+        text = item.text[start:end].removeprefix("and ").rstrip(",;")
+        part = item.model_copy(update={"source_ids": keys, "text": text})
+        if not safe(part, rows, natural=True):
+            return False
+    return True

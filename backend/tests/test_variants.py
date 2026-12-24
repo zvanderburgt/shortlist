@@ -12,12 +12,16 @@ from app.db.models import Job, JobScore, LlmRun, ProfileClaim
 from app.prompts.loader import load_prompt
 from app.resume.tailoring import WRITER_VERSION
 from tests.conftest import _make_client_for_user
+from tests.draft_adapter import review_reply, writer_reply
 
 CONTEXT = "Lake & Pine <img src=x> [link](javascript:foo)"
 ORIGINAL = "Built Postgres APIs serving 1,500 users in 200ms."
 
 
 def completion(**data):
+    if "decisions" in data:
+        return review_reply(data)
+    data = writer_reply(data)
     return httpx.Response(
         200,
         json={
@@ -101,12 +105,11 @@ async def setup(test_env):
 
 async def test_only_reviewed_source_bound_wording_reaches_export(setup):
     client, _, job, route, _ = setup
-    from tests.test_drafting import bullet, outline, verdict
+    from tests.test_drafting import bullet, verdict
 
     edit = bullet()
     route.mock(
         side_effect=[
-            outline("real"),
             completion(
                 lines=[edit],
                 follow_ups=[dict(source_id=k, topic="validation") for k in ("real", "draft")],
@@ -138,7 +141,7 @@ async def test_only_reviewed_source_bound_wording_reaches_export(setup):
             path, json=dict(selected_claim_ids=["real"], approved_suggestions=[False])
         )
     ).status_code == 422
-    assert route.call_count == 3
+    assert route.call_count == 2
 
 
 @pytest.mark.parametrize(
@@ -192,9 +195,8 @@ async def test_review_and_immutable_exports(setup, test_env):
     settings.llm_fast_thinking = "low"
     settings.llm_deep_thinking = "high"
     assert not (await client.get(job)).json()["package_built"]
-    from tests.test_drafting import bullet, warm
+    from tests.test_drafting import bullet
 
-    await warm(client, route)
     route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     response = await client.post(job + "/tailor")
     assert response.status_code == 201, response.text
@@ -270,11 +272,11 @@ async def test_review_and_immutable_exports(setup, test_env):
 
 @pytest.mark.parametrize("change", ["edit", "revoke", "delete", "context"])
 async def test_recheck_evidence(setup, change):
-    from tests.test_drafting import bullet, outline
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
-    route.mock(side_effect=[outline("real"), completion(lines=[bullet(ORIGINAL)])])
-    draft = (await client.post(job + "/tailor")).json()
+    route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
+    draft = (await client.post(job + "/tailor")).raise_for_status().json()
     path = "/api/claims/real"
     if change == "edit":
         await client.patch(path, json={"claim_text": "Different fact"})
@@ -288,6 +290,7 @@ async def test_recheck_evidence(setup, change):
         "/api/variants/" + draft["id"] + "/render", json={"selected_claim_ids": ["real"]}
     )
     assert resp.status_code == 409
+    assert route.call_count == 1
     assert len((await client.get(job + "/variants")).json()) == 1
 
 
@@ -299,12 +302,14 @@ async def test_no_safe_evidence(setup):
     assert not route.calls
 
 
-async def test_budget_and_failed_repair(setup, test_env):
+@pytest.mark.parametrize("stage", ["master", "writer"])
+async def test_budget_and_failed_repair(setup, test_env, stage):
     client, _, job, route, _ = setup
     test_env[-1].max_daily_requests = 2
     route.mock(return_value=completion(bullet_suggestions=[{"approved": True}]))
-    assert (await client.post(job + "/tailor")).status_code == 502
-    assert (await client.post(job + "/tailor")).status_code == 429
+    endpoint = "/api/master" if stage == "master" else job + "/tailor"
+    assert (await client.post(endpoint)).status_code == 502
+    assert (await client.post(endpoint)).status_code == 429
     assert route.call_count == 2
     assert (await client.get(job + "/variants")).json() == []
 
@@ -314,22 +319,19 @@ async def test_budget_and_failed_repair(setup, test_env):
 )
 async def test_invalid_model_selection_saves_nothing(setup, ids):
     client, _, job, route, _ = setup
-    from tests.test_drafting import bullet, warm
+    from tests.test_drafting import bullet
 
-    await warm(client, route)
     route.mock(return_value=completion(lines=[bullet(ORIGINAL, k) for k in ids]))
-    assert (await client.post(job + "/tailor")).status_code == (
-        502 if len(ids) != len(set(ids)) else 409
-    )
+    duplicate = len(ids) != len(set(ids))
+    assert (await client.post(job + "/tailor")).status_code == (502 if duplicate else 409)
+    assert route.call_count == (2 if duplicate else 1)
     assert (await client.get(job + "/variants")).json() == []
 
 
 async def test_changed_during_generation(setup):
     client, _, job, route, _ = setup
 
-    from tests.test_drafting import bullet, warm
-
-    await warm(client, route)
+    from tests.test_drafting import bullet
 
     async def edit_before_response(request):
         await client.patch("/api/claims/real", json={"claim_text": "Changed"})
@@ -337,4 +339,5 @@ async def test_changed_during_generation(setup):
 
     route.mock(side_effect=edit_before_response)
     assert (await client.post(job + "/tailor")).status_code == 409
+    assert route.call_count == 1
     assert (await client.get(job + "/variants")).json() == []

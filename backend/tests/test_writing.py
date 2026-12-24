@@ -13,7 +13,7 @@ from app.resume.writing import (
     profile_line,
     supported,
 )
-from tests.test_drafting import bullet, verdict, warm
+from tests.test_drafting import bullet, verdict
 from tests.test_experience_variants import record
 from tests.test_variants import completion
 from tests.test_variants import setup as variant_setup
@@ -200,7 +200,6 @@ async def test_verified_first_download_and_reversible_replay(setup, test_env):
     async with factory.begin() as db:
         for fact in facts.values():
             db.add(ProfileClaim(**fact, user_id=user.id, verified_by_user=True, provenance="owner"))
-    await warm(client, route)
     edit = bullet("Reviewed payment APIs weekly.", "review")
     skills = bullet(facts["skills"]["claim_text"], "skills")
     intro = dict(

@@ -80,6 +80,22 @@ const data: Record<string, unknown> = {
   "/profile": profile,
   "/ops/llm-usage": usage,
   "/intake/documents": [],
+  "/experience/sessions": [],
+  "/experience/workspace": {
+    revision: "one",
+    blocks: [],
+    approved: 0,
+    pending: 0,
+    markdown: "",
+  },
+  "/experience/preview": {
+    provider: "Deep provider",
+    authorization: "review",
+    calls: 3,
+    characters: 10,
+    sources: [{ name: "Example", text: "Built APIs", withheld: false }],
+    warnings: [],
+  },
   "/claims": [],
   "/jobs": [],
   "/intake/scrub-preview": preview,
@@ -88,7 +104,6 @@ const data: Record<string, unknown> = {
     redacted_text: "Built APIs.",
     redacted_sha256: "edited",
   },
-  "/intake/documents/doc/confirm": { confirmed_at: "today" },
   "/intake/extractions": { id: "run" },
   "/intake/extractions/run": { pending: false },
   "/claims/C1/verify": claim,
@@ -152,6 +167,7 @@ describe("Experience", () => {
   it("focuses adjacent role options on selected target roles", async () => {
     const user = userEvent.setup();
     render(<App />);
+    await user.click(await button("Job Preferences"));
     const targets = await screen.findByRole("combobox", {
       name: "Target roles",
     });
@@ -198,6 +214,7 @@ describe("Experience", () => {
   it("finds roles outside tech and offers adjacent choices from both targets", async () => {
     const user = userEvent.setup();
     render(<App />);
+    await user.click(await button("Job Preferences"));
     const roles = await screen.findByRole("combobox", { name: "Target roles" });
     await user.click(roles);
     expect(screen.getByRole("option", { name: "Electrician" })).toBeTruthy();
@@ -235,6 +252,7 @@ describe("Experience", () => {
       "Toronto, ON": [43.65, -79.38],
     };
     render(<App />);
+    await user.click(await button("Job Preferences"));
     const locate = await button("Use my location");
     expect(position).not.toHaveBeenCalled();
     await user.click(locate);
@@ -257,6 +275,7 @@ describe("Experience", () => {
     };
     const user = userEvent.setup();
     render(<App />);
+    await user.click(await button("Job Preferences"));
     await user.click(await button("Use my location"));
     await screen.findByText(/needs HTTPS/);
     await user.click(await button("Use Waterloo, ON"));
@@ -266,63 +285,23 @@ describe("Experience", () => {
     expect(calls.some((c) => c.path.includes("centres"))).toBe(false);
   });
 
-  const startNote = vi.fn();
-  it.each([
-    { hidden: true, focused: true, timeout: false, notes: 2 },
-    { hidden: false, focused: false, timeout: false, notes: 2 },
-    { hidden: false, focused: true, timeout: false, notes: 2 },
-    { hidden: true, focused: false, timeout: true, notes: 0 },
-  ])(
-    "plays $notes notes after extraction (hidden=$hidden, focused=$focused, timeout=$timeout)",
-    async ({ hidden, focused, timeout, notes }) => {
-      const user = userEvent.setup();
-      startNote.mockClear();
-      // The app reuses its audio context across extractions.
-      vi.stubGlobal(
-        "AudioContext",
-        class {
-          state = "running";
-          currentTime = 0;
-          createOscillator() {
-            return {
-              frequency: {},
-              connect: vi.fn(),
-              start: startNote,
-              stop: vi.fn(),
-            };
-          }
-          createGain() {
-            return {
-              connect: vi.fn(),
-              gain: {
-                setValueAtTime: vi.fn(),
-                linearRampToValueAtTime: vi.fn(),
-                exponentialRampToValueAtTime: vi.fn(),
-              },
-            };
-          }
-        },
-      );
-      if (timeout)
-        responses["/intake/extractions/run"] = Response.json(
-          { detail: "Fast model timed out." },
-          { status: 504 },
-        );
-      render(<App />);
-      await user.click(await button(/Save & continue/));
-      await user.type(screen.getByLabelText("Full name"), "Alex");
-      await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
-      await user.click(await button("Preview redactions"));
-      await user.type(await screen.findByLabelText("Redacted text"), ".");
-      await user.click(screen.getByLabelText(/I reviewed/));
-      vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
-      vi.spyOn(document, "hasFocus").mockReturnValue(focused);
-      await user.click(await button("Extract experience & skills"));
-      if (timeout) await screen.findByText(/Fast model timed out/);
-      else await button("Add detail");
-      expect(startNote).toHaveBeenCalledTimes(notes);
-    },
-  );
+  it("opens the editor directly when a returning user has only a pending session", async () => {
+    responses["/experience/sessions"] = [
+      {
+        id: "draft",
+        state: "running",
+        stage: "extract",
+        created_at: "2026-12-24",
+        can_resume: false,
+      },
+    ];
+    render(<App />);
+    await screen.findByRole("heading", { name: "Master résumé" });
+    expect(await screen.findByText(/Draft running/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Yes, use my résumé" }),
+    ).toBeNull();
+  });
   it("reconnects to an active extraction from Usage and refreshes drafts without redirecting", async () => {
     const user = userEvent.setup();
     history.replaceState(null, "", "/ops");
@@ -353,6 +332,10 @@ describe("Experience", () => {
   it("retries a gateway timeout on progress without submitting the resume again", async () => {
     const user = userEvent.setup();
     let polls = 0;
+    responses["/me"] = {
+      auth_mode: "trusted_network",
+      active_extraction_id: "run",
+    };
     Object.defineProperty(responses, "/intake/extractions/run", {
       get: () =>
         ++polls === 1
@@ -360,54 +343,44 @@ describe("Experience", () => {
           : { pending: false },
     });
     render(<App />);
-    await user.click(await button(/Save & continue/));
-    await user.type(screen.getByLabelText("Full name"), "Alex");
-    await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
-    await user.click(await button("Preview redactions"));
-    await user.type(await screen.findByLabelText("Redacted text"), ".");
-    await user.click(screen.getByLabelText(/I reviewed/));
-    await user.click(await button("Extract experience & skills"));
-    await screen.findByRole(
-      "button",
-      { name: "Add detail" },
-      { timeout: 3500 },
+    await user.click(
+      await screen.findByRole(
+        "button",
+        { name: "Review experience" },
+        { timeout: 3500 },
+      ),
     );
     expect(polls).toBe(2);
     expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
-      1,
+      0,
     );
   });
-  it("keeps the saved preview editable after a timed-out extraction", async () => {
+
+  it("keeps a failed draft editable and offers local saving without sending it to Deep again", async () => {
     const user = userEvent.setup();
-    responses["/connection"] = {
-      ready: true,
-      high_claim_limits: { tokens: 32768, seconds: 420 },
-    };
-    responses["/intake/extractions/run"] = Response.json(
-      { detail: "Fast model timed out." },
-      { status: 504 },
-    );
     render(<App />);
-    await user.click(await button(/Save & continue/));
-    await user.type(screen.getByLabelText("Full name"), "Alex");
-    await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
+    await user.click(await button("No, start from scratch"));
+    await user.type(screen.getByLabelText("Experience notes"), "Built APIs");
     await user.click(await button("Preview redactions"));
-    await user.type(await screen.findByLabelText("Redacted text"), ".");
-    await user.click(screen.getByLabelText(/I reviewed/));
-    await user.click(await button("Extract experience & skills"));
-    await screen.findByText(/Fast model timed out/);
-    expect(screen.queryByLabelText(/Skip DeepSeek thinking/)).toBeNull();
-    expect(
-      screen.getByText(/Shortlist reserves .* tokens per attempt for DeepSeek/)
-        .textContent,
-    ).toContain("420 seconds");
-    expect(
-      screen.getByLabelText<HTMLTextAreaElement>("Redacted text").value,
-    ).toBe("Built APIs.");
-    expect((await button("Extract experience & skills")).disabled).toBe(true);
-    expect(calls.filter((c) => c.path === "/intake/extractions")).toHaveLength(
-      1,
+    await user.click(await button("Skip for now"));
+    responses["/experience/sessions"] = Response.json(
+      { detail: "Deep changed." },
+      { status: 409 },
     );
+    await user.click(await button("Create my draft"));
+    await screen.findByText(/Deep changed/);
+    expect(screen.getByDisplayValue("Built APIs")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Create my draft" }),
+    ).toBeNull();
+    responses["/experience/sessions"] = [];
+    await user.click(await button("Save locally"));
+    await button("Continue with Deep");
+    expect(
+      calls
+        .filter((c) => c.path === "/experience/sessions" && c.body)
+        .map((c) => c.body?.local),
+    ).toEqual([false, true]);
   });
   it("groups claims and reveals old duplicate drafts without changing verification", async () => {
     const user = userEvent.setup();
@@ -435,40 +408,38 @@ describe("Experience", () => {
     expect(screen.getByText("Duplicate detail")).toBeTruthy();
     expect(calls.some((c) => c.path.includes("verify"))).toBe(false);
   });
-  it("saves a standalone project as local drafts and verifies the group", async () => {
+  it("saves a standalone project for local review through a single Add action", async () => {
     const user = userEvent.setup();
     responses["/claims"] = [claim];
-    const drafts = ["Mapped routes", "Tested navigation"].map(
-      (claim_text, i) => ({
-        ...claim,
-        id: "p" + i,
-        claim_text,
-        updated_at: "2026-01-01",
-        employer_or_context: "Wayfinding",
-        verified_by_user: false,
-      }),
-    );
-    responses["/claims/experience"] = { document: preview, claims: drafts };
-    responses["/claims/verify-bulk"] = {
-      claims: drafts.map((c) => ({ ...c, verified_by_user: true })),
-    };
     render(<App />);
-    await user.click(await button("Add job or project"));
-    await user.selectOptions(screen.getByLabelText(/Entry type/), "project");
-    await user.type(screen.getByLabelText("Project name"), "Wayfinding");
+    await user.click(await button("Add experience"));
+    await user.selectOptions(
+      screen.getByLabelText(/What are you adding/),
+      "project",
+    );
     await user.type(
-      screen.getByLabelText("Responsibilities and results"),
-      "Mapped routes{Enter}Tested navigation",
+      screen.getByRole("textbox", { name: "Experience or skill" }),
+      "# Wayfinding{Enter}Mapped routes",
     );
-    await user.click(await button("Save details for review"));
-    await user.click(await button("Confirm all (2)"));
-    await screen.findByText("3 confirmed details");
+    await user.click(await button("Preview redactions"));
+    await user.click(await button("Save locally"));
+    await screen.findByRole("heading", { name: "Master résumé" });
     expect(
-      calls.find((c) => c.path === "/claims/verify-bulk")?.body?.claim_ids,
-    ).toEqual(["p0", "p1"]);
-    expect(calls.some((c) => c.path.startsWith("/intake/extractions"))).toBe(
-      false,
-    );
+      calls.find((c) => c.path === "/experience/sessions" && c.body)?.body,
+    ).toEqual({
+      destination: "project",
+      local: true,
+      notes: [],
+      source_doc_id: "doc",
+      redacted_sha256: "hash",
+      authorization: "review",
+    });
+    expect(calls.some((c) => c.path === "/intake/extractions")).toBe(false);
+    await user.click(await button("Continue with Deep"));
+    expect(screen.getByLabelText("Redacted text")).toBeTruthy();
+    expect(
+      calls.filter((c) => c.path === "/experience/sessions" && c.body),
+    ).toHaveLength(1);
   });
   describe("claim deletion dialog", () => {
     beforeEach(() => {
@@ -498,6 +469,9 @@ describe("Experience", () => {
         },
       ];
       render(<App />);
+      await user.click(
+        await screen.findByText("Sources, permissions and existing claims"),
+      );
       await user.click(await button("Delete group (2)"));
       const modal = within(
         screen.getByRole("dialog", { name: "Delete 2 details?" }),
@@ -529,6 +503,9 @@ describe("Experience", () => {
       const user = userEvent.setup();
       responses["/claims"] = [{ ...claim, updated_at: "2026-01-01" }];
       render(<App />);
+      await user.click(
+        await screen.findByText("Sources, permissions and existing claims"),
+      );
       await user.click(await button("Delete Built APIs"));
       fireEvent(screen.getByRole("dialog"), new Event("cancel"));
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -543,46 +520,52 @@ describe("Experience", () => {
       ).toEqual([{ claim_ids: ["C1"], updated_at: { C1: "2026-01-01" } }]);
     });
   });
-  it("requires fresh consent after each edit and sends the saved hash before verifying", async () => {
+  it("reviews only the saved redaction, resets consent on Back and submits its new scope once", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.click(await button(/Save & continue/));
-    await user.type(
-      await screen.findByRole("textbox", { name: "Full name" }),
-      "Alex",
-    );
-    await user.type(
-      screen.getByRole("textbox", { name: "Resume text" }),
-      "Alex built APIs",
-    );
+    await user.click(await button("Yes, use my résumé"));
+    await user.type(screen.getByLabelText("Full name"), "Alex");
+    await user.type(screen.getByLabelText("Resume text"), "Alex built APIs");
     await user.click(await button("Preview redactions"));
-    const extract = await button("Extract experience & skills");
-    expect(extract.disabled).toBe(true);
-    const consent = screen.getByRole("checkbox", { name: /I reviewed/ });
-    await user.click(consent);
-    await user.type(
-      screen.getByRole("textbox", { name: "Redacted text" }),
-      ".",
+    await user.click(await button("Skip for now"));
+    await screen.findByText(/Deep provider/);
+    expect(calls.some((c) => c.path === "/experience/sessions" && c.body)).toBe(
+      false,
     );
-    expect(extract.disabled).toBe(true);
-    expect(calls.some((c) => c.path.endsWith("extractions"))).toBe(false);
-    await user.click(consent);
-    responses["/claims"] = [{ ...claim, verified_by_user: false }];
-    await user.click(extract);
-    await user.click(await button("Confirm"));
-    expect(await button("Mark for review")).toBeTruthy();
-    const intake = calls.filter((c) => c.path.startsWith("/intake/") && c.body);
-    expect(intake.map((c) => c.path.split("/").pop())).toEqual([
-      "scrub-preview",
-      "redaction",
-      "confirm",
-      "extractions",
+    await user.click(await button("Back"));
+    await user.type(screen.getByLabelText("Redacted text"), ".");
+    expect(
+      screen.queryByRole("button", { name: "Create my draft" }),
+    ).toBeNull();
+    responses["/experience/preview"] = {
+      ...(data["/experience/preview"] as object),
+      authorization: "second",
+      provider: "New provider",
+    };
+    await user.click(await button("Skip for now"));
+    await screen.findByText(/New provider/);
+    await user.click(await button("Create my draft"));
+    await screen.findByRole("heading", { name: "Master résumé" });
+    expect(location.pathname).toBe("/experience/skills");
+    expect(
+      calls
+        .filter((c) => c.path === "/experience/sessions" && c.body)
+        .map((c) => c.body),
+    ).toEqual([
+      {
+        authorization: "second",
+        destination: "multiple",
+        notes: [],
+        source_doc_id: "doc",
+        redacted_sha256: "edited",
+        local: false,
+      },
     ]);
-    expect(intake.at(-1)?.body).toEqual({
-      source_doc_id: "doc",
-      confirm_redaction_reviewed: true,
-      redacted_sha256: "edited",
-    });
+    expect(
+      calls
+        .filter((c) => c.path.startsWith("/intake/") && c.body)
+        .map((c) => c.path),
+    ).toEqual(["/intake/scrub-preview", "/intake/documents/doc/redaction"]);
   });
   it("unlocks with a memory-only header and clears access on lock", async () => {
     responses["/me"] = Response.json(
@@ -636,10 +619,10 @@ describe("Resume assembly", () => {
     await user.click(await button(action));
     return user;
   }
-  it.each(["v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12"])(
+  it.each(["v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13"])(
     "opens, downloads, resets and revises a saved %s export without generating",
     async (prompt_version) => {
-      const fullDraft = ["v10", "v11", "v12"].includes(prompt_version);
+      const fullDraft = ["v10", "v11", "v12", "v13"].includes(prompt_version);
       const moved = prompt_version === "v9";
       const edits = fullDraft || moved;
       const selected_claim_ids = edits ? ["C1", "C2", "C3", "C4"] : ["C1"];
@@ -824,7 +807,7 @@ describe("Resume assembly", () => {
           ranked: 1,
           master_chars: 321,
           job_chars: 115,
-          brief_chars: 105,
+          brief_chars: 115,
         },
       },
     };
@@ -833,6 +816,11 @@ describe("Resume assembly", () => {
     expect(screen.getByText(/Full draft · Profile/)).toBeTruthy();
     expect(
       screen.getByText(/321 characters of approved material/),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        /full job description after privacy checks \(115 characters\)/,
+      ),
     ).toBeTruthy();
     expect(calls.filter((c) => c.path === path)).toHaveLength(1);
     const workspace = within(
@@ -852,7 +840,7 @@ describe("Resume assembly", () => {
       { path, method: "POST", body: undefined, keepalive: false },
     ]);
   });
-  it("shows the in-flight master, reports a timeout and waits for an explicit retry", async () => {
+  it("builds without polling the master and waits for an explicit retry after a conflict", async () => {
     const path = "/jobs/j/tailor";
     responses["/master"] = { state: "building", automatic: true };
     let finish!: (res: Response) => void;
@@ -860,10 +848,8 @@ describe("Resume assembly", () => {
       finish = resolve;
     });
     const user = await start();
-    await screen.findByText(/Updating master résumé/);
-    expect(calls.filter((c) => c.path === "/master")).toMatchObject([
-      { method: "GET" },
-    ]);
+    await screen.findByText(/Building resume…/);
+    expect(calls.some((c) => c.path === "/master")).toBe(false);
     expect(calls.find((c) => c.path === path)?.signal?.aborted).toBe(false);
     finish(
       Response.json(
@@ -891,7 +877,7 @@ describe("Resume assembly", () => {
       finish = resolve;
     });
     await start();
-    await screen.findByText(/Updating master résumé/);
+    await screen.findByText(/Building resume…/);
     const request = calls.find((c) => c.path === "/jobs/j/tailor")!;
     responses["/jobs/other"] = {
       ...(responses["/jobs/j"] as object),
@@ -1217,6 +1203,9 @@ it("focuses the detail editor and prevents switching over unsaved text", async (
   ];
   const user = userEvent.setup();
   render(<App />);
+  await user.click(
+    await screen.findByText("Sources, permissions and existing claims"),
+  );
   const edits = await screen.findAllByRole("button", { name: "Edit" });
   await user.click(edits[0]);
   expect(document.activeElement).toBe(
@@ -1290,6 +1279,9 @@ it("returns an edited verified claim to draft status", async () => {
     claim_text: "Edited",
   };
   render(<App />);
+  await user.click(
+    await screen.findByText("Sources, permissions and existing claims"),
+  );
   await user.click(await button("Edit"));
   const input = screen.getByRole("textbox", { name: "Experience or skill" });
   await user.clear(input);
@@ -1316,6 +1308,32 @@ const firstRun = {
   daily_usd_cap: "1.25",
   monthly_usd_cap: "10",
 };
+
+it("can start local experience from setup without loading provider-only jobs or usage", async () => {
+  responses["/connection"] = firstRun;
+  responses["/experience/preview"] = {
+    ...(data["/experience/preview"] as object),
+    provider: null,
+    calls: 0,
+  };
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await button("Open Experience without a provider"));
+  await user.click(await button("No, start from scratch"));
+  await user.type(screen.getByLabelText("Experience notes"), "Built APIs");
+  await user.click(await button("Preview redactions"));
+  await user.click(await button("Skip for now"));
+  await screen.findByText(/Deep is unavailable/);
+  expect(screen.queryByRole("button", { name: "Create my draft" })).toBeNull();
+  await user.click(await button("Save locally"));
+  await screen.findByRole("heading", { name: "Master résumé" });
+  expect(
+    calls.some((c) => ["/jobs", "/ops/llm-usage", "/master"].includes(c.path)),
+  ).toBe(false);
+  expect(
+    calls.find((c) => c.path === "/experience/sessions" && c.body)?.body?.local,
+  ).toBe(true);
+});
 
 it("loads only auth, health and connection until explicit test and save", async () => {
   responses["/connection"] = firstRun;
@@ -1417,6 +1435,7 @@ it("retains existing custom entries and saves multi-select choices with opt-in s
   };
   const user = userEvent.setup();
   render(<App />);
+  await user.click(await button("Job Preferences"));
   const roles = await screen.findByRole("combobox", { name: "Target roles" });
   await user.type(roles, "Full-stack{ArrowDown}{Enter}");
   expect(

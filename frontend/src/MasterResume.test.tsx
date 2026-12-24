@@ -2,7 +2,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MasterResume } from "./MasterResume";
-import { api, type Profile, type Run } from "./api";
+import { api, type Run } from "./api";
 
 vi.mock("./api", () => ({ api: vi.fn() }));
 afterEach(() => {
@@ -12,69 +12,40 @@ afterEach(() => {
 const run: Run = (_, fn) => {
   void fn();
 };
-const data = { profile: {} as Profile, docs: [], claims: [] };
 
-it("loads on demand, opts in and drops outdated Markdown after an experience edit", async () => {
-  const request = vi.mocked(api);
-  request
-    .mockResolvedValueOnce({ state: "empty", automatic: false })
-    .mockResolvedValueOnce({})
-    .mockResolvedValueOnce({
-      state: "ready",
-      automatic: true,
-      markdown: "# Current master",
-    })
-    .mockResolvedValueOnce({ state: "pending", automatic: true });
+it("loads the preference on demand without showing obsolete previews or starting a build", async () => {
+  const request = vi
+    .mocked(api)
+    .mockResolvedValueOnce({ automatic: false, markdown: "obsolete" })
+    .mockResolvedValueOnce({ automatic: true });
   const user = userEvent.setup();
-  const view = render(<MasterResume data={data} run={run} />);
+  render(<MasterResume active run={run} />);
   expect(request).not.toHaveBeenCalled();
-  await user.click(screen.getByText("Deep master resume"));
-  await user.click(await screen.findByRole("checkbox"));
-  expect(await screen.findByText("# Current master")).toBeTruthy();
-  expect(request).toHaveBeenCalledWith("/master", { enabled: true }, "PUT");
-  view.rerender(<MasterResume data={{ ...data, claims: [] }} run={run} />);
-  expect(
-    await screen.findByText(/Waiting for the background worker/),
-  ).toBeTruthy();
-  expect(screen.queryByText("# Current master")).toBeNull();
-});
-
-it("can build the master without enabling background requests", async () => {
-  const request = vi
-    .mocked(api)
-    .mockResolvedValue({ state: "stale", automatic: false });
-  const user = userEvent.setup();
-  render(<MasterResume data={data} run={run} />);
-  await user.click(screen.getByText("Deep master resume"));
-  await user.click(
-    await screen.findByRole("button", { name: "Build master now" }),
-  );
-  await waitFor(() => expect(request).toHaveBeenCalledWith("/master", {}));
-  expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
-});
-
-it("retains automatic scheduling across a failed refresh and reports unclassified facts after a retry", async () => {
-  const request = vi
-    .mocked(api)
-    .mockResolvedValueOnce({ state: "failed", automatic: true })
-    .mockResolvedValueOnce({})
-    .mockResolvedValueOnce({
-      state: "ready",
-      automatic: true,
-      count: 9,
-      unclassified: 2,
-      markdown: "# Recovered",
-    });
-  const user = userEvent.setup();
-  render(<MasterResume data={data} run={run} />);
-  await user.click(screen.getByText("Deep master resume"));
-  expect(screen.getByText(/With updates off/)).toBeTruthy();
-  await user.click(
-    await screen.findByRole("button", { name: "Retry master update" }),
-  );
-  await screen.findByText(/9 records · 2 unclassified/);
-  expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(true);
+  await user.click(screen.getByText("Background suggestions"));
+  const checkbox = await screen.findByRole<HTMLInputElement>("checkbox");
+  expect(checkbox.checked).toBe(false);
+  expect(screen.queryByText("obsolete")).toBeNull();
+  expect(screen.getByText(/may incur charges/)).toBeTruthy();
+  await user.click(checkbox);
+  await waitFor(() => expect(checkbox.checked).toBe(true));
   expect(request.mock.calls.filter(([, body]) => body)).toEqual([
-    ["/master", {}],
+    ["/master", { enabled: true, suggestions: true }, "PUT"],
   ]);
+});
+
+it("only retries on request and allows turning background updates off", async () => {
+  const request = vi
+    .mocked(api)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ automatic: true })
+    .mockResolvedValueOnce({ automatic: false });
+  const user = userEvent.setup();
+  render(<MasterResume active run={run} />);
+  await user.click(screen.getByText("Background suggestions"));
+  await user.click(await screen.findByText("Retry loading preference"));
+  const checkbox = await screen.findByRole<HTMLInputElement>("checkbox");
+  expect(checkbox.checked).toBe(true);
+  await user.click(checkbox);
+  await waitFor(() => expect(checkbox.checked).toBe(false));
+  expect(request).toHaveBeenCalledWith("/master", { enabled: false }, "PUT");
 });

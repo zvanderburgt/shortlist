@@ -1,173 +1,93 @@
 import { useEffect, useState } from "react";
-import { api, type Data, type Run } from "./api";
+import { api, type Run } from "./api";
 
-const states = {
-  empty: "Approve experience for resume use to include it in a master.",
-  stale: "Your master needs an update.",
-  pending: "Waiting for the background worker.",
-  building: "Updating master résumé…",
-  failed:
-    "Deep could not update your master. Check your connection and usage limits, then try again.",
-  ready: "Up to date.",
-};
-
-export interface Master {
-  automatic: boolean;
-  state: keyof typeof states;
-  markdown?: string;
-  count?: number;
-  unclassified?: number;
-  usage?: { model: string; cost_usd: string };
-}
-
-function download(markdown: string) {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(
-    new Blob([markdown], { type: "text/markdown;charset=utf-8" }),
-  );
-  link.download = "master-resume.md";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}
-
-export function MasterResume({
-  data,
-  run,
-}: {
-  data: Pick<Data, "claims" | "docs" | "profile">;
-  run: Run;
-}) {
+export function MasterResume({ run, active }: { run: Run; active: boolean }) {
   const [open, setOpen] = useState(false);
-  const [master, setMaster] = useState<Master>();
+  const [automatic, setAutomatic] = useState<boolean>();
+  const [outlineOnly, setOutlineOnly] = useState(false);
+  const [interrupted, setInterrupted] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [refresh, setRefresh] = useState(0);
-  const [busy, setBusy] = useState(false);
-
+  const [refresh, retry] = useState(0);
+  const [saving, setSaving] = useState(false);
   useEffect(() => {
-    setMaster(undefined);
-    setFailed(false);
-    if (!open || busy) return;
+    if (!open || !active) return;
     const controller = new AbortController();
-    let timer: number | undefined;
-    async function read() {
-      try {
-        const result = await api<Master>(
-          "/master",
-          undefined,
-          "GET",
-          controller.signal,
-        );
+    setFailed(false);
+    setAutomatic(undefined);
+    void api<{ automatic: boolean; suggestions?: boolean; state?: string }>(
+      "/master",
+      undefined,
+      "GET",
+      controller.signal,
+    )
+      .then((status) => {
         if (controller.signal.aborted) return;
-        setMaster(result);
-        if (
-          result.state === "building" ||
-          (result.automatic && result.state === "pending")
-        ) {
-          timer = window.setTimeout(read, 3000);
-        }
-      } catch {
+        setAutomatic(status.automatic);
+        setOutlineOnly(status.automatic && !status.suggestions);
+        setInterrupted(status.state === "failed" && !!status.suggestions);
+      })
+      .catch(() => {
         if (!controller.signal.aborted) setFailed(true);
+      });
+    return () => controller.abort();
+  }, [open, active, refresh]);
+  function update(enabled: boolean) {
+    run("Saving background preference", async () => {
+      setSaving(true);
+      try {
+        const result = await api<{ automatic: boolean }>(
+          "/master",
+          enabled ? { enabled, suggestions: true } : { enabled },
+          "PUT",
+        );
+        setAutomatic(result.automatic);
+        setOutlineOnly(false);
+        setInterrupted(false);
+      } finally {
+        setSaving(false);
       }
-    }
-    void read();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [open, data.claims, data.docs, data.profile, refresh, busy]);
-
-  function update(enabled?: boolean) {
-    run(
-      enabled === undefined
-        ? "Building master resume"
-        : "Saving master resume settings",
-      async () => {
-        setBusy(true);
-        try {
-          if (enabled === undefined) await api("/master", {});
-          else await api("/master", { enabled }, "PUT");
-        } finally {
-          setBusy(false);
-          setRefresh((n) => n + 1);
-        }
-      },
-    );
+    });
   }
-
   return (
-    <details className="inset" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>Deep master resume</summary>
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Background suggestions</summary>
       <p>
-        Deep organizes all résumé-approved experience and skills from your
-        selected sources into a reusable Markdown file. Your wording stays
-        intact. Contact details and education stay local.
+        Enabling suggestions sends approved details from selected sources to
+        Deep, then checks changed details in groups of up to 20. Each group uses
+        an edit request and may need a verification request and retries. These
+        may incur charges. Suggestions wait for your review.
       </p>
-      <p>
-        Automatic updates send approved records to your Deep provider after
-        changes. With updates off, Deep refreshes an outdated master when you
-        build a resume or request a refresh here. Each refresh can use your
-        request budget and incur charges.
-      </p>
+      {outlineOnly && automatic && (
+        <p>
+          Legacy outline preferences are saved. Upgraded subscriptions are
+          paused until renewed. Turn off the legacy setting and enable
+          suggestions to receive edits in the master résumé.
+        </p>
+      )}
+      {interrupted && automatic && (
+        <p className="warning">
+          The last update stopped. Check usage before turning suggestions off
+          and back on to retry.
+        </p>
+      )}
       {failed ? (
-        <button className="secondary" onClick={() => setRefresh((n) => n + 1)}>
-          Retry loading master
+        <button className="secondary" onClick={() => retry((n) => n + 1)}>
+          Retry loading preference
         </button>
-      ) : !master ? (
-        <p role="status">{busy ? "Updating…" : "Loading…"}</p>
+      ) : automatic === undefined ? (
+        <p role="status">Loading preference…</p>
       ) : (
-        <>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={master.automatic}
-              onChange={(e) => update(e.target.checked)}
-            />
-            Automatically update as experience changes
-          </label>
-          <p role="status">
-            {states[master.state]}{" "}
-            {[
-              master.count != null && master.count + " records",
-              master.unclassified != null &&
-                master.unclassified + " unclassified",
-              master.usage &&
-                master.usage.model +
-                  " · $" +
-                  master.usage.cost_usd +
-                  " recorded for the last build",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
-          {master.markdown ? (
-            <>
-              <button
-                className="secondary"
-                onClick={() => download(master.markdown!)}
-              >
-                Download master Markdown
-              </button>
-              <pre
-                style={{
-                  whiteSpace: "pre-wrap",
-                  overflowWrap: "anywhere",
-                  maxHeight: "24rem",
-                  overflow: "auto",
-                }}
-              >
-                {master.markdown}
-              </pre>
-            </>
-          ) : (
-            master.state !== "building" && (
-              <button className="secondary" onClick={() => update()}>
-                {master.state === "failed"
-                  ? "Retry master update"
-                  : "Build master now"}
-              </button>
-            )
-          )}
-        </>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={automatic}
+            disabled={saving}
+            onChange={(e) => update(e.target.checked)}
+          />
+          {outlineOnly
+            ? "Keep the legacy outline preference"
+            : "Suggest updates automatically when experience changes"}
+        </label>
       )}
     </details>
   );

@@ -10,7 +10,7 @@ from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import failure
 from app.resume.composition import admissible
 from app.resume.writing import Suggestion
-from tests.test_drafting import EDIT, bullet, outline, verdict, warm
+from tests.test_drafting import EDIT, bullet, verdict
 from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as variant_setup
 
@@ -54,7 +54,6 @@ async def test_two_pass_resume_and_reversible_merge(setup, test_env):
         await db.commit()
     merged = "Built Python APIs and implemented automated tests for APIs."
     intro = "Software developer focused on Python APIs."
-    await warm(client, route)
     route.mock(
         side_effect=[
             completion(
@@ -109,9 +108,8 @@ async def test_two_pass_resume_and_reversible_merge(setup, test_env):
 @pytest.mark.parametrize("mode", ["budget", "unavailable", "complete"])
 async def test_review_failures_or_rejections_keep_originals(setup, test_env, mode):
     client, _, job, route, _ = setup
-    await warm(client, route)
     if mode == "budget":
-        test_env[-1].max_daily_requests = 2
+        test_env[-1].max_daily_requests = 1
     route.mock(
         side_effect=[
             completion(lines=[bullet()]),
@@ -166,7 +164,6 @@ def test_local_rejection_before_review(source, changed):
 
 async def test_cross_project_merge_never_reaches_review(setup):
     client, _, job, route, _ = setup
-    await warm(client, route)
     merged = "Developed Postgres APIs serving 1,500 users in 200ms; used Rust."
     intro = "Experience with Postgres APIs in Rust."
     route.mock(
@@ -189,7 +186,6 @@ async def test_cross_project_merge_never_reaches_review(setup):
 @pytest.mark.parametrize("lines", [[bullet("X" * 451)], [bullet(), bullet(ORIGINAL)]])
 async def test_invalid_lines_fail_after_writer_repair_without_saving(setup, lines):
     client, _, job, route, _ = setup
-    await warm(client, route)
     route.mock(return_value=completion(lines=lines))
     response = await client.post(job + "/tailor")
     assert response.status_code == 502
@@ -220,11 +216,11 @@ async def test_writer_controls_highlights_without_reviewer_promotion(setup, test
     lines = [bullet()]
     if selected:
         lines.append(bullet(highlight, "tools"))
-    route.mock(side_effect=[outline("tools"), completion(lines=lines), verdict("supported")])
+    route.mock(side_effect=[completion(lines=lines), verdict("supported")])
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
-    assert route.call_count == 3
-    assert highlight in route.calls[1].request.content.decode()
-    assert (highlight in route.calls[2].request.content.decode()) == selected
+    assert route.call_count == 2
+    assert highlight in route.calls[0].request.content.decode()
+    assert (highlight in route.calls[1].request.content.decode()) == selected
     assert (highlight in draft["rendered_markdown"]) == selected
     assert ("tools" in draft["tailoring_plan_json"]["selected_claim_ids"]) == selected
 
@@ -245,7 +241,6 @@ async def test_recheck_ineligible_anchor_before_review(setup):
         assert saved.status_code == 200
         return completion(lines=[bullet("Built Python APIs", key)])
 
-    await warm(client, route)
     route.mock(side_effect=exclude)
     assert (await client.post(job + "/tailor")).status_code == 409
     assert route.call_count == 1
@@ -262,7 +257,6 @@ async def test_plan_review_failure_keeps_first_pass(setup, monkeypatch, status):
             raise failure(status)
         return await original(self, **kwargs)
 
-    await warm(client, route)
     monkeypatch.setattr(OpenAICompatClient, "complete_structured", review_failure)
     route.mock(return_value=completion(lines=[bullet()]))
     result = (await client.post(job + "/tailor")).raise_for_status().json()
@@ -341,7 +335,6 @@ async def test_unsafe_prose_cannot_reach_download_even_with_positive_review(
         claim.claim_text = source
         claim.employer_or_context = "Reporting Analyst"
         await db.commit()
-    await warm(client, route)
     unsafe = dict(kind=kind, source_ids=["real"], text=proposal)
     safe = bullet("Used Rust.", "different")
     lines = [unsafe, safe]
@@ -377,7 +370,6 @@ async def test_condensation_requires_verification_and_replays(
         claim = await db.get(ProfileClaim, "real")
         claim.claim_text = source
         await db.commit()
-    await warm(client, route)
     excerpt = bullet(shorter)
     route.mock(side_effect=[completion(lines=[excerpt]), verdict(decision)])
     draft = (await client.post(job + "/tailor")).raise_for_status().json()

@@ -37,6 +37,14 @@ export interface Claim {
     use?: EvidenceUse;
     excluded?: string[];
     correction_approval?: { text: string; rules: string[]; at: string };
+    answer_history?: {
+      topic: string;
+      state: string;
+      phrase?: string;
+      ids?: string[];
+      supersede: boolean;
+      at: string;
+    }[];
     answers?: Record<
       string,
       { state: string; phrase?: string; ids?: string[] }
@@ -491,6 +499,13 @@ export async function api<T>(
     redirect: "error",
   });
   if (res.status === 204) return undefined as T;
+  if (
+    res.ok &&
+    /^(application\/zip|text\/markdown)\b/.test(
+      res.headers?.get?.("content-type") ?? "",
+    )
+  )
+    return (await res.blob()) as T;
   const value = await res.json().catch(() => null);
   if (!res.ok || !value) {
     const detail = Array.isArray(value?.detail)

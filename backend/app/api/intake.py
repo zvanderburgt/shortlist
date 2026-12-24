@@ -26,7 +26,15 @@ from app.llm.openai_compat import OpenAICompatClient, StructuredCompletionResult
 from app.llm.pricing import is_go
 from app.prompts.loader import load_prompt
 from app.resume.constraints import separate_notes
-from app.resume.grouping import ResumeIndex, claim_reviews, key, master_experience, valid_parent
+from app.resume.grouping import (
+    ResumeIndex,
+    claim_reviews,
+    intake_lines,
+    key,
+    master_experience,
+    narrative_reference,
+    valid_parent,
+)
 from app.resume.master import commit_experience
 from app.resume.pii import scrub_resume_pii, sha256_text
 from app.resume.schemas import (
@@ -55,7 +63,9 @@ def _doc_to_preview_response(
     redaction_counts: dict[str, int] | None = None,
     warnings: list[str] | None = None,
 ) -> ScrubPreviewResponse:
+    audit = (doc.constraints_json or {}).get("intake", {})
     return ScrubPreviewResponse(
+        intake_lines=audit["lines"] if audit.get("digest") == doc.redacted_sha256 else {},
         source_doc_id=doc.id,
         filename=doc.filename,
         raw_sha256=doc.sha256,
@@ -151,7 +161,7 @@ async def list_source_documents(
             source_doc_id=doc.id,
             filename=doc.filename,
             mime_type=doc.mime_type,
-            has_contact=ContactHeaderSchema.approved(doc.contact_header_json),
+            has_contact=ContactHeaderSchema.available(doc),
             redacted_sha256=doc.redacted_sha256,
             confirmed_at=doc.confirmed_at,
             uploaded_at=doc.uploaded_at,
@@ -377,11 +387,20 @@ async def extract_claims_from_confirmed_document(
         replace = {
             c.id
             for c in existing
-            if c.source_doc_id == doc.id and not c.verified_by_user and c.provenance == "document"
+            if c.source_doc_id == doc.id
+            and not c.verified_by_user
+            and c.provenance == "document"
+            # Replace untouched drafts only. Retain limits, decisions and answer history.
+            and not (set(c.experience or {}) - {"passage"})
         }
-        # Keep ancestors of approved facts and owner corrections, even when still drafts.
+        # Keep structural and nonprinting ancestors of surviving details.
         for _ in range(2):
-            replace -= {c.parent_id for c in existing if c.id not in replace}
+            replace -= {
+                parent
+                for c in existing
+                if c.id not in replace
+                for parent in (c.parent_id, (c.experience or {}).get("anchor"))
+            }
         if replace:
             await db.execute(
                 delete(ProfileClaim).where(
@@ -399,6 +418,7 @@ async def extract_claims_from_confirmed_document(
     created_claims: list[ProfileClaim] = []
     excluded = {key(line) for values in limits.values() for line in values}
     source_words = " ".join(prose.split())
+    outcomes = []
     for batch in (master, completion.parsed.claims):
         resolved = {}
         for position, extracted in enumerate(batch):
@@ -434,14 +454,25 @@ async def extract_claims_from_confirmed_document(
                 provenance="document",
                 original_text=item.evidence or item.claim_text,
             )
+            if batch is not master and not parent and item.evidence:
+                if reference := narrative_reference(prose, claim):
+                    claim.experience = {"passage": reference}
             claim.original_key = index.review(claim)[1]
             identity = (claim.parent_id, claim.kind == "heading", claim.original_key)
+            outcomes.append((claim.original_text, "duplicate" if identity in known else "mapped"))
             if identity not in known:
                 known[identity] = claim
                 db.add(claim)
                 created_claims.append(claim)
             resolved[position] = known[identity]
 
+    doc.constraints_json = {
+        **doc.constraints_json,
+        "intake": {
+            "digest": doc.redacted_sha256,
+            "lines": intake_lines(doc.redacted_text, public, excluded, outcomes),
+        },
+    }
     await commit_experience(db, user.id)
 
     logger.info(

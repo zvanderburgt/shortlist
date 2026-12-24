@@ -121,6 +121,11 @@ def revision(rows, settings):
     )
 
 
+# An explicit legacy API subscription after upgrade is distinct from a
+# grandfathered preference (NULL), which stays paused until renewed.
+OUTLINE_ONLY = {"mode": "outline"}
+
+
 async def invalidate(db, uid):
     """Revoke the ticket and debounce opted-in work in the caller's transaction."""
     await db.execute(
@@ -135,9 +140,12 @@ async def invalidate(db, uid):
     )
 
 
-async def commit_experience(db, uid):
+async def commit_experience(db, uid, *, withdrawn=None):
     """Coalesce imports, individual confirmations and revocations in the same transaction."""
+    from app.resume.documents import purge_stale
+
     await db.flush()
+    await purge_stale(db, uid, withdrawn=withdrawn)
     await invalidate(db, uid)
     await db.commit()
 
@@ -235,7 +243,10 @@ async def refresh(db, user, settings, client, rows, *, background=False):
     key = revision(rows, settings)
     record = await locked(db, uid)
     if background and (
-        not record.automatic or not expired(record) or record.state not in ("pending", "building")
+        not record.automatic
+        or record.suggestion_inputs != OUTLINE_ONLY
+        or not expired(record)
+        or record.state not in ("pending", "building")
     ):
         await db.commit()
         return None

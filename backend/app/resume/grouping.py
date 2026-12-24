@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -105,8 +105,11 @@ def resume_sections(text: str) -> str:
         elif line.count(" · ") == 2 and re.search(r"\d{4} *[–-]", line):
             output.append("#### " + line)
         else:
-            # Don't consume ambiguous prose or sever a wrapped bullet from its role.
-            return text
+            if not found_role or line.startswith("#"):
+                return text
+            # Keep the text in this role. The block parser below folds wraps
+            # into their preceding paragraph or bullet before creating drafts.
+            output.append(raw)
     return "\n".join(output) if found_role else text
 
 
@@ -137,6 +140,41 @@ def education_line(line):
         date_range=date,
         evidence=line,
     )
+
+
+def role_details(lines):
+    """Yield complete paragraphs and bullets, retaining unmarked continuations."""
+    pending = []
+    blank = False
+    for raw in lines:
+        line = clean(raw)
+        if not line:
+            blank = True
+            continue
+        paragraph = (
+            blank
+            and pending
+            and pending[-1].endswith((".", "!", "?"))
+            and raw == raw.lstrip()
+            and line[0].isupper()
+        )
+        blank = False
+        heading = line.startswith("#### ")
+        if (
+            paragraph
+            or heading
+            or re.match(r"^[-*•]\s+", raw.strip())
+            or line.casefold().startswith("stack:")
+        ):
+            if pending:
+                yield "\n".join(pending)
+                pending = []
+        if heading:
+            yield line
+        else:
+            pending.append(line)
+    if pending:
+        yield "\n".join(pending)
 
 
 def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
@@ -215,8 +253,11 @@ def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
                 evidence="\n".join(lines[:2]),
             )
         )
-        for raw in [s.strip() for s in block.splitlines() if s.strip()][2:]:
-            line = clean(raw)
+        raw_lines = iter(block.splitlines())
+        for _ in range(2):
+            next(s for s in raw_lines if s.strip())
+        for detail in role_details(raw_lines):
+            line = " ".join(detail.splitlines())
             if line.startswith("#### "):
                 project, _, details = line[5:].partition(" · ")
                 period, _, ownership = details.partition(" · ")
@@ -234,7 +275,7 @@ def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
                         evidence=line,
                     )
                 )
-            elif raw.startswith(("- ", "* ", "• ")) or line.lower().startswith("stack:"):
+            else:
                 heading = items[parent]
                 items.append(
                     ExtractedClaimItem(
@@ -244,13 +285,85 @@ def master_experience(text: str) -> tuple[str, list[ExtractedClaimItem]]:
                         employer_or_context=heading.employer_or_context,
                         date_range=heading.date_range,
                         claim_text=line,
-                        evidence=line,
+                        evidence=detail,
                     )
                 )
     prose = "".join(remaining).strip()
     if items and key(prose.lstrip("# ")) in EXPERIENCE:
         prose = ""
     return prose, items
+
+
+def intake_lines(text, public, excluded, outcomes):
+    """Partition nonempty reviewed lines without retaining private excerpts.
+
+    A partial match leaves the entire line awaiting review. When identical
+    text occurs on both sides of a privacy boundary, never infer a mapping.
+    """
+    lines = text.splitlines()
+    total = Counter(lines)
+    visible = Counter(public.splitlines())
+    mapped = defaultdict(Counter)
+    for quote, status in outcomes:
+        for raw in quote.splitlines():
+            mapped[clean(raw).lstrip("# ")][status] += 1
+    result = defaultdict(list)
+    for number, raw in enumerate(lines, 1):
+        if not raw.strip():
+            continue
+        line = clean(raw).lstrip("# ")
+        if not visible[raw]:
+            status = "private"
+        elif key(line) in excluded or "[REDACTED_" in raw:
+            status = "blocked"
+        elif total[raw] != visible[raw]:
+            status = "awaiting_review"
+        elif mapped[line]["mapped"]:
+            status = "mapped"
+            mapped[line]["mapped"] -= 1
+        elif mapped[line]["duplicate"]:
+            status = "duplicate"
+            mapped[line]["duplicate"] -= 1
+        else:
+            status = "awaiting_review"
+        result[status].append(number)
+    return dict(result)
+
+
+def narrative_reference(prose, item):
+    """Bind a whole public sentence to its exact position, wording and stated scope.
+
+    The v4 response has no passage ID. A unique match is required. A partial
+    sentence cannot establish scope, ownership or the absence of a qualifier.
+    """
+    quote = getattr(item, "original_text", None)
+    if (
+        item.kind != "bullet"
+        or item.category not in {"role", "project", "metric"}
+        or not quote
+        or "\n" in quote
+        or item.claim_text != quote
+    ):
+        return None
+    start = prose.find(quote)
+    end = start + len(quote)
+    if start < 0 or prose.find(quote, start + 1) >= 0:
+        return None
+    before = prose[prose.rfind("\n", 0, start) + 1 : start]
+    after = prose[end:].partition("\n")[0]
+    if before.strip() and not re.search(r"[.!?]\s+$", before):
+        return None
+    if after.strip():
+        boundary = r"^\s" if quote[-1] in ".!?" else r"^[.!?](?:\s|$)"
+        if not re.match(boundary, after):
+            return None
+    context = item.employer_or_context
+    if key(context) not in EXPERIENCE | {"career narrative", "general experience", "narrative"}:
+        if not re.search(r"(?<!\w)" + re.escape(context) + r"(?!\w)", quote):
+            return None
+    if item.date_range and item.date_range not in quote:
+        return None
+    return {"start": start, "end": end, "digest": hashlib.sha256(prose.encode()).hexdigest()}
 
 
 class ResumeIndex:

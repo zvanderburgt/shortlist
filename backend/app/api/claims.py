@@ -10,8 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.deps import get_current_user
-from app.db.models import ProfileClaim, SourceDocument, User
+from app.db.models import ProfileClaim, SourceDocument, User, new_claim_id
 from app.db.session import get_db
+from app.resume.assembly import project_dates_fit
 from app.resume.experience import (
     Answer,
     Permissions,
@@ -38,6 +39,7 @@ from app.resume.schemas import (
     ExperienceResult,
     SourceDocumentSummary,
 )
+from app.resume.support import correction_link, identity, relationship, supporting_citations
 
 router = APIRouter(prefix="/api/claims", tags=["claims"])
 
@@ -47,13 +49,17 @@ def invalidate_approvals(claim):
         claim.experience = {
             key: value
             for key, value in claim.experience.items()
-            if key not in {"independent", "correction_approval"}
+            if key not in {"independent", "correction_approval", "correction_links", "attestation"}
         }
 
 
 def set_verified(claim, verified):
+    if verified and (claim.experience or {}).get("superseded"):
+        raise HTTPException(409, "This answer was superseded. Review its replacement instead.")
     if verified and not has_support(claim):
         raise HTTPException(409, "Supporting evidence was withdrawn. Confirm a new source first.")
+    if verified and (claim.experience or {}).get("rejected"):
+        claim.experience = {k: v for k, v in claim.experience.items() if k != "rejected"}
     claim.verified_by_user = verified
 
 
@@ -78,10 +84,13 @@ async def _get_owned_claim(
 
 
 async def _validate_links(db: AsyncSession, claim: ProfileClaim):
+    parent = None
     if claim.kind == "heading" and claim.category not in {"role", "project"}:
         raise HTTPException(422, "Only roles and projects can be headings.")
     if claim.parent_id:
-        parent = await _get_owned_claim(db, user_id=claim.user_id, claim_id=claim.parent_id)
+        parent = await _get_owned_claim(
+            db, user_id=claim.user_id, claim_id=claim.parent_id, lock=True
+        )
         if not valid_parent(claim, parent):
             raise HTTPException(422, "Parent and claim must share the same experience context.")
     if claim.id:
@@ -94,6 +103,24 @@ async def _validate_links(db: AsyncSession, claim: ProfileClaim):
             raise HTTPException(
                 409, "Move the linked claims before changing this heading's context."
             )
+
+    return parent
+
+
+def link_manual_claim(claim, parent):
+    if not parent or claim.source_doc_id or claim.provenance not in ("owner", "owner_correction"):
+        return
+    if not parent.source_doc_id and not (parent.experience or {}).get("approved_role"):
+        return
+    # An explicit parent selection may bridge two sources. Neither source's
+    # current permissions, selection or verification is implied by that choice.
+    data = claim.experience or {}
+    if claim.kind == "heading":
+        if not project_dates_fit(claim, parent):
+            raise HTTPException(422, "Check project dates against the role period.")
+        claim.experience = {**data, "approved_role": relationship(claim, parent)}
+    else:
+        claim.experience = {**data, "anchor": parent.id}
 
 
 @router.get("", response_model=list[ClaimResponse])
@@ -138,12 +165,14 @@ async def create_claim(
             )
 
     claim = ProfileClaim(
+        id=new_claim_id(),
         user_id=user.id,
         **body.model_dump(exclude_none=True),
         original_text=body.claim_text,
     )
     claim.provenance = body.provenance or "owner"
-    await _validate_links(db, claim)
+    parent = await _validate_links(db, claim)
+    link_manual_claim(claim, parent)
     db.add(claim)
     if for_resume:
         await db.flush()
@@ -162,13 +191,20 @@ async def create_claim(
 @router.post("/experience", response_model=ExperienceResult, status_code=201)
 async def add_experience(
     body: ExperienceEntry,
+    structured: bool = False,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Save one source and its user-written drafts together, entirely locally."""
     raw = "\n".join(filter(None, [body.context, body.date_range, body.details]))
     scrubbed = scrub_resume_pii(raw)
-    context = scrub_resume_pii(body.context).redacted_text.strip()
+    label = scrub_resume_pii(body.context).redacted_text.strip()
+    title = scrub_resume_pii(body.title).redacted_text.strip()
+    context = label
+    if structured:
+        context = (
+            scrub_resume_pii(body.employer).redacted_text.strip() if body.employer else "Projects"
+        )
     dates = scrub_resume_pii(body.date_range).redacted_text.strip() if body.date_range else None
     facts = list(
         dict.fromkeys(
@@ -181,14 +217,23 @@ async def add_experience(
         raise HTTPException(422, "Enter 1–200 facts, each up to 4,000 characters.")
     if not context or len(context) > 255 or len(dates or "") > 100:
         raise HTTPException(422, "Please shorten the title, employer or dates.")
-    previous = await db.scalars(
-        select(ProfileClaim.claim_text).where(
+    previous = select(ProfileClaim.claim_text).where(
+        ProfileClaim.user_id == user.id,
+        ProfileClaim.employer_or_context == context,
+        ProfileClaim.date_range == dates,
+    )
+    category = "role" if body.kind == "job" else "project"
+    if structured:
+        headings = select(ProfileClaim.id).where(
             ProfileClaim.user_id == user.id,
+            ProfileClaim.kind == "heading",
+            ProfileClaim.category == category,
+            ProfileClaim.claim_text == title,
             ProfileClaim.employer_or_context == context,
             ProfileClaim.date_range == dates,
         )
-    )
-    known = {key(line) for line in previous}
+        previous = previous.where(ProfileClaim.parent_id.in_(headings))
+    known = {key(line) for line in await db.scalars(previous)}
     new = []
     for line in facts:
         if key(line) not in known:
@@ -198,7 +243,7 @@ async def add_experience(
         raise HTTPException(409, "These facts are already saved for this entry.")
     doc = SourceDocument(
         user_id=user.id,
-        filename=f"{body.kind.title()} — {context}"[:255],
+        filename=f"{body.kind.title()} — {label}"[:255],
         mime_type="text/plain",
         sha256=scrubbed.raw_sha256,
         raw_text=raw,
@@ -208,11 +253,29 @@ async def add_experience(
     )
     db.add(doc)
     await db.flush()
+    heading = None
+    if structured:
+        heading = ProfileClaim(
+            id=new_claim_id(),
+            user_id=user.id,
+            source_doc_id=doc.id,
+            category=category,
+            employer_or_context=context,
+            date_range=dates,
+            claim_text=title,
+            original_text=title,
+            provenance="owner",
+            kind="heading",
+            verified_by_user=False,
+        )
+        db.add(heading)
+        await db.flush()
     claims = [
         ProfileClaim(
             user_id=user.id,
+            parent_id=heading.id if heading else None,
             source_doc_id=doc.id,
-            category="role" if body.kind == "job" else "project",
+            category=category,
             employer_or_context=context,
             date_range=dates,
             claim_text=line,
@@ -225,6 +288,8 @@ async def add_experience(
     ]
     db.add_all(claims)
     await db.flush()
+    if heading:
+        claims.insert(0, heading)
     result = ExperienceResult(
         document=SourceDocumentSummary(
             source_doc_id=doc.id,
@@ -408,8 +473,37 @@ async def answer_question(
     memory = scope.experience or {}
     answers = dict(memory.get("answers", {}))
     new = []
+    retired = []
+    if body.supersede and body.state != "reset":
+        raise HTTPException(422, "Choose whether to replace prior facts when reopening.")
     if body.state == "reset":
-        answers.pop(body.topic, None)
+        prior = answers.pop(body.topic, None)
+        if prior:
+            record = {
+                **prior,
+                "topic": body.topic,
+                "supersede": body.supersede,
+                "at": scope.updated_at.isoformat(),
+            }
+            memory = {**memory, "answer_history": [*memory.get("answer_history", []), record]}
+            if body.supersede:
+                retired = list(
+                    await db.scalars(
+                        select(ProfileClaim)
+                        .where(
+                            ProfileClaim.user_id == user.id,
+                            ProfileClaim.id.in_(prior.get("ids", [])),
+                        )
+                        .order_by(ProfileClaim.id)
+                        .with_for_update()
+                    )
+                )
+                for fact in retired:
+                    if (fact.experience or {}).get("anchor") != scope.id:
+                        raise HTTPException(409, "Answer scope changed. Review it again.")
+                    fact.verified_by_user = False
+                    fact.updated_at = scope.updated_at
+                    fact.experience = {**fact.experience, "superseded": True}
     else:
         current = set(
             await db.scalars(
@@ -467,7 +561,7 @@ async def answer_question(
                 "and personal details.",
             )
     await commit_experience(db, user.id)
-    return await claim_reviews(db, user.id, [scope, *new])
+    return await claim_reviews(db, user.id, [scope, *new, *retired])
 
 
 @router.get("/{claim_id}", response_model=ClaimResponse)
@@ -497,6 +591,9 @@ async def update_claim(
         and (claim.experience or {}).get("anchor")
     ):
         raise HTTPException(409, "Interview facts cannot be moved outside their original scope.")
+    prior_sources = (
+        supporting_citations(claim) if (claim.experience or {}).get("support_only") else []
+    )
     before = (
         claim.claim_text,
         claim.employer_or_context,
@@ -539,10 +636,19 @@ async def update_claim(
         claim.original_text = claim.original_text or before[0]
         claim.provenance = "owner_correction"
         invalidate_approvals(claim)
+        if prior_sources and body.verified_by_user and fields <= {"claim_text", "verified_by_user"}:
+            # An explicitly verified wording correction still depends on its
+            # reviewed citations and must be withdrawn when they disappear.
+            claim.experience = {
+                **claim.experience,
+                "correction_links": [correction_link(claim, src) for src in prior_sources],
+            }
         claim.as_of = body.as_of or datetime.now(UTC).date()
         claim.verified_by_user = False
     with db.no_autoflush:
-        await _validate_links(db, claim)
+        parent = await _validate_links(db, claim)
+    if "parent_id" in fields and claim.parent_id != before[4]:
+        link_manual_claim(claim, parent)
     if "verified_by_user" in fields and body.verified_by_user is not None:
         set_verified(claim, body.verified_by_user)
 
@@ -560,9 +666,27 @@ async def verify_claim(
     db: AsyncSession = Depends(get_db),
 ) -> ClaimResponse:
     """Mark a single owned claim verified or unverified."""
-    claim = await _get_owned_claim(db, user_id=user.id, claim_id=claim_id, lock=True)
+    claim = await locked_scope(db, user, claim_id, body.updated_at)
+    if body.attest:
+        if not body.verified or not body.updated_at or claim.provenance != "document":
+            raise HTTPException(
+                422, "Review the uploaded fact and confirm its exact wording first."
+            )
+        doc = await db.scalar(
+            select(SourceDocument)
+            .where(
+                SourceDocument.user_id == user.id,
+                SourceDocument.id == claim.source_doc_id,
+            )
+            .with_for_update()
+        )
+        if not doc or not doc.confirmed_at:
+            raise HTTPException(409, "Review and confirm the linked document first.")
+        claim.experience = {
+            **(claim.experience or {}),
+            "attestation": [identity(claim), doc.redacted_sha256],
+        }
     set_verified(claim, body.verified)
-    claim.updated_at = datetime.now(UTC)
     await commit_experience(db, user.id)
     await db.refresh(claim)
     return (await claim_reviews(db, user.id, [claim]))[0]

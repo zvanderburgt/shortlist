@@ -32,7 +32,11 @@ def bind_revisions(rows, memory, documents):
                         claim.provenance,
                         claim.as_of,
                         doc.redacted_sha256 if doc else None,
-                        {k: v for k, v in meta.items() if k not in {"answers", "excluded"}},
+                        {
+                            k: v
+                            for k, v in meta.items()
+                            if k not in {"answers", "answer_history", "excluded"}
+                        },
                     ]
                 )
             path.append(dependencies[claim.id])

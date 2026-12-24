@@ -1,13 +1,11 @@
 import { MasterResume } from "./MasterResume";
-import { useState, useRef, useLayoutEffect } from "react";
+import { MasterEditor } from "./MasterEditor";
+import { ExperienceIntake } from "./ExperienceIntake";
+import { useState, useRef, useLayoutEffect, useEffect } from "react";
 import {
   ArrowRight,
   Check,
   Plus,
-  ShieldCheck,
-  SlidersHorizontal,
-  FileText,
-  BadgeCheck,
   ChevronDown,
   Trash2,
   Pencil,
@@ -17,10 +15,7 @@ import {
 } from "lucide-react";
 import {
   api,
-  ApiError,
-  waitForExtraction,
   Claim,
-  Contact,
   DocumentInfo,
   Data,
   docName,
@@ -34,18 +29,17 @@ import { Choices } from "./Choices";
 import { adjacentOptions, roleAliases, roles, suggestions } from "./roles";
 import { Trail } from "./Trail";
 import { EvidenceQuestion, Limits, topics } from "./EvidenceQuestion";
-import { Citations, readMaterial, SupportingImport } from "./SupportingImport";
+import { Citations, SupportingImport } from "./SupportingImport";
 import "./Experience.css";
-import { prepareExtractionChime, playExtractionChime } from "./extractionChime";
 
 type Props = {
-  data: Data;
+  data: Pick<Data, "profile" | "docs" | "claims" | "locations">;
   patch: (data: Partial<Data>) => void;
   run: Run;
   next: () => void;
   panel?: string;
   active?: boolean;
-  onExtracted?: () => void;
+  localOnly?: boolean;
   navigate?: (path: string) => void;
 };
 const lines = (value: string) =>
@@ -213,7 +207,7 @@ function Preferences({
     p.resume_contact ?? "auto",
   );
   const [limited, limit] = useState(p.resume_sources != null);
-  const contacts = docs.filter((d) => d.confirmed_at && d.has_contact);
+  const contacts = docs.filter((d) => d.has_contact);
   const [criteria, setCriteria] = useState(p.criteria ?? null);
   const [targets, setTargets] = useState(p.target_roles);
   const [targetMin, setTargetMin] = useState(
@@ -671,454 +665,6 @@ function Preferences({
   );
 }
 
-function Intake({
-  data,
-  patch,
-  run,
-  done,
-}: Omit<Props, "next"> & { done: () => void }) {
-  const [fileName, setFileName] = useState("");
-  const [elapsed, setElapsed] = useState<number>();
-  const [dirty, markDirty] = useState(false);
-  const [draft, set] = useState<Preview>(),
-    [confirmed, confirm] = useState(false);
-  const [name, setName] = useState(""),
-    [text, setText] = useState(""),
-    [saved, setSaved] = useState(false);
-  const [describe, setDescribe] = useState(false);
-  const [notes, setNotes] = useState("");
-  useUnsaved(dirty || !!text || !!name || !!notes);
-  function change(value?: Preview, edited = false) {
-    markDirty(edited);
-    set(value);
-    confirm(false);
-    setSaved(false);
-  }
-  async function persist(d: Preview) {
-    const latest = await api<Preview>(
-      "/intake/documents/" + d.source_doc_id + "/redaction",
-      {
-        redacted_text: d.redacted_text,
-        contact_header: d.contact_header,
-        approve_contact: !!d.has_contact,
-      },
-      "PATCH",
-    );
-    change(latest);
-    patch({
-      docs: data.docs.map((doc) =>
-        doc.source_doc_id === latest.source_doc_id ? latest : doc,
-      ),
-    });
-    setSaved(true);
-    return latest;
-  }
-  return (
-    <div className="stack">
-      {data.docs.length > 0 && (
-        <label>
-          Saved resumes and entries
-          <select
-            value={draft?.source_doc_id || ""}
-            onChange={(e) => {
-              const id = e.target.value;
-              if (
-                dirty &&
-                !window.confirm("Discard unsaved redaction and contact edits?")
-              )
-                return;
-              if (!id) change();
-              else
-                run("Opening resume", async () =>
-                  change(await api<Preview>("/intake/documents/" + id)),
-                );
-            }}
-          >
-            <option value="">Add a new resume or description</option>
-            {data.docs.map((d) => (
-              <option key={d.source_doc_id} value={d.source_doc_id}>
-                {docName(d)}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {!draft ? (
-        <form
-          className="stack"
-          onSubmit={(e) => {
-            e.preventDefault();
-            run("Removing contact details", async () => {
-              const result = await api<Preview>("/intake/scrub-preview", {
-                raw_text: describe ? notes : text,
-                full_name: name || null,
-                filename: describe
-                  ? "Experience notes " + (data.docs.length + 1)
-                  : fileName || "Resume " + (data.docs.length + 1),
-              });
-              change(result);
-              patch({ docs: [result, ...data.docs] });
-              if (describe) setNotes("");
-              else {
-                setText("");
-                setFileName("");
-              }
-              setName("");
-            });
-          }}
-        >
-          <div
-            className="experience-paths"
-            role="group"
-            aria-label="How to add experience"
-          >
-            <button
-              className="secondary"
-              type="button"
-              aria-pressed={!describe}
-              onClick={() => setDescribe(false)}
-            >
-              Upload or paste a resume
-            </button>
-            <span>or</span>
-            <button
-              className="secondary"
-              type="button"
-              aria-pressed={describe}
-              onClick={() => setDescribe(true)}
-            >
-              Describe your experience
-            </button>
-          </div>
-          {data.claims.length > 0 && (
-            <p>
-              New details are added for review. Your existing experience stays
-              intact.
-            </p>
-          )}
-          <label>
-            Full name{describe && " (optional)"}
-            <input
-              required={!describe}
-              value={name}
-              maxLength={200}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={
-                describe
-                  ? "If you mention your name, enter it here for redaction"
-                  : "As it appears on your resume"
-              }
-            />
-          </label>
-          {!describe && !text && (
-            <label>
-              Import PDF or DOCX
-              <input
-                type="file"
-                accept=".pdf,.docx,.md,.txt"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  if (!file) return;
-                  run("Reading resume locally", async () => {
-                    setText(await readMaterial(file));
-                    setFileName(file.name.slice(0, 255));
-                  });
-                }}
-              />
-              <small>
-                Markdown and plain text also accepted. Up to 5 MiB · Text PDFs
-                up to 30 pages. Attach supporting files after confirming your
-                roles in Experience &amp; Skills.
-              </small>
-            </label>
-          )}
-          {!describe && fileName && text && (
-            <div className="inset">
-              <strong>{fileName}</strong>
-              <p>
-                Check column order and missing text before previewing. Only the
-                text you review is saved.
-              </p>
-              <button
-                type="button"
-                className="ghost"
-                onClick={() => {
-                  setFileName("");
-                  setText("");
-                }}
-              >
-                Clear import
-              </button>
-            </div>
-          )}
-          <label>
-            {describe ? "Experience notes" : "Resume text"}
-            <textarea
-              rows={10}
-              required
-              maxLength={200000}
-              value={describe ? notes : text}
-              onChange={(e) => {
-                if (describe) return setNotes(e.target.value);
-                setText(e.target.value);
-                if (!e.target.value) setFileName("");
-              }}
-              placeholder={
-                describe
-                  ? "Name the role, project and dates. What problem did you own? What did you change, why, and how did you check it worked? Include scale or outcomes only if known. Rough notes are fine."
-                  : "Paste a regular resume or a detailed career document. Plain text is fine."
-              }
-            />
-          </label>
-          <p className="row">
-            <ShieldCheck size={18} />
-            Your original stays on this server. Previewing is free and local.
-          </p>
-          <div className="end">
-            <button>
-              Preview redactions <ArrowRight size={16} />
-            </button>
-          </div>
-        </form>
-      ) : (
-        <>
-          <div className="info">
-            Remove any remaining personal details or identifiers. Only the
-            edited text below goes to the model. {draft.warnings.join(" ")}
-          </div>
-          <label>
-            Redacted text
-            <textarea
-              rows={10}
-              value={draft.redacted_text}
-              onChange={(e) =>
-                change({ ...draft, redacted_text: e.target.value }, true)
-              }
-            />
-          </label>
-          <details open>
-            <summary>
-              Local contact header <ChevronDown size={16} />
-            </summary>
-            <p>
-              Review every field. The scanner can pick up contact details from
-              private notes. Remove anything you don’t want on your resume.
-            </p>
-            <div className="columns">
-              {(Object.keys(draft.contact_header) as (keyof Contact)[]).map(
-                (key) => {
-                  const value = draft.contact_header[key];
-                  return (
-                    <label key={key}>
-                      {key.replace("_", " ")}
-                      <textarea
-                        rows={1}
-                        value={
-                          Array.isArray(value)
-                            ? value.join("\n")
-                            : (value ?? "")
-                        }
-                        onChange={(e) =>
-                          change(
-                            {
-                              ...draft,
-                              has_contact: false,
-                              contact_header: {
-                                ...draft.contact_header,
-                                [key]:
-                                  key === "full_name"
-                                    ? e.target.value
-                                    : e.target.value.split("\n"),
-                              },
-                            },
-                            true,
-                          )
-                        }
-                      />
-                    </label>
-                  );
-                },
-              )}
-            </div>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={!!draft.has_contact}
-                onChange={(e) =>
-                  change({ ...draft, has_contact: e.target.checked }, true)
-                }
-              />
-              Use these reviewed contact details on resumes
-            </label>
-          </details>
-          {data.highClaimLimits && (
-            <p className="info">
-              Shortlist reserves {data.highClaimLimits.tokens.toLocaleString()}{" "}
-              tokens per attempt for DeepSeek reasoning and extracted details.
-              Shortlist will wait up to {data.highClaimLimits.seconds} seconds.
-              For faster extraction, choose Low under Settings → Models &amp;
-              system → Model connection.
-            </p>
-          )}
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={confirmed}
-              onChange={(e) => confirm(e.target.checked)}
-            />
-            I reviewed the redacted text and approve sending it to the Deep
-            model.
-          </label>
-          {elapsed !== undefined && (
-            <p role="status">
-              Extracting experience with Deep · {elapsed}s. You can leave this
-              page or close the tab. Your drafts will appear in Experience &
-              Skills.
-            </p>
-          )}
-          <div className="end">
-            <button
-              className="secondary"
-              disabled={!draft.redacted_text.trim()}
-              onClick={() =>
-                run("Saving preview", async () => {
-                  await persist(draft);
-                })
-              }
-            >
-              {saved ? "Saved locally" : "Save locally"}
-            </button>
-            <button
-              disabled={!confirmed || !draft.redacted_text.trim()}
-              onClick={() =>
-                run("Extracting experience and skills", async () => {
-                  const chime = prepareExtractionChime();
-                  const latest = await persist(draft);
-                  if (latest.redacted_text !== draft.redacted_text)
-                    throw new ApiError(
-                      409,
-                      "Saved text changed. Review the latest preview before sending.",
-                    );
-                  const body = {
-                    redacted_sha256: latest.redacted_sha256,
-                    confirm_redaction_reviewed: true,
-                  };
-                  const confirmation = await api<{ confirmed_at: string }>(
-                    "/intake/documents/" + latest.source_doc_id + "/confirm",
-                    body,
-                  );
-                  patch({
-                    docs: data.docs.map((d) =>
-                      d.source_doc_id === latest.source_doc_id
-                        ? { ...latest, confirmed_at: confirmation.confirmed_at }
-                        : d,
-                    ),
-                  });
-                  const { id } = await api<{ id: string }>(
-                    "/intake/extractions",
-                    {
-                      ...body,
-                      source_doc_id: latest.source_doc_id,
-                    },
-                  );
-                  setElapsed(0);
-                  try {
-                    patch({ claims: await waitForExtraction(id, setElapsed) });
-                    change();
-                    done();
-                    playExtractionChime(chime);
-                  } finally {
-                    setElapsed(undefined);
-                  }
-                })
-              }
-            >
-              Extract experience & skills <ArrowRight size={16} />
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-function ExperienceForm({
-  cancel,
-  save,
-}: {
-  cancel: () => void;
-  save: (entry: Record<string, FormDataEntryValue>) => void;
-}) {
-  const [job, setJob] = useState(true);
-  const [dirty, markDirty] = useState(false);
-  useUnsaved(dirty);
-  return (
-    <form
-      className="stack inset"
-      onChange={() => markDirty(true)}
-      onSubmit={(e) => {
-        e.preventDefault();
-        save(Object.fromEntries(new FormData(e.currentTarget)));
-      }}
-    >
-      <h3>Add job or project</h3>
-      <div className="columns">
-        <label>
-          Entry type
-          <select
-            name="kind"
-            value={job ? "job" : "project"}
-            onChange={(e) => setJob(e.target.value === "job")}
-          >
-            <option value="job">Job</option>
-            <option value="project">Project</option>
-          </select>
-        </label>
-        <label>
-          {job ? "Job title" : "Project name"}
-          <input name="title" required maxLength={200} />
-        </label>
-        <label>
-          {job ? "Employer" : "Employer (optional)"}
-          <input name="employer" required={job} maxLength={200} />
-        </label>
-        <label>
-          Dates (optional)
-          <input
-            name="date_range"
-            maxLength={100}
-            placeholder="May 2025 – Present"
-          />
-        </label>
-      </div>
-      <label>
-        Responsibilities and results
-        <textarea
-          name="details"
-          required
-          rows={5}
-          maxLength={100000}
-          placeholder="Enter one accomplishment per line."
-        />
-      </label>
-      <p>
-        Write one resume-ready line per accomplishment. Include the problem,
-        your decision and the result. Add separate lines for testing, scale or
-        production support when relevant. Each line becomes a detail you can
-        edit and confirm. This saves a separate source locally without sending
-        anything to a model.
-      </p>
-      <div className="end">
-        <button type="button" className="ghost" onClick={cancel}>
-          Cancel
-        </button>
-        <button>Save details for review</button>
-      </div>
-    </form>
-  );
-}
-
 type DeleteSelection = { label: string; items: Claim[] };
 
 function DeleteClaimsDialog({
@@ -1184,15 +730,22 @@ function DeleteClaimsDialog({
   );
 }
 
+type StrengthenRequest = { id?: string };
 function Claims({
   data,
   patch,
   run,
-  next,
   active,
-  addMore,
-}: Props & { addMore: () => void }) {
-  const [adding, setAdding] = useState(false);
+  request,
+  strengthen,
+  finish,
+  children,
+}: Props & {
+  children: React.ReactNode;
+  request?: StrengthenRequest;
+  strengthen: (id: string) => void;
+  finish: () => void;
+}) {
   const [deletion, setDeletion] = useState<DeleteSelection | null>(null);
   function applyGroup(items: Claim[], deleting: boolean) {
     const targets = deleting ? items : items.filter((c) => !c.verified_by_user);
@@ -1215,7 +768,7 @@ function Claims({
       }
     });
   }
-  const [editing, edit] = useState<Claim | null>();
+  const [editing, edit] = useState<Claim>();
   const [header, setHeader] = useState<{
     key: string;
     field: string;
@@ -1224,14 +777,12 @@ function Claims({
   const [expanded, setExpanded] = useState<string>();
   const [textOnly, setTextOnly] = useState(false);
   const [actionsFor, setActionsFor] = useState<string>();
-  const busy = adding || editing !== undefined;
+  const busy = editing !== undefined;
   function closeEditor() {
     setTextOnly(false);
     setHeader(undefined);
     edit(undefined);
-    setRelated(undefined);
   }
-  const [related, setRelated] = useState<Claim>();
   const editor = useRef<HTMLFormElement>(null);
   const [unsaved, markUnsaved] = useState(false);
   const [support, setSupport] = useState<string>();
@@ -1254,6 +805,7 @@ function Claims({
     else if (session[step]) {
       start([]);
       setAnswer("");
+      finish();
       setNotice("Experience changed. Start a new session to continue.");
     }
   }, [question, session, step]);
@@ -1267,7 +819,7 @@ function Claims({
       ],
     });
   }
-  function strengthen(entries: Claim[]) {
+  function begin(entries: Claim[]) {
     const next = entries
       .flatMap((c) =>
         topics(c, data.claims, data.profile.preferences.target_roles ?? []).map(
@@ -1276,6 +828,7 @@ function Claims({
       )
       .sort((a, b) => a.i - b.i)
       .slice(0, 3);
+    if (!next.length) finish();
     setNotice(
       next.length
         ? ""
@@ -1289,9 +842,7 @@ function Claims({
     markUnsaved(false);
     if (editing !== undefined) {
       const name =
-        header?.field ||
-        (textOnly && "claim_text") ||
-        (editing === null && related ? "claim_text" : "employer_or_context");
+        header?.field || (textOnly && "claim_text") || "employer_or_context";
       editor.current
         ?.querySelector<HTMLElement>('[name="' + name + '"]')
         ?.focus();
@@ -1336,21 +887,24 @@ function Claims({
       ["role", "project"].includes(c.category) &&
       (!c.parent_id || headings.get(c.parent_id)?.verified_by_user),
   );
-  if (support !== undefined)
-    return (
-      <SupportingImport
-        scopes={scopes}
-        claims={data.claims}
-        roles={data.profile.preferences.target_roles ?? []}
-        initial={support}
-        close={(message) => {
-          setSupport(undefined);
-          setNotice(message);
-        }}
-        run={run}
-        update={update}
-      />
-    );
+  useLayoutEffect(() => {
+    if (request)
+      begin(scopes.filter((c) => !request.id || request.id === c.id));
+  }, [request]);
+  const advanced = support !== undefined && (
+    <SupportingImport
+      scopes={scopes}
+      claims={data.claims}
+      roles={data.profile.preferences.target_roles ?? []}
+      initial={support}
+      close={(message) => {
+        setSupport(undefined);
+        setNotice(message);
+      }}
+      run={run}
+      update={update}
+    />
+  );
   type Group = { label: string; heading?: Claim; claims: Claim[] };
   const groupLabel = (c: Claim) =>
     c.provenance === "owner_correction"
@@ -1394,7 +948,7 @@ function Claims({
       className="stack inset"
       ref={editor}
       onChange={() => markUnsaved(true)}
-      key={editing?.id ?? "new"}
+      key={editing.id}
       onSubmit={(e) => {
         e.preventDefault();
         const f = Object.fromEntries(new FormData(e.currentTarget));
@@ -1403,72 +957,49 @@ function Claims({
           "confirm";
         run("Saving detail", async () => {
           const result = await api<Claim>(
-            "/claims" + (editing ? "/" + editing.id : ""),
+            "/claims/" + editing.id,
             {
               ...f,
-              ...(!editing &&
-                related?.kind === "heading" && { parent_id: related.id }),
               ...(!textOnly && { date_range: f.date_range || null }),
               verified_by_user: confirm,
             },
-            editing ? "PATCH" : "POST",
+            "PATCH",
           );
           patch({
-            claims: editing
-              ? data.claims.map((c) => (c.id === result.id ? result : c))
-              : [result, ...data.claims],
+            claims: data.claims.map((c) => (c.id === result.id ? result : c)),
           });
           closeEditor();
         });
       }}
     >
-      {!editing && related && (
-        <label>
-          Detail for{" "}
-          {related.kind === "heading"
-            ? related.claim_text
-            : related.employer_or_context}
-          <select name="kind">
-            <option value="bullet">Accomplishment</option>
-            {related.category === "project" && (
-              <option value="stack">Project stack</option>
-            )}
-          </select>
-        </label>
-      )}
       {!textOnly && (
         <>
-          {" "}
           <label>
             Employer or context
             <input
               required
               name="employer_or_context"
-              defaultValue={(editing ?? related)?.employer_or_context}
-              readOnly={!!editing?.parent_id || (!editing && !!related)}
+              defaultValue={editing.employer_or_context}
+              readOnly={!!editing.parent_id}
             />
           </label>
           <div className="columns">
             <label>
               Category
-              <select
-                name="category"
-                defaultValue={(editing ?? related)?.category}
-              >
-                {(!editing && related
-                  ? [related.category]
-                  : ["role", "project", "skill", "education", "metric"]
-                ).map((k) => (
-                  <option key={k}>{k}</option>
-                ))}
+              <select name="category" defaultValue={editing.category}>
+                {["role", "project", "skill", "education", "metric"].map(
+                  (k) => (
+                    <option key={k}>{k}</option>
+                  ),
+                )}
               </select>
             </label>
             <label>
               Date range
               <input
                 name="date_range"
-                defaultValue={(editing ?? related)?.date_range ?? ""}
-                readOnly={!!editing?.parent_id || (!editing && !!related)}
+                defaultValue={editing.date_range ?? ""}
+                readOnly={!!editing.parent_id}
               />
             </label>
           </div>
@@ -1487,83 +1018,13 @@ function Claims({
           Cancel
         </button>
         <button>Save for review</button>
-        {editing && <button value="confirm">Save &amp; confirm</button>}
+        <button value="confirm">Save &amp; confirm</button>
       </div>
     </form>
   );
   return (
     <div className="stack">
-      <div className="spread">
-        <div className="row">
-          <label className="check">
-            <input
-              type="checkbox"
-              disabled={busy}
-              checked={onlyDrafts}
-              onChange={(e) => filter(e.target.checked)}
-            />
-            Needs review ({visible.length - verified})
-          </label>
-          {copies.size > 0 && (
-            <label className="check">
-              <input
-                type="checkbox"
-                disabled={busy}
-                checked={showCopies}
-                onChange={(e) => toggleCopies(e.target.checked)}
-              />
-              Show duplicate details ({copies.size})
-            </label>
-          )}
-        </div>
-        <div className="row">
-          <button
-            className="secondary"
-            disabled={adding || editing !== undefined}
-            onClick={addMore}
-          >
-            <Plus size={15} /> Add more experience
-          </button>
-          <button
-            className="secondary"
-            disabled={adding || editing !== undefined}
-            onClick={() => setAdding(true)}
-          >
-            <Plus size={15} />
-            Add job or project
-          </button>
-          <button
-            className="secondary"
-            disabled={adding || editing !== undefined}
-            onClick={() => {
-              setRelated(undefined);
-              edit(null);
-            }}
-          >
-            <Plus size={15} />
-            Add detail
-          </button>
-        </div>
-      </div>
       {notice && <span role="status">{notice}</span>}
-      {scopes.length > 0 && !question && (
-        <div className="row">
-          <button
-            className="secondary"
-            disabled={adding || editing !== undefined}
-            onClick={() => setSupport("")}
-          >
-            Import supporting documents
-          </button>
-          <button
-            className="secondary"
-            disabled={adding || editing !== undefined}
-            onClick={() => strengthen(scopes)}
-          >
-            Strengthen my profile
-          </button>
-        </div>
-      )}
       {question && scope && (
         <section className="stack guided">
           <h3 tabIndex={-1} ref={prompt}>
@@ -1596,6 +1057,7 @@ function Claims({
             done={() => {
               setNotice("Saved. Review decisions under Use & limits.");
               advance(step + 1);
+              if (step + 1 >= session.length) finish();
             }}
           />
           <button
@@ -1604,6 +1066,7 @@ function Claims({
               if (!answer || window.confirm("Discard your unsaved answer?")) {
                 start([]);
                 setAnswer("");
+                finish();
               }
             }}
           >
@@ -1611,83 +1074,93 @@ function Claims({
           </button>
         </section>
       )}
-      {adding && (
-        <ExperienceForm
-          cancel={() => setAdding(false)}
-          save={(entry) =>
-            run("Saving experience", async () => {
-              const result = await api<{
-                document: DocumentInfo;
-                claims: Claim[];
-              }>("/claims/experience", entry);
-              patch({
-                claims: [...result.claims, ...data.claims],
-                docs: [result.document, ...data.docs],
-              });
-              setAdding(false);
-            })
-          }
-        />
-      )}
-      {editing === null && !related && detailEditor}
-      {!data.claims.length && (
-        <p>
-          Upload a resume, describe your experience or add a detail. Confirm
-          what’s accurate to use it for matching and tailoring.
-        </p>
-      )}
-      {resume.map(
-        (section, index) =>
-          section.size > 0 && (
-            <section className="experience-section stack" key={sections[index]}>
-              <h3>{sections[index]}</h3>
-              {[...section].map(([root, groups]) => {
-                const role = headings.get(root);
-                return (
-                  <div className="stack" key={root}>
-                    {role &&
-                      !groups.has(root) &&
-                      renderGroup(root, root, {
-                        label: role.employer_or_context,
-                        heading: role,
-                        claims: [],
+      {children}
+      {!!data.claims.length && (
+        <details className="inset">
+          <summary>Sources, permissions and existing claims</summary>
+          {advanced || (
+            <div className="stack">
+              <div className="spread">
+                <div className="row">
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      disabled={busy}
+                      checked={onlyDrafts}
+                      onChange={(e) => filter(e.target.checked)}
+                    />
+                    Needs review ({visible.length - verified})
+                  </label>
+                  {copies.size > 0 && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        disabled={busy}
+                        checked={showCopies}
+                        onChange={(e) => toggleCopies(e.target.checked)}
+                      />
+                      Show duplicate details ({copies.size})
+                    </label>
+                  )}
+                </div>
+              </div>
+              {resume.map(
+                (section, index) =>
+                  section.size > 0 && (
+                    <section
+                      className="experience-section stack"
+                      key={sections[index]}
+                    >
+                      <h3>{sections[index]}</h3>
+                      {[...section].map(([root, groups]) => {
+                        const role = headings.get(root);
+                        return (
+                          <div className="stack" key={root}>
+                            {role &&
+                              !groups.has(root) &&
+                              renderGroup(root, root, {
+                                label: role.employer_or_context,
+                                heading: role,
+                                claims: [],
+                              })}
+                            {[...groups]
+                              .sort(
+                                ([a], [b]) =>
+                                  Number(b === root) - Number(a === root),
+                              )
+                              .map(([key, group]) =>
+                                renderGroup(
+                                  root,
+                                  key,
+                                  group,
+                                  key === root &&
+                                    role &&
+                                    group.claims.includes(role)
+                                    ? [...groups.values()].flatMap(
+                                        (g) => g.claims,
+                                      )
+                                    : group.claims,
+                                ),
+                              )}
+                          </div>
+                        );
                       })}
-                    {[...groups]
-                      .sort(
-                        ([a], [b]) => Number(b === root) - Number(a === root),
-                      )
-                      .map(([key, group]) =>
-                        renderGroup(
-                          root,
-                          key,
-                          group,
-                          key === root && role && group.claims.includes(role)
-                            ? [...groups.values()].flatMap((g) => g.claims)
-                            : group.claims,
-                        ),
-                      )}
-                  </div>
-                );
-              })}
-            </section>
-          ),
-      )}
-      {active && deletion && (
-        <DeleteClaimsDialog
-          selection={deletion}
-          cancel={() => setDeletion(null)}
-          confirm={() => {
-            setDeletion(null);
-            applyGroup(deletion.items, true);
-          }}
-        />
-      )}
-      {verified > 0 && (
-        <div className="end">
-          <button onClick={next}>
-            Go to jobs <ArrowRight size={16} />
-          </button>
-        </div>
+                    </section>
+                  ),
+              )}
+              {active && deletion && (
+                <DeleteClaimsDialog
+                  selection={deletion}
+                  cancel={() => setDeletion(null)}
+                  confirm={() => {
+                    setDeletion(null);
+                    applyGroup(deletion.items, true);
+                  }}
+                />
+              )}
+            </div>
+          )}
+        </details>
       )}
     </div>
   );
@@ -1786,7 +1259,7 @@ function Claims({
             <button
               className="secondary"
               disabled={busy || !!question}
-              onClick={() => strengthen([c])}
+              onClick={() => strengthen(c.id)}
             >
               Strengthen this {c.category}
             </button>
@@ -1800,7 +1273,7 @@ function Claims({
           </div>
         )}
         <Citations claim={c} run={run} update={update} />
-        <Limits claim={c} run={run} update={update} />
+        <Limits claims={data.claims} claim={c} run={run} update={update} />
       </div>
     );
   }
@@ -1858,8 +1331,7 @@ function Claims({
             if (
               (e.target as Element).closest("button") ||
               isHeader ||
-              (editing && bullets.includes(editing)) ||
-              (editing === null && related === first)
+              (editing && bullets.includes(editing))
             ) {
               e.preventDefault();
               (e.currentTarget.parentElement as HTMLDetailsElement).open = true;
@@ -1901,16 +1373,6 @@ function Claims({
           </button>
           {toggleActions(key)}
           <span className="resume-actions">
-            {["role", "project"].includes(first.category) &&
-              action(
-                "Add " + first.category + " detail",
-                <Plus />,
-                () => {
-                  setRelated(first);
-                  edit(null);
-                },
-                busy,
-              )}
             {visibleHeading && review(heading)}
             {drafts > 0 &&
               action(
@@ -2007,7 +1469,6 @@ function Claims({
             </form>
           )}
           {heading && metadata(heading)}
-          {editing === null && related === first && detailEditor}
           {bullets.length > 0 && (
             <ul className="resume-bullets">
               {bullets.map((c) => (
@@ -2055,28 +1516,69 @@ function Claims({
   }
 }
 
+type Panel = "skills" | "preferences" | "import";
+type Composer = { target?: string; initial?: Preview; additive: boolean };
 export function ProfilePage(props: Props) {
-  const { data, patch, run } = props;
-  const panels = ["preferences", "import", "skills"];
-  const [localStep, setStep] = useState(
-    data.claims.length
-      ? 2
-      : data.docs.length || data.profile.version > 1
-        ? 1
-        : 0,
-  );
-  const count = data.claims.filter((c) => c.verified_by_user).length;
-  const steps = ["Job Preferences", "Add Experience", "Experience & Skills"];
-  const step =
-    props.panel && panels.includes(props.panel)
-      ? panels.indexOf(props.panel)
-      : localStep;
-  const go = (i: number) => {
-    if (props.navigate) return props.navigate("/experience/" + panels[i]);
-    setStep(i);
-    window.scrollTo(0, 0);
+  const { data, patch, run, active = true, localOnly } = props;
+  const [localPanel, select] = useState<Panel>();
+  const [session, setSession] = useState(0);
+  const [hasSessions, remember] = useState(false);
+  const [local, setLocal] = useState<{ primary?: Preview }>();
+  const [request, ask] = useState<StrengthenRequest>();
+  const [composer, start] = useState<Composer>();
+  const [inProgress, setInProgress] = useState(false);
+  const hasExperience = !!(session || data.claims.length || hasSessions);
+  const panel =
+    props.panel === "preferences" ||
+    props.panel === "import" ||
+    props.panel === "skills"
+      ? props.panel
+      : (localPanel ?? (hasExperience && !inProgress ? "skills" : "import"));
+  const enabled = active && panel === "skills";
+  const [visited, visit] = useState(enabled);
+  useLayoutEffect(() => {
+    if (panel === "import" && !composer) start({ additive: hasExperience });
+  }, [panel, composer, hasExperience]);
+  useEffect(() => {
+    if (enabled) visit(true);
+  }, [enabled]);
+  // A first draft can have pending proposals before it has a single approved claim.
+  useEffect(() => {
+    if (!active || hasExperience || props.panel || localPanel || inProgress)
+      return;
+    const controller = new AbortController();
+    void api<{ state: string }[]>(
+      "/experience/sessions",
+      undefined,
+      "GET",
+      controller.signal,
+    )
+      .then((items) => {
+        if (
+          !controller.signal.aborted &&
+          items.some((s) => s.state !== "cancelled" && s.state !== "expired")
+        ) {
+          remember(true);
+          start(undefined);
+        }
+      })
+      .catch(() => {
+        /* The editor has a retryable session status panel. */
+      });
+    return () => controller.abort();
+  }, [active, hasExperience, props.panel, localPanel, inProgress]);
+  const go = (to: Panel) => {
+    if (props.navigate) props.navigate("/experience/" + to);
+    else {
+      select(to);
+      window.scrollTo(0, 0);
+    }
   };
-  const Icon = [SlidersHorizontal, FileText, BadgeCheck][step];
+  function add(target?: string, initial?: Preview) {
+    if (!inProgress) start({ target, initial, additive: true });
+    go("import");
+  }
+  const count = data.claims.filter((c) => c.verified_by_user).length;
   return (
     <div className="stack">
       <div className="hero">
@@ -2086,39 +1588,45 @@ export function ProfilePage(props: Props) {
           <h2>
             {count
               ? count + " confirmed detail" + (count === 1 ? "" : "s")
-              : "Build your profile"}
+              : hasExperience
+                ? "Review your experience"
+                : "Build your profile"}
           </h2>
           <p>
-            {count
-              ? "Keep your experience up to date for better matches."
-              : "Set your preferences, upload a resume or describe your work, then confirm your experience."}
+            {hasExperience
+              ? "Edit your master résumé and review suggestions before using them in applications."
+              : "Start with a résumé or describe your work. Set job preferences whenever you’re ready."}
           </p>
         </div>
       </div>
-      <div className="steps">
-        {steps.map((s, i) => (
+      <div className="steps experience-panels">
+        {(!hasExperience || inProgress || panel === "import") && (
           <button
-            key={s}
-            aria-current={step === i ? "step" : undefined}
-            onClick={() => go(i)}
+            aria-current={panel === "import" ? "page" : undefined}
+            onClick={() => go("import")}
           >
-            <span>
-              {[data.profile.version > 1, data.docs.length, count][i] ? (
-                <Check size={15} />
-              ) : (
-                i + 1
-              )}
-            </span>
-            {s}
+            {inProgress && panel !== "import"
+              ? "Return to draft"
+              : hasExperience
+                ? "Add experience"
+                : "Get started"}
           </button>
-        ))}
+        )}
+        <button
+          aria-current={panel === "skills" ? "page" : undefined}
+          onClick={() => go("skills")}
+        >
+          Experience &amp; Skills
+        </button>
+        <button
+          aria-current={panel === "preferences" ? "page" : undefined}
+          onClick={() => go("preferences")}
+        >
+          Job Preferences
+        </button>
       </div>
       <section className="card stack" id="profile-panel">
-        <div className="title">
-          <Icon size={21} />
-          <h2>{steps[step]}</h2>
-        </div>
-        <div hidden={step !== 0}>
+        <div hidden={panel !== "preferences"}>
           <Preferences
             docs={data.docs}
             cities={data.locations}
@@ -2129,31 +1637,94 @@ export function ProfilePage(props: Props) {
                 patch({
                   profile: await api<Profile>("/profile", payload, "PUT"),
                 });
-                go(1);
+                go(inProgress || !hasExperience ? "import" : "skills");
               })
             }
           />
         </div>
-        <div hidden={step !== 1}>
-          <Intake
-            data={data}
-            patch={patch}
-            run={run}
-            done={() => {
-              props.onExtracted?.();
-              go(2);
-            }}
-          />
+        <div hidden={panel !== "import"}>
+          {composer && (
+            <ExperienceIntake
+              key={[
+                session,
+                composer.additive,
+                composer.target,
+                composer.initial?.source_doc_id,
+              ].join(":")}
+              onProgress={setInProgress}
+              data={data}
+              patch={patch}
+              run={run}
+              active={active && panel === "import"}
+              additive={composer.additive}
+              target={composer.target}
+              initial={composer.initial}
+              cancel={() => {
+                setInProgress(false);
+                start(undefined);
+                go("skills");
+              }}
+              done={(saved, primary) => {
+                setLocal(saved ? { primary } : undefined);
+                setInProgress(false);
+                start(undefined);
+                setSession((n) => n + 1);
+                go("skills");
+                void api<Data["docs"]>("/intake/documents")
+                  .then((docs) => patch({ docs }))
+                  .catch(() => {});
+              }}
+            />
+          )}
         </div>
-        <div hidden={step !== 2}>
-          {step === 2 && props.active !== false && (
-            <MasterResume data={data} run={run} />
+        <div hidden={panel !== "skills"} className="stack">
+          {local && !inProgress && (
+            <div className="info spread">
+              <p>
+                Saved locally for review. To use Deep, check your saved source
+                and reselect supporting files.{" "}
+                {localOnly && "Connect a provider in model setup first."}
+              </p>
+              {!localOnly && (
+                <button
+                  className="secondary"
+                  onClick={() => add(undefined, local.primary)}
+                >
+                  Continue with Deep
+                </button>
+              )}
+            </div>
           )}
           <Claims
             {...props}
-            addMore={() => go(1)}
-            active={props.active !== false && step === 2}
-          />
+            active={enabled}
+            request={request}
+            strengthen={(id) => ask({ id })}
+            finish={() => ask(undefined)}
+          >
+            {(enabled || visited) && (
+              <MasterEditor
+                key={session}
+                localOnly={localOnly}
+                data={data}
+                patch={patch}
+                run={run}
+                active={enabled}
+                onAdd={add}
+                onStrengthen={(id) => {
+                  if (!request) ask({ id });
+                }}
+              />
+            )}
+          </Claims>
+          {!localOnly && <MasterResume active={enabled} run={run} />}
+          {!localOnly && count > 0 && (
+            <div className="end">
+              <button className="secondary" onClick={props.next}>
+                Go to jobs <ArrowRight size={16} />
+              </button>
+            </div>
+          )}
         </div>
       </section>
     </div>

@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.db.models import CandidateProfile, Job, ProfileClaim, ResumeVariant, User
 from app.resume.composition import admissible
 from app.resume.writing import Suggestion
-from tests.test_drafting import bullet, outline, verdict, warm
+from tests.test_drafting import bullet, verdict
 from tests.test_experience_variants import record
 from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as setup
@@ -20,7 +20,6 @@ async def test_private_loss_trace_has_usage_and_no_rejected_prose(setup):
     invalid = "Invented this private metric of 98%."
     route.mock(
         side_effect=[
-            outline("real"),
             completion(
                 lines=[bullet(invalid), bullet("used Rust.", "different")],
                 follow_ups=[
@@ -40,11 +39,11 @@ async def test_private_loss_trace_has_usage_and_no_rejected_prose(setup):
     assert report["question_focus"] == {"validation": "testing"}
     assert audit["unapproved"] == 1 and audit["restricted"] == 1
     assert set(audit["inputs"]) == {"posting", "pool", "settings"}
-    assert not audit["master_reused"] and route.call_count == 3
+    assert audit["master_reused"] and audit["unclassified"] == 0
+    assert audit["totals"]["attempts"] == route.call_count == 2
     assert {name: call["prompt_version"] for name, call in audit["passes"].items()} == {
-        "master": "v2",
-        "writer": "v12",
-        "reviewer": "v5",
+        "writer": "v13",
+        "reviewer": "v6",
     }
     assert all(p["input_tokens"] == 600 and p["attempts"] == 1 for p in audit["passes"].values())
     assert set(audit["paper_points"]) == {"Letter", "A4"}
@@ -67,7 +66,6 @@ async def test_posting_changed_before_save_discards_attempt(setup, test_env):
             row.description_plain = "Maintain new reports"
         return completion(lines=[bullet(ORIGINAL)])
 
-    await warm(client, route)
     route.mock(side_effect=replace)
     response = await client.post(job + "/tailor")
     assert response.status_code == 409 and "changed" in response.text
@@ -85,7 +83,6 @@ async def test_verified_intro_keeps_achievement_in_its_project_on_replay(setup, 
     async with factory.begin() as db:
         for fact in facts.values():
             db.add(ProfileClaim(**fact, user_id=user.id, verified_by_user=True, provenance="owner"))
-    await warm(client, route)
     intro = dict(
         kind="summary", source_ids=["a"], text="Engineer with experience building services."
     )
@@ -164,7 +161,6 @@ async def test_reviewer_veto_cannot_reenter_through_local_polish(setup, test_env
     async with factory.begin() as db:
         claim = await db.get(ProfileClaim, "real")
         claim.claim_text = "Conducted a review of payment APIs."
-    await warm(client, route)
     edit = bullet("Reviewed payment APIs.")
     route.mock(side_effect=[completion(lines=[edit]), verdict("unsupported")])
     export = (await client.post(job + "/tailor")).raise_for_status().json()
@@ -208,7 +204,6 @@ async def test_changed_inputs_stop_before_the_next_request(setup, test_env, chan
             return completion(invalid="trigger repair")
         return completion(lines=[bullet()])
 
-    await warm(client, route)
     route.mock(side_effect=replace)
     response = await client.post(job + "/tailor")
     assert response.status_code == 409 and "changed" in response.text
@@ -232,7 +227,6 @@ async def add_result(test_env, title):
 async def test_veto_covers_equivalent_edits_and_derived_summary(setup, test_env, stop, with_intro):
     client, _, job, route, _ = setup
     await add_result(test_env, "Portal")
-    await warm(client, route)
     edit = bullet("Reduced API latency by 25%" + stop, "a")
     other = bullet("Reviewed payment APIs.", "b")
     lines = [edit, other]
@@ -266,7 +260,6 @@ async def test_qualified_result_stays_in_context_in_preview_and_export(setup, te
     client, _, job, route, _ = setup
     await add_result(test_env, title)
     intro = dict(kind="summary", source_ids=["a"], text="Engineer who reduced API latency by 25%.")
-    await warm(client, route)
     lines = [
         intro,
         bullet("Achieved a 25% reduction in API latency.", "a"),

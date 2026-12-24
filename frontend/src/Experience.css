@@ -249,3 +249,27 @@
     min-height: 2.4rem;
   }
 }
+
+.steps.experience-panels {
+  grid-template-columns: repeat(auto-fit, minmax(min(8rem, 30%), 1fr));
+}
+.experience-panels button,
+.experience-intake button {
+  white-space: normal;
+}
+.experience-intake {
+  overflow-wrap: anywhere;
+  scroll-margin-top: 6rem;
+}
+.experience-intake > fieldset {
+  min-inline-size: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.experience-intake pre {
+  max-height: 22rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+}

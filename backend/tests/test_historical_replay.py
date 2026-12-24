@@ -19,7 +19,8 @@ from tests.conftest import _make_client_for_user
 SNAPSHOT = json.loads((Path(__file__).parent / "fixtures/historical_replay.json").read_text())
 IDS = ["api", "tests", "latency", "languages", "data"]
 CONTACT = "00000000-0000-4000-8000-000000000001"
-FINGERPRINTED = {"v9", "v10", "v11"}
+FINGERPRINTED = {"v9", "v10", "v11", "v12"}
+LAST_ARCHIVED_VERSION = 12
 SHORT = [
     dict(kind="bullet", source_ids=["api"], text="Developed a payment service."),
     dict(kind="bullet", source_ids=["tests"], text="Added tests."),
@@ -50,6 +51,7 @@ CASES = {
     "v9": ("moved", [MERGE, INTRO, SKILLS], [0], [0, 1, 2]),
     "v10": ("draft", [DRAFT, SKILLS], [0, 1], [0, 1]),
     "v11": ("draft", [DRAFT, SKILLS], [0, 1], [0, 1]),
+    "v12": ("draft", [DRAFT, SKILLS], [0, 1], [0, 1]),
 }
 
 
@@ -124,13 +126,15 @@ async def archive(test_env, monkeypatch):
             fields = {k: v for k, v in source.items() if k != "updated_at"}
             db.add(ProfileClaim(**fields, user_id=user.id, verified_by_user=True))
         await db.flush()
-        for number in range(1, 12):
+        for number in range(1, LAST_ARCHIVED_VERSION + 1):
             db.add(saved_export(f"v{number}", number, user.id, job.id))
 
     async with _make_client_for_user(factory, user, settings) as client:
         history = f"/api/jobs/{job.id}/variants"
         entries = (await client.get(history)).raise_for_status().json()
-        assert [e["prompt_version"] for e in entries] == [f"v{n}" for n in range(11, 0, -1)]
+        assert [e["prompt_version"] for e in entries] == [
+            f"v{n}" for n in range(LAST_ARCHIVED_VERSION, 0, -1)
+        ]
         paths = {e["prompt_version"]: "/api/variants/" + e["id"] for e in entries}
         yield client, paths, history
     provider.assert_not_called()
@@ -163,7 +167,7 @@ async def test_open_replay_revert_and_restore(archive, version):
     assert saved["evidence_status"] == ("current" if version in FINGERPRINTED else "unknown")
 
     for number, (approved, expected) in enumerate(
-        [(active, page), ([], "original"), (active, page)], start=12
+        [(active, page), ([], "original"), (active, page)], start=LAST_ARCHIVED_VERSION + 1
     ):
         revision = await revise(client, path, selection(approved))
         assert revision["version_num"] == number
@@ -203,14 +207,14 @@ async def test_v9_summary_needs_another_bullet_under_the_heading(archive):
     assert "- Reduced request latency by 40%." in alone["rendered_markdown"]
 
 
-@pytest.mark.parametrize("version", ["v7", "v9", "v10", "v11"])
+@pytest.mark.parametrize("version", ["v7", "v9", "v10", "v11", "v12"])
 async def test_cannot_keep_combination_without_folded_source(archive, version):
     client, paths, _ = archive
     body = selection([0], ["api", "latency"])
     assert (await client.post(paths[version] + "/render", json=body)).status_code == 409
 
 
-@pytest.mark.parametrize("version", ["v10", "v11"])
+@pytest.mark.parametrize("version", ["v10", "v11", "v12"])
 @pytest.mark.parametrize("change", ["missing_review", "unsupported_skill"])
 async def test_draft_needs_both_review_and_local_support(archive, test_env, version, change):
     client, paths, _ = archive
@@ -246,6 +250,8 @@ async def test_contact_can_be_omitted_and_restored_independently_of_default(arch
         ("v10", "wording"),
         ("v11", "revision"),
         ("v11", "withdraw"),
+        ("v12", "revision"),
+        ("v12", "withdraw"),
     ],
 )
 async def test_stale_history_remains_downloadable_but_cannot_be_resaved(
@@ -272,7 +278,7 @@ async def test_stale_history_remains_downloadable_but_cannot_be_resaved(
     assert_downloads(stale, CASES[version][0])
     body = selection(CASES[version][3])
     assert (await client.post(path + "/render", json=body)).status_code == 409
-    assert len((await client.get(history)).json()) == 11
+    assert len((await client.get(history)).json()) == LAST_ARCHIVED_VERSION
 
 
 async def test_pre_v4_exports_are_read_only(archive):
@@ -285,4 +291,4 @@ async def test_pre_v4_exports_are_read_only(archive):
         response = await client.post(path + "/render", json=selection([]))
         assert response.status_code == 409
         assert "Build a new resume" in response.json()["detail"]
-    assert len((await client.get(history)).json()) == 11
+    assert len((await client.get(history)).json()) == LAST_ARCHIVED_VERSION

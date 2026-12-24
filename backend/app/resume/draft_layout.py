@@ -47,7 +47,7 @@ class Cuts(Contract):
 
 
 def _unique_duties(description, display):
-    """Match only the trimmed posting against the visible, post-review bullets."""
+    """Match the full scrubbed posting against the visible, post-review bullets."""
     # Don't reuse or change the private plan, which can include extraction hints,
     # aliases and annotations from before verification.
     visible = {key: row.copy() for key, row in display.items()}

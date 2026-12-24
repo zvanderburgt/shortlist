@@ -22,12 +22,14 @@ from app.api.device import router as device_router
 from app.api.digests import local_router as local_digests
 from app.api.digests import router as digests_router
 from app.api.discovery_coverage import router as discovery_coverage_router
+from app.api.editor import router as editor_router
 from app.api.intake import Extractions
 from app.api.intake import router as intake_router
 from app.api.jobs import router as jobs_router
 from app.api.master import router as master_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
+from app.api.sessions import router as experience_router
 from app.api.sources import local_router as local_sources
 from app.api.sources import router as sources_router
 from app.api.support import router as support_router
@@ -167,19 +169,25 @@ def create_app() -> FastAPI:
     application.state.signin = SignIn()
     application.include_router(chatgpt_router)
     application.include_router(connection_router)
-    # Only authenticated discovery reads remain available during provider setup.
-    for local in (local_sources, local_digests, discovery_coverage_router):
-        application.include_router(local, dependencies=[Depends(get_current_user)])
-    for router in (
+    # Local experience tools are usable during setup. Deep operations check configured separately.
+    for local in (
+        local_sources,
+        local_digests,
+        discovery_coverage_router,
+        editor_router,
+        experience_router,
+        claims_router,
+        profile_router,
+        support_router,
         intake_router,
         uploads_router,
-        support_router,
+    ):
+        application.include_router(local, dependencies=[Depends(get_current_user)])
+    for router in (
         jobs_router,
         master_router,
-        profile_router,
         sources_router,
         digests_router,
-        claims_router,
         ops_router,
         variants_router,
     ):

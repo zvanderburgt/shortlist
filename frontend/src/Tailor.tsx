@@ -236,7 +236,7 @@ export function Tailor({
       : null;
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const saved = variant?.tailoring_plan_json?.selected_claim_ids ?? [];
-  const contacts = data.docs.filter((d) => d.confirmed_at && d.has_contact);
+  const contacts = data.docs.filter((d) => d.has_contact);
   const availableContact = (id?: string | null) =>
     contacts.some((d) => d.source_doc_id === id) ? id! : "";
   const activeContact = availableContact(contact);
@@ -539,9 +539,20 @@ export function Tailor({
                 · {generation.page_excluded} excluded for space
               </p>
               <p>
-                {generation.mode === "draft"
-                  ? `Full draft used ${generation.master_chars} characters of approved material, including project stacks for context. The job description went from ${generation.job_chars} to ${generation.brief_chars} characters. Education is handled locally.`
-                  : "Education and project stacks are attached locally. Shortlist can restore matching roles and skills."}{" "}
+                {generation.mode === "draft" ? (
+                  <>
+                    Full draft used {generation.master_chars} characters of
+                    approved material, including project stacks for context.{" "}
+                    {generation.job_chars != null &&
+                      generation.brief_chars != null &&
+                      (generation.job_chars === generation.brief_chars
+                        ? `Deep received the full job description after privacy checks (${generation.job_chars} characters). `
+                        : `Deep received ${generation.brief_chars} of ${generation.job_chars} job description characters. `)}
+                    Education is handled locally.
+                  </>
+                ) : (
+                  "Education and project stacks are attached locally. Shortlist can restore matching roles and skills."
+                )}{" "}
                 See Review selection for individual omissions.
               </p>
               {generation.mode !== "draft" && (

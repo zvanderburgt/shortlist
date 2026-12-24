@@ -689,12 +689,14 @@ function initialEntries(initial: ConnectionInfo) {
 
 export function Connection({
   browse,
+  experience,
   initial,
   done,
   cancel,
   lock,
 }: {
   browse?: () => void;
+  experience?: () => void;
   initial: ConnectionInfo;
   done: () => void;
   cancel?: () => void;
@@ -908,6 +910,11 @@ export function Connection({
           </p>
         </div>
         {initial.problem && <div className="info">{initial.problem}</div>}
+        {experience && (
+          <button className="secondary" type="button" onClick={experience}>
+            Open Experience without a provider
+          </button>
+        )}
         {browse && (
           <button className="secondary" type="button" onClick={browse}>
             Browse stored jobs and reports

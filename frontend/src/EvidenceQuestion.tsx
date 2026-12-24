@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { api, Claim, EvidenceUse, Run } from "./api";
+import { api, Claim, date, EvidenceUse, Run } from "./api";
 
 const prompts: Record<string, string> = {
   ownership:
@@ -51,12 +51,20 @@ export function topics(scope: Claim, claims: Claim[], roles: string[]) {
     priority.splice(2, 0, "on_call");
   const covered: Record<string, RegExp> = {
     ownership: /\b(led|owned|assisted|sole|solo|co-designed)\b/i,
-    scale: /\d+\s*(%|users|customers|patients|accounts|clients|requests)/i,
+    scale:
+      /\d+\s*(%|users|customers|patients|accounts|clients|requests|vendors?|files?|queues?|items?)/i,
     validation: /\b(tested|verified|audited|tests)\b/i,
     on_call: /on[- ]call/i,
   };
-  return priority
-    .filter((t) => !answered(scope, t, claims) && !covered[t]?.test(work))
+  const reopened = (scope.experience?.answer_history ?? [])
+    .map((answer) => answer.topic)
+    .reverse();
+  return [...new Set([...reopened, ...priority])]
+    .filter(
+      (t) =>
+        !answered(scope, t, claims) &&
+        (reopened.includes(t) || !covered[t]?.test(work)),
+    )
     .slice(0, 3);
 }
 
@@ -258,7 +266,13 @@ export function EvidenceQuestion({
               disabled={!answer.trim()}
               onClick={() => save(mode === "deny" ? "denied" : "answered")}
             >
-              {mode === "deny" ? "Save exclusion" : "Confirm facts"}
+              {mode === "deny"
+                ? "Save exclusion"
+                : use === "private"
+                  ? "Save privately"
+                  : use === "resume"
+                    ? "Confirm for résumés"
+                    : "Confirm facts"}
             </button>
             <button
               className="secondary"
@@ -277,7 +291,41 @@ export function EvidenceQuestion({
   );
 }
 
-export function Limits({ claim, run, update }: Actions & { claim: Claim }) {
+export function Limits({
+  claim,
+  claims,
+  run,
+  update,
+}: Actions & { claim: Claim; claims: Claim[] }) {
+  const [reopening, reopen] = useState<string>();
+  const history = claim.experience?.answer_history ?? [];
+  function facts(ids?: string[]) {
+    const rows = claims.filter((c) => ids?.includes(c.id));
+    return rows.length ? (
+      <ul>
+        {rows.map((c) => (
+          <li key={c.id}>{c.claim_text}</li>
+        ))}
+      </ul>
+    ) : null;
+  }
+  function reset(topic: string, supersede: boolean) {
+    save("Reopening question", async () => {
+      update(
+        await api<Claim[]>(
+          "/claims/" + claim.id + "/answers",
+          { topic, state: "reset", supersede, updated_at: claim.updated_at },
+          "PUT",
+        ),
+      );
+      reopen(undefined);
+      setNotice(
+        supersede
+          ? "Question reopened. Previous facts retired from future use."
+          : "Question reopened. Existing facts are unchanged.",
+      );
+    });
+  }
   const [use, setUse] = useState<EvidenceUse>(
     claim.experience?.use ?? "resume",
   );
@@ -326,29 +374,62 @@ export function Limits({ claim, run, update }: Actions & { claim: Claim }) {
       </summary>
       <fieldset className="stack evidence-question" disabled={busy}>
         {Object.entries(claim.experience?.answers ?? {}).map(([topic, a]) => (
-          <div key={topic} className="spread">
-            <span>
+          <div key={topic}>
+            <p>
               {prompts[topic]} · {a.state} {a.phrase}
-            </span>
-            <button
-              className="secondary"
-              onClick={() =>
-                save("Reopening question", async () => {
-                  update(
-                    await api<Claim[]>(
-                      `/claims/${claim.id}/answers`,
-                      { topic, state: "reset", updated_at: claim.updated_at },
-                      "PUT",
-                    ),
-                  );
-                  setNotice("Question reopened. Existing facts are unchanged.");
-                })
-              }
-            >
-              Reopen
-            </button>
+            </p>
+            {facts(a.ids)}
+            {reopening === topic ? (
+              <>
+                <p>
+                  Should the next answer replace the previous one? Replacing
+                  retires the facts above immediately. Saved applications stay
+                  unchanged and may need review.
+                </p>
+                <div className="row">
+                  <button className="ghost" onClick={() => reopen(undefined)}>
+                    Cancel
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() => reset(topic, false)}
+                  >
+                    Keep previous facts
+                  </button>
+                  <button
+                    className="secondary danger-text"
+                    onClick={() => reset(topic, true)}
+                  >
+                    Replace previous facts
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button
+                className="secondary"
+                onClick={() =>
+                  a.ids?.length ? reopen(topic) : reset(topic, false)
+                }
+              >
+                Reopen
+              </button>
+            )}
           </div>
         ))}
+        {!!history.length && (
+          <details>
+            <summary>Answer history ({history.length})</summary>
+            {history.map((a, index) => (
+              <div key={index}>
+                <p>
+                  {prompts[a.topic]} · {a.state} {a.phrase} ·{" "}
+                  {a.supersede ? "Replaced" : "Reopened"} · {date(a.at)}
+                </p>
+                {facts(a.ids)}
+              </div>
+            ))}
+          </details>
+        )}
         <Usage value={use} change={setUse} />
         <label>
           Do not use matching details · one phrase per line

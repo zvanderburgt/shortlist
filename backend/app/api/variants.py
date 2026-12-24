@@ -24,6 +24,7 @@ from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
 from app.prompts.loader import load_prompt
 from app.resume import (
+    documents,
     dossier,
     draft_layout,
     drafting,
@@ -34,7 +35,6 @@ from app.resume import (
     responsibilities,
     revisions,
 )
-from app.resume import master as masters
 from app.resume.assembly import (
     PRINT_LIMIT,
     Revision,
@@ -184,7 +184,13 @@ async def save_export(
     ):
         raise HTTPException(409, "Provider settings changed. Build the resume again.")
     if audit and audit["inputs"] != generation.inputs(
-        job_data, job.extracted_json or {}, current, aliases, version, contacts.get(contact)
+        job_data,
+        job.extracted_json or {},
+        current,
+        aliases,
+        version,
+        contacts.get(contact),
+        await documents.guidance(db, uid, current),
     ):
         raise HTTPException(409, "Job or evidence changed. Build the resume again.")
     if plan is None:
@@ -200,6 +206,7 @@ async def save_export(
             row.pop("_criteria", None)
             row.pop("demonstrations", None)
     wording = []
+    assertions = []
     accepted = []
     summary = None
     initial = sent_ids is not None
@@ -223,7 +230,9 @@ async def save_export(
         if targets & occupied or not keys <= unchanged:
             continue
         checked = suggestion in reviewed
-        if full_draft:
+        if prompt_version == "v13":
+            valid = checked and grounding.current(suggestion, current)
+        elif full_draft:
             valid = checked and grounding.safe(suggestion, current)
         elif (
             not initial
@@ -242,7 +251,9 @@ async def save_export(
             verified.append(len(wording))
         if not initial and index in approved and keys <= set(selected):
             accepted.append(len(wording))
-        wording.append(suggestion.model_dump())
+        wording.append(suggestion.model_dump(include={"kind", "text", "source_ids"}))
+        if prompt_version == "v13":
+            assertions.append([span.model_dump() for span in suggestion.assertions])
     if len(accepted) != len(approved):
         raise HTTPException(
             409, "Wording or supporting evidence changed. Review the selection again."
@@ -353,6 +364,7 @@ async def save_export(
                 "responsibilities": responsibilities.report(plan, current, output, summary),
                 "choices": list(current.values()),
                 "suggestions": wording,
+                "assertions": assertions,
                 "reviewed_indices": verified,
                 "rejected_suggestions": (
                     diagnostics["proposed"] + diagnostics["local"] if initial else len(suggestions)
@@ -418,8 +430,10 @@ async def tailor(
     requirements = job.extracted_json or {}
     plan = plan_for(job_data["description_plain"], requirements, rows, aliases, names, banned)
     header = ContactHeaderSchema.model_validate(contacts.get(default, {}))
-    _, sent_ids = dossier.master(rows)
-    brief = dossier.trim_job(job_data)
+    master, sent_ids = dossier.master(rows)
+    guidance = await documents.guidance(db, uid, rows)
+    master += guidance
+    job_json = safe_json(job_data)
     if not any(section(rows[k]) == "experience" for k in sent_ids):
         raise HTTPException(
             409,
@@ -430,7 +444,7 @@ async def tailor(
     # Snapshot values, not ORM objects refreshed in place during consent checks.
     permissions = authorization(rows, memory, names, banned)
     frozen = generation.inputs(
-        job_data, requirements, rows, aliases, profile_version, contacts.get(default)
+        job_data, requirements, rows, aliases, profile_version, contacts.get(default), guidance
     )
 
     # Compare the saved connection only in memory, never in an export or log.
@@ -470,6 +484,7 @@ async def tailor(
                 skills_now,
                 version,
                 headers.get(preferred),
+                await documents.guidance(db, uid, current),
             )
             == frozen
             and all(current[k]["originals"] == rows[k]["originals"] for k in rows)
@@ -478,16 +493,11 @@ async def tailor(
         return valid
 
     client.attempt_ids = []
-    ready = await masters.refresh(db, user, settings, client, rows)
-    if ready is None:
-        raise HTTPException(409, "Confirm experience in your selected sources before building.")
-    master, sent_ids, master_usage = ready
-    unclassified = await masters.unclassified_count(db, uid, rows, settings)
     if not await still_allowed():
         raise HTTPException(409, "Job or evidence changed. Build the resume again.")
     prompt = load_prompt("tailor_resume", WRITER_VERSION)
     messages = prompt.render_messages(
-        job=safe_json(brief), master=master, budget=drafting.budget(rows, header)
+        job=job_json, master=master, budget=drafting.budget(rows, header)
     )
     try:
         result = await client.complete_structured(
@@ -508,14 +518,14 @@ async def tailor(
         "passes": {"writer": generation.usage(result, prompt)},
         "mode": "draft",
         "master_chars": len(master),
-        "unclassified": unclassified,
+        # Job builds read the local snapshot and never start a master refresh.
+        "master_reused": True,
+        "unclassified": 0,
         "job_chars": len(job_data["description_plain"]),
-        "brief_chars": len(brief["description_plain"]),
+        # Older clients compare these counts to show how much text was sent.
+        "brief_chars": len(job_data["description_plain"]),
     }
     try:
-        audit["master_reused"] = master_usage is None
-        if master_usage:
-            audit["passes"] = {"master": master_usage, **audit["passes"]}
         ids, page, edits = drafting.prepare(
             result.parsed,
             rows,
@@ -532,7 +542,7 @@ async def tailor(
             uid=uid,
             model=model,
             still_allowed=still_allowed,
-            job_json=safe_json(brief),
+            job_json=job_json,
             page=page,
             edits=edits,
             rows=rows,
@@ -547,7 +557,7 @@ async def tailor(
             uid=uid,
             model=model,
             still_allowed=still_allowed,
-            job_json=safe_json(brief),
+            job_json=job_json,
             audit=audit,
         )
     except ValueError as exc:
@@ -643,7 +653,18 @@ async def export_variant(
     version = previous.tailoring_plan_json.get("prompt_version")
     if version not in EDITABLE_VERSIONS:
         raise HTTPException(409, "Build a new resume to edit this selection.")
-    rows = {r["id"]: r for r in previous.validation_report_json["choices"]}
+    report = previous.validation_report_json
+    rows = {r["id"]: r for r in report["choices"]}
+    try:
+        suggestions = [
+            drafting.Line.model_validate(dict(item, assertions=report["assertions"][i]))
+            if version == "v13"
+            else Suggestion.model_validate(item)
+            for i, item in enumerate(report.get("suggestions", []))
+        ]
+        reviewed = [suggestions[i] for i in report.get("reviewed_indices", [])]
+    except (ValueError, IndexError, KeyError, TypeError) as exc:
+        raise HTTPException(409, "Incomplete wording evidence. Build again.") from exc
     return await save_export(
         db,
         user.id,
@@ -654,10 +675,7 @@ async def export_variant(
         previous.prompt_hash,
         str(previous.id),
         version,
-        suggestions=[
-            Suggestion.model_validate(s)
-            for s in previous.validation_report_json.get("suggestions", [])
-        ],
+        suggestions=suggestions,
         follow_ups=[
             FollowUp.model_validate(q)
             for q in previous.validation_report_json.get("follow_ups", [])
@@ -665,8 +683,5 @@ async def export_variant(
         approved=body.approved_suggestions,
         question_focus=previous.validation_report_json.get("question_focus"),
         summary_source=previous.validation_report_json.get("summary_source"),
-        reviewed=[
-            Suggestion.model_validate(previous.validation_report_json["suggestions"][i])
-            for i in previous.validation_report_json.get("reviewed_indices", [])
-        ],
+        reviewed=reviewed,
     )

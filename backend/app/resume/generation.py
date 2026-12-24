@@ -41,11 +41,13 @@ async def totals(db, uid, attempts):
     }
 
 
-def inputs(job, requirements, rows, aliases, profile, contact):
+def inputs(job, requirements, rows, aliases, profile, contact, guidance):
     """Bind a run to the exact eligible pool, not just its selected rows."""
     return {
         "posting": fingerprint([job, requirements]),
-        "pool": fingerprint(sorted((k, row["evidence_revision"]) for k, row in rows.items())),
+        "pool": fingerprint(
+            [sorted((k, row["evidence_revision"]) for k, row in rows.items()), guidance]
+        ),
         "settings": fingerprint([aliases, profile, contact]),
     }
 

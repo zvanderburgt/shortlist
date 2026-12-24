@@ -14,7 +14,8 @@ PLACEHOLDER_POSTAL_CODE = "[REDACTED_POSTAL_CODE]"
 PLACEHOLDER_URL = "[REDACTED_URL]"
 
 _EMAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})(?![A-Za-z0-9.\-])"
+    r"(?<![A-Za-z0-9._%+\-])([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})"
+    r"(?![A-Za-z0-9\-]|\.[A-Za-z0-9\-])"  # Allow a sentence-ending period.
 )
 
 _URL_SCHEME_RE = re.compile(r"(?i)\bhttps?://[^\s<>()\[\]\"'`,;]+")

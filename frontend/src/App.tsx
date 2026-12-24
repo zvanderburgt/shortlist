@@ -132,6 +132,8 @@ function LocalDiscovery({
 export function App() {
   const { health, refresh } = useHealth();
   const [local, readLocal] = useState(false);
+  const [localProfile, setLocalProfile] =
+    useState<Pick<Data, "profile" | "docs" | "claims" | "locations">>();
   const [setup, setSetup] = useState<ConnectionInfo>();
   const [data, setData] = useState<Data & { connection: ConnectionInfo }>();
   const [locked, setLocked] = useState(false),
@@ -148,7 +150,7 @@ export function App() {
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
   const [job, setJob] = useState("");
   const [draftJobs, setDraftJobs] = useState<string[]>([]);
-  const { buildResume, building, updating, built, setBuilt } = useResumeBuild(
+  const { buildResume, building, built, setBuilt } = useResumeBuild(
     view === "Tailor" && !setup ? selectedJob : undefined,
     navigate,
     draftJobs,
@@ -169,11 +171,7 @@ export function App() {
   const [pending, setPending] = useState<Record<string, string>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
   const working =
-    page === "Shortlist" && building
-      ? updating
-        ? "Updating master résumé"
-        : "Building resume"
-      : pending[page];
+    page === "Shortlist" && building ? "Building resume" : pending[page];
   const [experienceReady, setExperienceReady] = useState(false);
   useEffect(() => {
     if (base === "/experience/skills") setExperienceReady(false);
@@ -190,6 +188,7 @@ export function App() {
   }
   function lock() {
     readLocal(false);
+    setLocalProfile(undefined);
     unlock("");
     setSetup(undefined);
     setLocked(true);
@@ -321,10 +320,74 @@ export function App() {
       : undefined;
   if (setup && local && !data)
     return <LocalDiscovery back={() => readLocal(false)} lock={signOut} />;
+  if (setup && localProfile && !data) {
+    return (
+      <main className="workspace stack">
+        <div className="spread">
+          <Brand />
+          <div className="row">
+            <button
+              className="secondary"
+              disabled={!!busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Return to model setup? Unsaved edits and unsubmitted supporting files will be discarded.",
+                  )
+                ) {
+                  setLocalProfile(undefined);
+                  setError("");
+                }
+              }}
+            >
+              Back to model setup
+            </button>
+            {signOut && (
+              <button className="ghost" onClick={signOut}>
+                Lock
+              </button>
+            )}
+          </div>
+        </div>
+        <h1>Experience</h1>
+        <p className="info">
+          Working locally in Shortlist. Connect a provider to draft with Deep.
+        </p>
+        {error && <p role="alert">{error}</p>}
+        {busy && <p role="status">{busy}…</p>}
+        <fieldset disabled={!!busy}>
+          <ProfilePage
+            data={localProfile}
+            localOnly
+            patch={(changes) =>
+              setLocalProfile(
+                (current) => current && { ...current, ...changes },
+              )
+            }
+            run={(label, fn) => execute(label, fn)}
+            next={() => setLocalProfile(undefined)}
+          />
+        </fieldset>
+      </main>
+    );
+  }
+  function openLocalProfile() {
+    if (busy) return;
+    void execute("Opening Experience", async () => {
+      const [profile, claims, docs, locations] = await Promise.all([
+        api<Data["profile"]>("/profile"),
+        api<Data["claims"]>("/claims"),
+        api<Data["docs"]>("/intake/documents"),
+        api<string[]>("/profile/locations"),
+      ]);
+      setLocalProfile({ profile, claims, docs, locations });
+    });
+  }
   const connectionPanel = setup && (
     <Connection
       initial={setup}
       browse={data ? undefined : () => readLocal(true)}
+      experience={data ? undefined : openLocalProfile}
       lock={lock}
       cancel={data ? () => setSetup(undefined) : undefined}
       done={() => {
@@ -333,7 +396,18 @@ export function App() {
       }}
     />
   );
-  if (connectionPanel && !data) return connectionPanel;
+  if (connectionPanel && !data)
+    return (
+      <>
+        {error && (
+          <p className="warning" role="alert">
+            {error}
+          </p>
+        )}
+        {busy && <p role="status">{busy}…</p>}
+        {connectionPanel}
+      </>
+    );
   if (!data)
     return (
       <main className="gate">
@@ -559,7 +633,6 @@ export function App() {
               {(page === "Experience" || last.experience) && (
                 <ProfilePage
                   active={page === "Experience" && !setup}
-                  onExtracted={() => setExperienceReady(true)}
                   panel={
                     page === "Experience"
                       ? panel

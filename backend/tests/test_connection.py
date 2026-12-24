@@ -42,9 +42,9 @@ def response(data):
 async def test_setup(workspace, test_env, caplog):
     new, cfg = workspace
     async with new() as client, respx.mock(assert_all_called=False) as router:
-        for path in ("me", "healthz", "connection"):
+        for path in ("me", "healthz", "connection", "claims", "profile", "experience/workspace"):
             assert (await client.get("/api/" + path)).status_code == 200
-        for path in ("profile", "claims", "jobs", "ops/llm-usage"):
+        for path in ("jobs", "ops/llm-usage"):
             assert (await client.get("/api/" + path)).status_code == 428
         for change in [
             {"consent": False},
@@ -96,7 +96,8 @@ async def test_setup(workspace, test_env, caplog):
     cfg.provider_key_dir = cfg.provider_key_dir / "missing"
     async with new() as client:
         assert not (await client.get("/api/connection")).json()["ready"]
-        assert (await client.get("/api/profile")).status_code == 428
+        assert (await client.get("/api/profile")).status_code == 200
+        assert (await client.get("/api/jobs")).status_code == 428
 
 
 async def test_unlimited_caps_persist_and_count_usage(workspace):
@@ -174,7 +175,8 @@ async def test_provider_rejection_requires_reconnect(workspace):
         )
         assert job.status_code == 428
         assert not (await client.get("/api/connection")).json()["ready"]
-        assert (await client.get("/api/profile")).status_code == 428
+        assert (await client.get("/api/profile")).status_code == 200
+        assert (await client.get("/api/jobs")).status_code == 428
         assert (await client.post("/api/connection", json=BODY)).status_code == 200
         assert (await client.get("/api/profile")).status_code == 200
 

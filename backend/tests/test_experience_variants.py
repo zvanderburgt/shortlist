@@ -121,7 +121,7 @@ def test_bound_project_evidence_and_chronology():
 
 
 async def test_candidates_beyond_matches_and_parent_recheck(setup, test_env):
-    from tests.test_drafting import bullet, outline
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
@@ -138,15 +138,10 @@ async def test_candidates_beyond_matches_and_parent_recheck(setup, test_env):
         doc = await db.scalar(select(SourceDocument))
         doc.constraints_json = {"banned_facts": ["Rust"]}
         await db.commit()
-    route.mock(
-        side_effect=[
-            outline("a"),
-            completion(lines=[bullet(claims["a"]["claim_text"], "a")]),
-        ]
-    )
+    route.mock(return_value=completion(lines=[bullet(claims["a"]["claim_text"], "a")]))
     response = await client.post(job + "/tailor")
     assert response.status_code == 201, response.text
-    assert route.call_count == 2
+    assert route.call_count == 1
     for call in route.calls:
         message = json.loads(call.request.content)["messages"][1]["content"]
         assert sorted(re.findall(r"^- \[([^\]]+)\] ", message, re.MULTILINE)) == ["a", "real"]
@@ -165,12 +160,12 @@ async def test_candidates_beyond_matches_and_parent_recheck(setup, test_env):
         role.verified_by_user = False
         await db.commit()
     assert (await client.post(url, json=body)).status_code == 409
-    assert route.call_count == 2
+    assert route.call_count == 1
 
 
 async def test_master_and_separate_skills_only_verified_source_lines(setup):
     from tests.test_career_record import MASTER, extract
-    from tests.test_drafting import bullet, outline
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     master = await extract(client, MASTER)
@@ -196,10 +191,10 @@ async def test_master_and_separate_skills_only_verified_source_lines(setup):
     work = bullet(master[2]["claim_text"], master[2]["id"])
     skill = bullet(skills[0]["claim_text"], skills[0]["id"])
     route.reset()
-    route.mock(side_effect=[outline(master[2]["id"]), completion(lines=[work, skill])])
+    route.mock(return_value=completion(lines=[work, skill]))
     result = await client.post(job + "/tailor")
     assert result.status_code == 201, result.text
-    assert route.call_count == 2
+    assert route.call_count == 1
     for call in route.calls:
         sent = json.loads(call.request.content)["messages"][1]["content"]
         for phrase in (
@@ -232,11 +227,11 @@ async def test_master_and_separate_skills_only_verified_source_lines(setup):
     assert manual.is_success, manual.text
     for key in ("rendered_html", "rendered_markdown"):
         assert "Stack: Python" in manual.json()[key]
-    assert route.call_count == 2
+    assert route.call_count == 1
     invalid = bullet(skills[1]["claim_text"], skills[1]["id"])
     route.mock(return_value=completion(lines=[work, invalid]))
     assert (await client.post(job + "/tailor")).status_code == 409
-    assert route.call_count == 3
+    assert route.call_count == 2
     assert len((await client.get(job + "/variants")).json()) == 2
 
 
@@ -306,7 +301,7 @@ def test_all_skills_survive_former_candidate_cap():
 
 
 async def test_manual_project_stack_follows_bullets_and_needs_same_entry(setup):
-    from tests.test_drafting import bullet, warm
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     result = await client.post(
@@ -321,7 +316,6 @@ async def test_manual_project_stack_follows_bullets_and_needs_same_entry(setup):
     ids = [c["id"] for c in result.json()["claims"]]
     for cid in ids:
         await client.post("/api/claims/" + cid + "/verify", json={})
-    await warm(client, route)
     route.mock(
         return_value=completion(
             lines=[
@@ -349,7 +343,7 @@ async def test_manual_project_stack_follows_bullets_and_needs_same_entry(setup):
 
 
 async def test_contact_approval_and_stale_preference_before_provider(setup):
-    from tests.test_drafting import bullet, outline
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     doc = (
@@ -363,25 +357,24 @@ async def test_contact_approval_and_stale_preference_before_provider(setup):
         "/api/intake/documents/" + key + "/confirm",
         json={"redacted_sha256": doc["redacted_sha256"], "confirm_redaction_reviewed": True},
     )
-    route.mock(side_effect=[outline("real"), completion(lines=[bullet(ORIGINAL)])])
+    route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     response = await client.post(job + "/tailor")
     assert response.is_success
     assert "internal.example.test" not in response.json()["rendered_html"]
     assert all("internal.example.test" not in call.request.content.decode() for call in route.calls)
     await client.put("/api/profile", json={"preferences": {"resume_contact": key}})
     assert (await client.post(job + "/tailor")).status_code == 409
-    assert route.call_count == 2
+    assert route.call_count == 1
 
 
 async def test_explicit_manual_source_allows_verified_legacy_entries(setup, test_env):
-    from tests.test_drafting import bullet, warm
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     async with test_env[0]() as db:
         (await db.get(ProfileClaim, "real")).provenance = None
         await db.commit()
     await client.put("/api/profile", json={"preferences": {"resume_sources": ["manual"]}})
-    await warm(client, route)
     route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
     assert ORIGINAL in draft["rendered_markdown"]
@@ -389,7 +382,7 @@ async def test_explicit_manual_source_allows_verified_legacy_entries(setup, test
 
 async def test_private_descendants_and_local_degree(setup):
     from tests.test_career_record import MASTER, extract
-    from tests.test_drafting import bullet, outline
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     route.mock(return_value=completion(claims=[]))
@@ -417,14 +410,9 @@ Public prototype
         assert (await client.post("/api/claims/" + c["id"] + "/verify", json={})).is_success
     work = claims[2]
     route.reset()
-    route.mock(
-        side_effect=[
-            outline(work["id"]),
-            completion(lines=[bullet(work["claim_text"], work["id"])]),
-        ]
-    )
+    route.mock(return_value=completion(lines=[bullet(work["claim_text"], work["id"])]))
     result = (await client.post(job + "/tailor")).raise_for_status().json()
-    assert route.call_count == 2
+    assert route.call_count == 1
     for call in route.calls:
         for phrase in (
             "Private prototype",
@@ -467,7 +455,7 @@ Lake College — Bachelor of Science, May 2020
 
 async def test_private_coverage_tracks_revision_and_library(setup, test_env):
     from app.db.models import Job
-    from tests.test_drafting import bullet, warm
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     async with test_env[0]() as db:
@@ -479,7 +467,6 @@ async def test_private_coverage_tracks_revision_and_library(setup, test_env):
         fact = await db.get(ProfileClaim, "different")
         fact.claim_text = "Used SQL and GitLab CI/CD"
         await db.commit()
-    await warm(client, route)
     route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     result = (await client.post(job + "/tailor")).raise_for_status().json()
     assert result["gap_flags_json"] == [
@@ -548,7 +535,7 @@ async def test_latest_education_is_local_and_omitted_skills_stay_available_for_r
     setup, test_env
 ):
     from app.db.models import Job
-    from tests.test_drafting import bullet, outline
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     async with test_env[0]() as db:
@@ -576,7 +563,7 @@ async def test_latest_education_is_local_and_omitted_skills_stay_available_for_r
             )
         await db.commit()
     lines = [bullet(ORIGINAL), *(bullet(k, k) for k in ("Java", "Go", "Ruby"))]
-    route.mock(side_effect=[outline("real"), completion(lines=lines)])
+    route.mock(return_value=completion(lines=lines))
     result = (await client.post(job + "/tailor")).raise_for_status().json()
     for call in route.calls:
         prompt = call.request.content.decode()
@@ -594,7 +581,7 @@ async def test_latest_education_is_local_and_omitted_skills_stay_available_for_r
     )
     assert revision.is_success, revision.text
     assert not revision.json()["gap_flags_json"]
-    assert route.call_count == 2
+    assert route.call_count == 1
 
 
 def test_blank_contact_lines_cannot_be_approved_or_printed():
@@ -607,7 +594,7 @@ def test_blank_contact_lines_cannot_be_approved_or_printed():
 
 
 async def test_first_download_preserves_earlier_role_and_specialty_and_reverts(setup, test_env):
-    from tests.test_drafting import bullet, verdict, warm
+    from tests.test_drafting import bullet, verdict
 
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
@@ -636,7 +623,6 @@ async def test_first_download_preserves_earlier_role_and_specialty_and_reverts(s
         for item in records.values():
             db.add(ProfileClaim(**item, user_id=user.id, verified_by_user=True, provenance="owner"))
         await db.commit()
-    await warm(client, route)
     corrected = records["recent"]["claim_text"].replace("and lead", "and led")
     lines = [
         bullet(corrected, "recent"),
@@ -670,7 +656,7 @@ async def test_first_download_preserves_earlier_role_and_specialty_and_reverts(s
 
 
 async def test_generic_summary_and_unsafe_paraphrase_are_omitted(setup, test_env):
-    from tests.test_drafting import bullet, warm
+    from tests.test_drafting import bullet
 
     client, _, job, route, _ = setup
     factory, user, *_ = test_env
@@ -687,7 +673,6 @@ async def test_generic_summary_and_unsafe_paraphrase_are_omitted(setup, test_env
         for item in records.values():
             db.add(ProfileClaim(**item, user_id=user.id, verified_by_user=True, provenance="owner"))
         await db.commit()
-    await warm(client, route)
     route.mock(
         return_value=completion(
             lines=[

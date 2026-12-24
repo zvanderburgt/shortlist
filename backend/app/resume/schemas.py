@@ -8,7 +8,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.jobs.criteria import Criteria
 
@@ -30,6 +30,13 @@ class ContactHeaderSchema(BaseModel):
             header
             and header.get("approved_for_export")
             and any(cls.model_validate(header).model_dump().values())
+        )
+
+    @classmethod
+    def available(cls, doc):
+        return cls.approved(doc.contact_header_json) and bool(
+            doc.confirmed_at
+            or doc.contact_header_json.get("local_export_revision") == doc.redacted_sha256
         )
 
     @field_validator("full_name")
@@ -69,6 +76,7 @@ class ScrubPreviewResponse(BaseModel):
     contact_header: ContactHeaderSchema
     has_contact: bool = False
     redaction_counts: dict[str, int]
+    intake_lines: dict[str, list[int]] = Field(default_factory=dict)
     warnings: list[str]
     confirmed_at: datetime | None = None
     uploaded_at: datetime
@@ -224,6 +232,8 @@ class ClaimVerifyRequest(BaseModel):
     """Request body for POST /api/claims/{claim_id}/verify."""
 
     verified: bool = True
+    attest: StrictBool = False
+    updated_at: datetime | None = None
 
 
 class ExperienceEntry(BaseModel):

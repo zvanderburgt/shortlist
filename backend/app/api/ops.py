@@ -52,6 +52,9 @@ async def get_llm_usage(
             task
             in {
                 "extract_claims",
+                "extract_support",
+                "verify_master",
+                "edit_master",
                 "extract_jd",
                 "tailor_resume",
                 "build_master",

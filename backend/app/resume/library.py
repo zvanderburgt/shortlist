@@ -3,7 +3,7 @@
 from sqlalchemy import select
 
 from app.db.models import CandidateProfile, SourceDocument
-from app.resume import revisions
+from app.resume import dossier, revisions
 from app.resume.assembly import eligible
 from app.resume.constraints import banned_facts
 from app.resume.experience import ancestry, evidence, limits
@@ -18,7 +18,7 @@ class LibraryRows(dict):
     master_permissions: str
 
 
-async def library(db, uid, *, lock=False, memory=None):
+async def library(db, uid, *, lock=False, memory=None, reasons=None):
     def query(model):
         stmt = select(model).where(model.user_id == uid).execution_options(populate_existing=True)
         return stmt.with_for_update() if lock else stmt
@@ -40,9 +40,11 @@ async def library(db, uid, *, lock=False, memory=None):
     }
     if memory is None:
         memory = {}
-    claims = await evidence(db, uid, "resume", lock=lock, memory=memory)
+    claims = await evidence(
+        db, uid, "resume", lock=lock, memory=memory, reasons=reasons, documents=documents
+    )
     banned = await banned_facts(db, uid)
-    rows = LibraryRows(eligible(claims, documents, prefs, banned, names))
+    rows = LibraryRows(eligible(claims, documents, prefs, banned, names, reasons=reasons))
     restrictions = {}
     revisions.bind_revisions(rows, memory, documents)
     for key, row in rows.items():
@@ -68,7 +70,7 @@ async def library(db, uid, *, lock=False, memory=None):
     contacts = {
         key: d.contact_header_json
         for key, d in documents.items()
-        if d.confirmed_at and ContactHeaderSchema.approved(d.contact_header_json)
+        if ContactHeaderSchema.available(d)
     }
     default = prefs.get("resume_contact")
     if default is None:
@@ -84,6 +86,27 @@ async def library(db, uid, *, lock=False, memory=None):
         skipped,
         profile.skill_aliases_json if profile else {},
     )
+
+
+async def explanations(db, uid) -> dict[str, str]:
+    """Owner-only dispositions from the real authorization and serialization paths."""
+    reasons = {}
+    rows, *_ = await library(db, uid, reasons=reasons)
+    _, ids = dossier.master(rows)
+    citable = set(ids)
+    context = dossier.context_ids(rows)
+    for cid, row in rows.items():
+        if cid in citable:
+            reasons[cid] = "citable"
+        elif cid in context:
+            reasons[cid] = "context"
+        elif section(row) == "education":
+            reasons[cid] = "education"
+        elif section(row) == "stack":
+            reasons[cid] = "Orphaned stack. Link it to a project with a citable bullet."
+        else:
+            reasons[cid] = "Unsupported entry. Check its category and heading."
+    return reasons
 
 
 def authorization(rows, memory, names, banned):

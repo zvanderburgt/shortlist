@@ -4,7 +4,7 @@ from sqlalchemy import select
 from app.db.models import LlmRun
 from app.resume.experience import evidence
 from app.resume.library import library
-from tests.test_drafting import bullet, outline, warm
+from tests.test_drafting import bullet
 from tests.test_variants import ORIGINAL, completion
 from tests.test_variants import setup as setup
 
@@ -20,7 +20,7 @@ async def test_questions_are_scoped_reversible_and_private(setup):
         lines=[bullet(ORIGINAL), bullet("Used Rust", "different")],
         follow_ups=[dict(source_id=k, topic="operations") for k in ("real", "different")],
     )
-    route.mock(side_effect=[outline("real"), draft, outline("real"), draft])
+    route.mock(side_effect=[draft, draft])
     export = (await client.post(job + "/tailor")).raise_for_status().json()
     assert export["validation_report_json"]["follow_ups"] == [
         dict(source_id="different", topic="operations")
@@ -32,11 +32,13 @@ async def test_questions_are_scoped_reversible_and_private(setup):
         f"/api/variants/{export['id']}/render", json={"selected_claim_ids": ["real"]}
     )
     assert revision.status_code == 201
-    assert route.call_count == 2
+    assert route.call_count == 1
     rebuilt = (await client.post(job + "/tailor")).raise_for_status().json()
     assert len(rebuilt["validation_report_json"]["follow_ups"]) == 2
-    assert not rebuilt["validation_report_json"]["generation"]["master_reused"]
-    assert route.call_count == 4
+    for result in (export, rebuilt):
+        audit = result["validation_report_json"]["generation"]
+        assert audit["master_reused"] and set(audit["passes"]) == {"writer"}
+    assert route.call_count == 2
 
 
 async def test_own_facts_with_scoped_permissions(setup, test_env):
@@ -113,7 +115,6 @@ async def test_standalone_answer_inherits_wording_restrictions(setup):
             "/api/claims/real/permissions", json=dict(use="resume", excluded=["Built billing APIs"])
         )
     ).status_code == 200
-    await warm(client, route)
     route.mock(return_value=completion(lines=[bullet("Built billing APIs", fact)]))
     export = (await client.post(job + "/tailor")).raise_for_status().json()
     assert route.call_count == 1
@@ -134,13 +135,13 @@ async def test_revocation_stops_repair(setup, test_env, stage):
         assert saved.status_code == 200
         return completion(stories=[]) if stage == "master" else completion(lines=[])
 
-    if stage == "writer":
-        await warm(client, route)
+    endpoint = "/api/master" if stage == "master" else job + "/tailor"
     route.mock(side_effect=revoke)
-    assert (await client.post(job + "/tailor")).status_code == 409
+    assert (await client.post(endpoint)).status_code == 409
     assert route.call_count == 1
     assert (await client.get(job + "/variants")).json() == []
     async with test_env[0]() as db:
         runs = (await db.scalars(select(LlmRun))).all()
-        assert len(runs) == (1 if stage == "master" else 2)
+        assert len(runs) == 1
+        assert runs[0].task_type == ("build_master" if stage == "master" else "tailor_resume")
         assert all(run.status != "pending" for run in runs)

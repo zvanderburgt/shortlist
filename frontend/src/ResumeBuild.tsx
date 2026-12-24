@@ -1,21 +1,26 @@
 import { useLayoutEffect, useState } from "react";
 import { api, ApiError, type Variant } from "./api";
 import type { Navigate } from "./hooks/useNavigation";
-import type { Master } from "./MasterResume";
 
 export function BuildDisclosure({ scoring = false }: { scoring?: boolean }) {
   return (
     <small className="w-full">
       {scoring && "Fast may score the job. "}
       Deep uses all résumé-approved experience and skills from your selected
-      sources. It may rebuild your master, verify edits and choose cuts.
-      Provider charges may apply. Contact details and education stay local.
+      sources and the full job description after privacy checks. It verifies
+      edits and chooses cuts. Pending master changes stay out. Provider charges
+      may apply. Contact details and education stay local.
     </small>
   );
 }
 
 export function isFullDraft(version?: string | null) {
-  return version === "v10" || version === "v11" || version === "v12";
+  return (
+    version === "v10" ||
+    version === "v11" ||
+    version === "v12" ||
+    version === "v13"
+  );
 }
 
 export function useResumeBuild(
@@ -28,7 +33,6 @@ export function useResumeBuild(
     controller: AbortController;
   }>();
   const [built, setBuilt] = useState<Variant>();
-  const [updating, setUpdating] = useState(false);
 
   useLayoutEffect(() => {
     if (!request) return;
@@ -62,22 +66,7 @@ export function useResumeBuild(
     const { signal } = controller;
     setRequest({ id, controller });
 
-    // The single POST owns the wait for a matching refresh. Status is advisory.
-    let timer: number | undefined;
-    async function checkMaster() {
-      try {
-        const master = await api<Master>("/master", undefined, "GET", signal);
-        if (signal.aborted) return;
-        const refreshing = master.state !== "ready";
-        setUpdating(refreshing);
-        if (refreshing) timer = window.setTimeout(checkMaster, 3000);
-      } catch {
-        // A status read must never fail or restart a paid build.
-        if (!signal.aborted) setUpdating(false);
-      }
-    }
     try {
-      void checkMaster();
       const result = await api<Variant>(
         "/jobs/" + id + "/tailor",
         undefined,
@@ -95,11 +84,16 @@ export function useResumeBuild(
       );
     } finally {
       controller.abort();
-      window.clearTimeout(timer);
-      setUpdating(false);
+
       setRequest(undefined);
     }
   }
 
-  return { buildResume, building: request?.id, updating, built, setBuilt };
+  return {
+    buildResume,
+    building: request?.id,
+    updating: false,
+    built,
+    setBuilt,
+  };
 }
