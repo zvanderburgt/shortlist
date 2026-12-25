@@ -33,32 +33,6 @@
 .master-return {
   display: none;
 }
-.master-page h3 {
-  border-bottom: 2px solid var(--green);
-  color: var(--green);
-  padding-bottom: 10px;
-}
-.master-page h4 {
-  font:
-    800 1.15rem/1.35 "Manrope Variable",
-    sans-serif;
-  letter-spacing: -0.025em;
-}
-.master-block,
-.master-evidence,
-.master-group {
-  display: grid;
-  gap: 10px;
-}
-.master-block {
-  padding-block: 16px;
-  border-bottom: 1px solid var(--border);
-}
-.master-block[data-review="true"] {
-  padding-inline: 14px;
-  border-left: 3px solid #b96a12;
-  background: #fffdf8;
-}
 .master-block[data-nested="true"] {
   margin-left: 18px;
 }
@@ -129,9 +103,6 @@
   }
 }
 @media (max-width: 660px) {
-  .master-block[data-review="true"] {
-    padding-inline: 10px 4px;
-  }
   .master-block[data-nested="true"] {
     margin-left: 8px;
   }
@@ -141,4 +112,269 @@
   .master-editor .columns {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.master-paper {
+  background: white;
+  color: #1e302c;
+  padding: clamp(18px, 4vw, 54px);
+  box-shadow:
+    0 2px 12px #18342b0d,
+    0 0 0 1px var(--border);
+  font-size: 1rem;
+  line-height: 1.6;
+}
+.master-page .master-paper {
+  padding-right: 88px;
+}
+.master-approved {
+  width: min(100%, 52rem);
+  margin: auto;
+}
+.master-approved h1 {
+  font:
+    bold 2rem Georgia,
+    serif;
+}
+.master-approved :is(li, p) {
+  color: inherit;
+  font-size: 1rem;
+  margin-block: 0.35rem;
+}
+.master-paper section + section {
+  margin-top: 1.25rem;
+}
+.master-paper section > h3,
+.master-approved h2 {
+  color: var(--green);
+  font-size: 0.86rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  border-bottom: 1px solid currentColor;
+  padding-bottom: 0.45rem;
+  margin-bottom: 0.75rem;
+}
+.master-approved h2 {
+  margin-top: 1.8rem;
+}
+.master-approved :is(h3, h4),
+.master-line h4,
+[data-kind="heading"] .master-writing {
+  font:
+    bold 1.2rem/1.45 Georgia,
+    serif;
+  letter-spacing: normal;
+}
+.master-approved :is(h3, h4),
+[data-kind="heading"] {
+  margin-top: 0.65rem;
+}
+.master-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  font-size: 0.83rem;
+  color: var(--muted);
+  margin-bottom: 1.6rem;
+}
+.master-block {
+  position: relative;
+  padding: 0.23rem 0.55rem;
+  margin-inline: -0.55rem;
+}
+.master-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 0.7rem;
+}
+.master-line > :first-child {
+  flex: 1 1 auto;
+}
+.master-line h4:first-child {
+  flex: 0 1 auto;
+}
+.master-context,
+.master-dates {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.master-dates {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.master-copy {
+  white-space: pre-wrap;
+}
+.master-copy[data-editable="true"] {
+  cursor: text;
+}
+.master-block:is(:hover, :focus-within) {
+  background: #f2f8f5;
+}
+.master-block[data-status="pending"],
+.master-key span:first-child {
+  --issue: #bb7210;
+  --wash: #fff9e9;
+}
+.master-block[data-status="conflict"],
+.master-key span:last-child {
+  --issue: #cc3831;
+  --wash: #fff2f0;
+}
+.master-block:is([data-status="pending"], [data-status="conflict"]) {
+  box-shadow: inset 3px 0 var(--issue);
+  background: var(--wash);
+}
+.master-line mark,
+.master-key span {
+  background: transparent;
+  color: inherit;
+  text-decoration: underline solid var(--issue) 2px;
+  text-underline-offset: 0.25em;
+  text-decoration-skip-ink: none;
+}
+.master-line mark {
+  cursor: pointer;
+}
+.master-line mark:hover {
+  background: color-mix(in srgb, var(--issue) 15%, transparent);
+}
+.master-block:is([data-status="excluded"], [data-status="private"])
+  .master-line {
+  color: var(--muted);
+  font-style: italic;
+}
+.master-tools {
+  width: 74px;
+  flex-wrap: wrap;
+  position: absolute;
+  left: 100%;
+  top: 0;
+  display: flex;
+  background: white;
+  border: 1px solid var(--border);
+  box-shadow: 0 3px 12px #133a2b18;
+  border-radius: 9px;
+  visibility: hidden;
+}
+.master-tools button {
+  width: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-radius: 8px;
+}
+.master-block:has(.master-notes) .master-tools,
+.master-correction .master-tools,
+.master-block:focus-within .master-tools,
+.master-block:hover .master-tools {
+  visibility: visible;
+  z-index: 1;
+}
+.master-tools button[aria-expanded="true"] {
+  background: #e1f2e9;
+}
+.master-notes,
+.master-correction,
+.master-evidence,
+.master-group {
+  display: grid;
+  gap: 0.65rem;
+  font-size: 0.92rem;
+}
+.master-notes {
+  padding-block: 0.85rem;
+  margin-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+.master-group button:only-child {
+  justify-self: start;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 0.82rem;
+  min-height: 1.6rem;
+}
+.master-correction textarea.master-writing {
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.6;
+  resize: none;
+  overflow: hidden;
+  width: 100%;
+  min-height: 1.6em;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  color: inherit;
+  background: transparent;
+  box-shadow: 0 2px var(--green);
+}
+.master-block[data-kind="heading"] textarea.master-writing {
+  font:
+    bold 1.2rem/1.45 Georgia,
+    serif;
+}
+.master-block[data-kind="bullet"] textarea.master-writing {
+  margin-left: 1.25rem;
+  width: calc(100% - 1.25rem);
+}
+@media (max-width: 660px), (pointer: coarse) {
+  .master-page .master-paper {
+    padding: 20px 16px;
+  }
+  .master-tools {
+    position: static;
+    width: fit-content;
+    margin: 4px 0 0 auto;
+  }
+  .master-block:not([data-active="true"]):not(:has(.master-notes))
+    > .master-tools {
+    display: none;
+  }
+  .master-block:is([data-active="true"], :has(.master-notes)) .master-tools {
+    visibility: visible;
+  }
+  .master-tools button {
+    min-height: 44px;
+    width: 44px;
+  }
+  /* Expand to the left so a second tap still hits the review toggle. */
+  .master-tools [aria-expanded="true"] ~ button {
+    order: -1;
+  }
+  .master-commands {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .master-commands button {
+    padding: 6px;
+    height: 100%;
+  }
+}
+@media (min-width: 661px) and (pointer: fine) {
+  /* A heading's two-row toolbar can share space with the next line. */
+  .master-paper:has(.master-block:hover):not(:has(.master-tools :focus-visible))
+    .master-block:not(:hover):not(:has(.master-notes))
+    > .master-tools,
+  .master-paper:has(.master-tools :focus-visible)
+    .master-block:not(:focus-within):not(:has(.master-notes))
+    > .master-tools {
+    visibility: hidden;
+  }
+}
+
+.master-tools .danger-text {
+  color: #af3531;
+}
+.master-tools .danger-text:hover {
+  background: #ffedeb;
+}
+.master-correction > .master-tools {
+  grid-row: 2;
+}
+.master-editor fieldset > .master-correction > .master-tools {
+  position: static;
+  margin-left: auto;
 }

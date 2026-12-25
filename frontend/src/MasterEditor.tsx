@@ -1,6 +1,25 @@
 import { ErrorNotice } from "./ErrorNotice";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Download, Plus, Sparkles } from "lucide-react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useLayoutEffect,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  Check,
+  X,
+  Pencil,
+  MessageSquareText,
+  ArrowDown,
+  ArrowUp,
+  Download,
+  Plus,
+  Sparkles,
+} from "lucide-react";
 import {
   api,
   ApiError,
@@ -30,6 +49,8 @@ import {
   type Workspace,
 } from "./masterEditorModel";
 import "./MasterEditor.css";
+
+const Markdown = lazy(() => import("react-markdown"));
 
 type EditorProps = {
   data: Pick<Data, "claims" | "docs" | "profile">;
@@ -285,7 +306,7 @@ function ReviewGroup({
 
   if (!picked.length && !exact.length) return null;
   return (
-    <div className="master-group inset">
+    <div className="master-group">
       {!!exact.length && (
         <button
           className="secondary"
@@ -348,6 +369,7 @@ type Draft = {
   use: EvidenceUse;
   attested: boolean;
   editFact?: boolean;
+  caret?: number;
 };
 
 function Correction({
@@ -366,6 +388,21 @@ function Correction({
   missing: string;
 }) {
   const { text, context, dates, use, entry, attested } = draft;
+  const field = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const input = field.current!;
+    const resize = () => {
+      input.style.height = "auto";
+      input.style.height = input.scrollHeight + "px";
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [text]);
+  useLayoutEffect(() => {
+    if (draft.caret !== undefined)
+      field.current?.setSelectionRange(draft.caret, draft.caret);
+  }, [draft.caret]);
   const stale = draft.revision !== revision;
   const fixed = !draft.editFact && narrative(entry);
   const report = entry.agent_report || current?.agent_report;
@@ -394,8 +431,12 @@ function Correction({
   }
   return (
     <form
-      className="inset stack"
+      className="master-correction"
       onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          if (!blocked) e.currentTarget.requestSubmit();
+        }
         if (e.key === "Escape") {
           e.preventDefault();
           cancel();
@@ -417,8 +458,25 @@ function Correction({
         ]);
       }}
     >
+      <textarea
+        ref={field}
+        className="master-writing"
+        aria-label="Wording"
+        autoFocus
+        required
+        rows={1}
+        maxLength={4000}
+        value={text}
+        onChange={(e) => update({ text: e.target.value })}
+      />
       {current?.reason && <p className="warning">{current.reason}</p>}
-      {current?.quote && <blockquote>{current.quote}</blockquote>}
+      {current?.quote && current.quote !== current.text && (
+        <details>
+          <summary>Source text</summary>
+          <blockquote>{current.quote}</blockquote>
+        </details>
+      )}
+
       {stale && (
         <div className="stack">
           <p className="warning">
@@ -456,24 +514,14 @@ function Correction({
           )}
         </div>
       )}
-      <label>
-        Wording
-        <textarea
-          autoFocus
-          required
-          rows={3}
-          maxLength={4000}
-          value={text}
-          onChange={(e) => update({ text: e.target.value })}
-        />
-      </label>
       {fixed ? (
         <p>
           Wording only · {permission[use]}. The cited facts keep their
           permissions.
         </p>
       ) : (
-        <>
+        <details open={!context || draft.editFact || report}>
+          <summary>Context, dates and permissions · {permission[use]}</summary>
           <div className="columns">
             <label>
               Employer or context
@@ -501,12 +549,12 @@ function Correction({
             </small>
           )}
           <Usage value={use} change={(use) => update({ use })} />
-        </>
+        </details>
       )}
-      <p>
-        Saving confirms your correction as your own statement. It uses no Deep
-        requests.
-      </p>
+      <small>
+        Saving confirms this as your own statement. Press Ctrl or Cmd + Enter to
+        save.
+      </small>
       {report && (
         <label className="check">
           <input
@@ -519,86 +567,33 @@ function Correction({
         </label>
       )}
       {missing && <p className="warning">{missing}</p>}
-      <div className="end">
-        <button type="button" className="ghost" onClick={cancel}>
-          Cancel edit
+      <div className="master-tools" role="group" aria-label="Edit actions">
+        <button
+          type="button"
+          className="ghost danger-text"
+          title="Cancel edit"
+          aria-label="Cancel edit"
+          onClick={cancel}
+        >
+          <X size={18} />
         </button>
-        <button disabled={!!blocked}>Save as my correction</button>
+        <button
+          type="submit"
+          title="Save as my correction"
+          aria-label="Save as my correction"
+          disabled={!!blocked}
+        >
+          <Check size={18} />
+        </button>
       </div>
     </form>
   );
 }
 
-function ReviewActions({
-  entry,
-  save,
-  missing,
-  use,
-  setUse,
-}: {
-  entry: Entry;
-  save: Save;
-  missing: string;
-  use: EvidenceUse;
-  setUse: (use: EvidenceUse) => void;
-}) {
-  const [confirmed, confirm] = useState(false);
-  const { id, agent_report, action } = entry;
-  const remove = action === "remove";
-  if (blockedUse(entry))
-    return (
-      <p className="warning">
-        Review the original facts and their permissions before using this
-        wording for résumés.
-      </p>
-    );
-  return (
-    <>
-      {remove && (
-        <p>
-          Remove this wording from the narrative. The underlying fact stays in
-          your records.
-        </p>
-      )}
-      {narrative(entry) ? (
-        <p>{permission[use]} · Change permissions on the original fact.</p>
-      ) : (
-        !remove && <Usage value={use} change={setUse} />
-      )}
-      {agent_report && (
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={confirmed}
-            onChange={(e) => confirm(e.target.checked)}
-          />
-          I confirm this is my contribution
-        </label>
-      )}
-      {missing && <p>{missing}</p>}
-      <button
-        disabled={!!missing || (agent_report && !confirmed)}
-        onClick={() =>
-          save([
-            {
-              id,
-              action: "approve",
-              use,
-              ...(agent_report ? { attest: true } : {}),
-            },
-          ])
-        }
-      >
-        {remove
-          ? "Approve removal"
-          : use === "resume"
-            ? "Approve for résumés"
-            : use === "private"
-              ? "Keep private"
-              : "Approve for matching"}
-      </button>
-    </>
-  );
+function approvalLabel(entry: Entry, use: EvidenceUse) {
+  if (entry.action === "remove") return "Approve removal";
+  if (use === "resume") return "Approve for résumés";
+  return use === "private" ? "Keep private" : "Approve for matching";
 }
 
 const statuses = {
@@ -632,7 +627,7 @@ function Block({
   entry: Entry;
   byId: Map<string, Entry>;
   save: Save;
-  edit: (fact?: boolean) => void;
+  edit: (fact?: boolean, caret?: number) => void;
   checked: boolean;
   toggle: () => void;
   editing: boolean;
@@ -671,200 +666,368 @@ function Block({
     ["project", "role"].includes(entry.category) &&
     !review &&
     status !== "excluded";
+  const [open, setOpen] = useState(false);
+  const [confirmedRevision, confirm] = useState<string>();
+  const confirmed = confirmedRevision === revision;
+  const missing =
+    open && status === "pending" ? missingParent([entry], byId) : "";
+  const approve = approvalLabel(entry, use);
+  const editable =
+    !entry.removed &&
+    action !== "remove" &&
+    action !== "move" &&
+    !blockedUse(entry);
+  const resolve = status === "conflict" ? "Resolve" : "Edit";
+  const compare =
+    before || (entry.quote?.trim().replace(/^[-*•]\s+/, "") ?? "");
+  const changedContext = review && old && old.context !== entry.context;
+  const changedDates = review && old && old.dates !== entry.dates;
+  const parts = useMemo(
+    () =>
+      review && compare && compare !== text && action !== "remove"
+        ? differences(compare, text).proposed
+        : [],
+    [review, compare, text, action],
+  );
+  const pinpoint = parts.some((part) => part.changed && part.text.trim());
+  const markAll = review && !pinpoint && !changedContext && !changedDates;
+  const Line = heading ? "h4" : "div";
+  const detailsLabel = review ? "Review suggestion" : "Details and history";
   return (
     <>
-      <div className="spread">
-        <div className="row">
+      <div className="master-line">
+        <Line className={kind === "bullet" ? "master-bullet" : ""}>
           <span
-            className={
-              "status-pill " +
-              (review
-                ? "status-pending"
-                : status === "approved"
-                  ? "status-ready"
-                  : "status-loading")
+            className="master-copy"
+            data-editable={editable && !editing}
+            onClick={(event) => {
+              const selection = window.getSelection();
+              if (selection && !selection.isCollapsed) return;
+              if (
+                (event.target as Element).closest("mark") ||
+                !editable ||
+                editing
+              ) {
+                setOpen(true);
+                return;
+              }
+              let caret;
+              if (
+                selection?.anchorNode &&
+                event.currentTarget.contains(selection.anchorNode)
+              ) {
+                const range = document.createRange();
+                range.selectNodeContents(event.currentTarget);
+                range.setEnd(selection.anchorNode, selection.anchorOffset);
+                caret = range.toString().length;
+              }
+              edit(false, caret);
+            }}
+          >
+            {pinpoint ? (
+              parts.map((part, i) =>
+                part.changed ? <mark key={i}>{part.text}</mark> : part.text,
+              )
+            ) : markAll ? (
+              <mark>{text}</mark>
+            ) : (
+              text
+            )}
+          </span>
+        </Line>
+        {(changedContext ||
+          (entry.context &&
+            entry.context !== text &&
+            (!parent || entry.context !== parent.context))) && (
+          <span className="master-context">
+            {changedContext ? (
+              <mark onClick={() => setOpen(true)}>
+                {entry.context || "Context removed"}
+              </mark>
+            ) : (
+              entry.context
+            )}
+          </span>
+        )}
+        {(changedDates ||
+          (entry.dates && (!parent || entry.dates !== parent.dates))) && (
+          <span className="master-dates">
+            {changedDates ? (
+              <mark onClick={() => setOpen(true)}>
+                {entry.dates || "Dates removed"}
+              </mark>
+            ) : (
+              entry.dates
+            )}
+          </span>
+        )}
+        {(status === "private" ||
+          status === "excluded" ||
+          checked ||
+          action === "remove") && (
+          <small>
+            {checked
+              ? "Selected"
+              : action === "remove"
+                ? "Proposed removal"
+                : statuses[status]}
+          </small>
+        )}
+      </div>
+      <div className="master-tools" role="group" aria-label="Entry actions">
+        {editable && (
+          <button
+            className="ghost"
+            disabled={editing}
+            title={resolve}
+            aria-label={resolve}
+            onClick={() => edit()}
+          >
+            <Pencil size={16} />
+          </button>
+        )}
+        <button
+          className="ghost"
+          title={detailsLabel}
+          aria-label={detailsLabel}
+          aria-expanded={open}
+          onClick={() => {
+            confirm(undefined);
+            setOpen(!open);
+          }}
+        >
+          <MessageSquareText size={16} />
+        </button>
+        {open && review && !(status === "conflict" && id === claim_id) && (
+          <button
+            className="ghost danger-text"
+            title="Reject"
+            aria-label="Reject"
+            onClick={() => save([{ id, action: "reject", use: entry.use }])}
+          >
+            <X size={18} />
+          </button>
+        )}
+        {open && status === "pending" && !blockedUse(entry) && (
+          <button
+            title={approve}
+            aria-label={approve}
+            disabled={!!missing || (entry.agent_report && !confirmed)}
+            onClick={() =>
+              save([
+                {
+                  id,
+                  action: "approve",
+                  use,
+                  ...(entry.agent_report ? { attest: true } : {}),
+                },
+              ])
             }
           >
-            {ai && review && "AI suggestion · "}
-            {statuses[status]}
-          </span>
-          {heading && (
-            <small>{entry.category === "project" ? "Project" : "Role"}</small>
-          )}
-          {review && <small>{changes[action]}</small>}
-          {entry.agent_report && <small>Agent report</small>}
-          {kind === "stack" && !parent && (
-            <small>Technology stack · No linked project</small>
-          )}
-        </div>
-        {canGroup(entry) && use === entry.use && (
-          <label className="check">
-            <input
-              type="checkbox"
-              aria-label={"Select for approval · " + text}
-              checked={checked}
-              onChange={toggle}
-            />
-            Select for approval
-          </label>
+            <Check size={18} />
+          </button>
+        )}
+        {scope && (
+          <>
+            <button
+              className="ghost"
+              title="Add detail"
+              aria-label="Add detail"
+              onClick={() => onAdd(claim_id ?? id)}
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              className="ghost"
+              title={"Strengthen this " + entry.category}
+              aria-label={"Strengthen this " + entry.category}
+              onClick={() => onStrengthen(claim_id ?? id)}
+            >
+              <Sparkles size={16} />
+            </button>
+          </>
         )}
       </div>
-      {action === "move" && (
-        <p className="info">
-          Move from{" "}
-          {priorParent ? describe(priorParent) : "the previous position"} to{" "}
-          {parent ? describe(parent) : "a standalone section"}.
-        </p>
-      )}
-      {review && before ? (
-        <Diff before={before} after={action === "remove" ? "" : text} />
-      ) : heading ? (
-        <h4>{text}</h4>
-      ) : (
-        <div className={kind === "bullet" ? "master-bullet" : ""}>
-          {review && ai ? <ins>{text}</ins> : text}
-        </div>
-      )}
-      {(!parent ||
-        heading ||
-        entry.context !== parent.context ||
-        entry.dates !== parent.dates) &&
-        (entry.context || entry.dates) && (
-          <p>{[entry.context, entry.dates].filter(Boolean).join(" · ")}</p>
-        )}
-      {review &&
-        old &&
-        (entry.context !== old.context || entry.dates !== old.dates) && (
-          <p>
-            Previous context ·{" "}
-            {[old.context, old.dates].filter(Boolean).join(" · ") || "None"}
-          </p>
-        )}
-      <small>
-        {source === "resume" ? "From your résumé" : readable(source)}
-        {!review && " · " + permission[entry.use]}
-      </small>
-      {reason && (
-        <p
-          className={
-            status === "conflict" || status === "excluded" ? "warning" : ""
-          }
-        >
-          {reason}
-        </p>
-      )}
-      {status === "conflict" && !reason && (
-        <p className="warning">
-          Which details can you confirm? Check the source and save your
-          correction.
-        </p>
-      )}
-      {entry.removed && (
-        <button
-          className="secondary"
-          onClick={() => save([{ id, action: "approve", use: entry.use }])}
-        >
-          Restore to narrative
-        </button>
-      )}
-      {status === "excluded" && !entry.removed && (
-        <p>
-          Check the source selection, linked evidence and permissions in your
-          experience records.
-        </p>
-      )}
-      <Evidence entry={entry} />
-      <div className="spread">
-        <details>
-          <summary>Source and history</summary>
-          <div className="master-evidence">
-            <p>{readable(source)}</p>
-            {entry.quote && (!review || entry.quote === text) && (
-              <blockquote>{entry.quote}</blockquote>
-            )}
-            {history.length ? (
-              <ol>
-                {history.map((item, i) => (
-                  <li key={i}>{item}</li>
-                ))}
-              </ol>
-            ) : (
-              <small>No earlier changes</small>
-            )}
-            {!review && status !== "excluded" && (
-              <button
-                className="secondary danger-text"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      claim_id
-                        ? "Suspend this fact and stop using it in résumés immediately?"
-                        : "Remove this wording from the master résumé and keep the cited facts?",
-                    )
-                  )
-                    save([{ id, action: "dispute", use: entry.use }]);
-                }}
+      {open && (
+        <div className="master-notes">
+          <div className="spread">
+            <div className="row">
+              <span
+                className={
+                  "status-pill " +
+                  (review
+                    ? "status-pending"
+                    : status === "approved"
+                      ? "status-ready"
+                      : "status-loading")
+                }
               >
-                {claim_id ? "Dispute fact" : "Remove narrative"}
-              </button>
+                {ai && review && "AI suggestion · "}
+                {statuses[status]}
+              </span>
+              {heading && (
+                <small>
+                  {entry.category === "project" ? "Project" : "Role"}
+                </small>
+              )}
+              {review && <small>{changes[action]}</small>}
+              {entry.agent_report && <small>Agent report</small>}
+              {kind === "stack" && !parent && (
+                <small>Technology stack · No linked project</small>
+              )}
+            </div>
+            {canGroup(entry) && use === entry.use && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  aria-label={"Select for approval · " + text}
+                  checked={checked}
+                  onChange={toggle}
+                />
+                Select for approval
+              </label>
             )}
           </div>
-        </details>
-        <div className="end">
-          {scope && (
-            <>
-              <button className="ghost" onClick={() => onAdd(claim_id ?? id)}>
-                Add detail
-              </button>
-              <button
-                className="ghost"
-                onClick={() => onStrengthen(claim_id ?? id)}
-              >
-                Strengthen this {entry.category}
-              </button>
-            </>
+          {action === "move" && (
+            <p className="info">
+              Move from{" "}
+              {priorParent ? describe(priorParent) : "the previous position"} to{" "}
+              {parent ? describe(parent) : "a standalone section"}.
+            </p>
           )}
-          {review && !(status === "conflict" && id === claim_id) && (
-            <button
-              className="secondary danger-text"
-              onClick={() => save([{ id, action: "reject", use: entry.use }])}
+          {review && before && (
+            <Diff before={before} after={action === "remove" ? "" : text} />
+          )}
+          {review &&
+            old &&
+            (entry.context !== old.context || entry.dates !== old.dates) && (
+              <p>
+                Previous context ·{" "}
+                {[old.context, old.dates].filter(Boolean).join(" · ") || "None"}
+              </p>
+            )}
+          <small>
+            {source === "resume" ? "From your résumé" : readable(source)}
+            {!review && " · " + permission[entry.use]}
+          </small>
+          {reason && (
+            <p
+              className={
+                status === "conflict" || status === "excluded" ? "warning" : ""
+              }
             >
-              Reject
-            </button>
+              {reason}
+            </p>
           )}
-          {entry.original !== undefined && (
+          {status === "conflict" && !reason && (
+            <p className="warning">
+              Which details can you confirm? Check the source and save your
+              correction.
+            </p>
+          )}
+          {entry.removed && (
             <button
               className="secondary"
-              disabled={editing}
-              onClick={() => edit(true)}
+              onClick={() => save([{ id, action: "approve", use: entry.use }])}
             >
-              Edit fact and permissions
+              Restore to narrative
             </button>
           )}
-          {!entry.removed &&
-            action !== "remove" &&
-            action !== "move" &&
-            !blockedUse(entry) && (
-              <button
-                className="secondary"
-                disabled={editing}
-                onClick={() => edit()}
-              >
-                {status === "conflict" ? "Resolve" : "Edit"}
-              </button>
-            )}
-        </div>
-      </div>
-      {status === "pending" && (
-        <div className="end">
-          <ReviewActions
-            use={use}
-            setUse={setUse}
-            key={revision}
-            entry={entry}
-            save={save}
-            missing={missingParent([entry], byId)}
-          />
+          {status === "excluded" && !entry.removed && (
+            <p>
+              Check the source selection, linked evidence and permissions in
+              your experience records.
+            </p>
+          )}
+          <Evidence entry={entry} />
+          <div className="spread">
+            <details>
+              <summary>Source and history</summary>
+              <div className="master-evidence">
+                <p>{readable(source)}</p>
+                {entry.quote && (!review || entry.quote === text) && (
+                  <blockquote>{entry.quote}</blockquote>
+                )}
+                {history.length ? (
+                  <ol>
+                    {history.map((item, i) => (
+                      <li key={i}>{item}</li>
+                    ))}
+                  </ol>
+                ) : (
+                  <small>No earlier changes</small>
+                )}
+                {!review && status !== "excluded" && (
+                  <button
+                    className="secondary danger-text"
+                    onClick={() => {
+                      if (
+                        window.confirm(
+                          claim_id
+                            ? "Suspend this fact and stop using it in résumés immediately?"
+                            : "Remove this wording from the master résumé and keep the cited facts?",
+                        )
+                      )
+                        save([{ id, action: "dispute", use: entry.use }]);
+                    }}
+                  >
+                    {claim_id ? "Dispute fact" : "Remove narrative"}
+                  </button>
+                )}
+              </div>
+            </details>
+            <div className="end">
+              {entry.original !== undefined && (
+                <button
+                  className="secondary"
+                  disabled={editing}
+                  onClick={() => edit(true)}
+                >
+                  Edit fact and permissions
+                </button>
+              )}
+            </div>
+          </div>
+          {status === "pending" && (
+            <div className="end">
+              {blockedUse(entry) ? (
+                <p className="warning">
+                  Review the original facts and their permissions before using
+                  this wording for résumés.
+                </p>
+              ) : (
+                <>
+                  {action === "remove" && (
+                    <p>
+                      Remove this wording from the narrative. The underlying
+                      fact stays in your records.
+                    </p>
+                  )}
+                  {narrative(entry) ? (
+                    <p>
+                      {permission[use]} · Change permissions on the original
+                      fact.
+                    </p>
+                  ) : (
+                    action !== "remove" && <Usage value={use} change={setUse} />
+                  )}
+                  {entry.agent_report && (
+                    <label className="check">
+                      <input
+                        type="checkbox"
+                        checked={confirmed}
+                        onChange={(e) =>
+                          confirm(e.target.checked ? revision : undefined)
+                        }
+                      />
+                      I confirm this is my contribution
+                    </label>
+                  )}
+                  {missing && <p>{missing}</p>}
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
     </>
@@ -1117,6 +1280,7 @@ export function MasterEditor({
   const refresh = useCallback(() => setRefreshKey((n) => n + 1), []);
   const [draft, setDraft] = useState<Draft>();
   const [ask, setAsk] = useState(false);
+  const [preview, setPreview] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [selection, setSelection] = useState<{
     revision: string;
@@ -1126,6 +1290,9 @@ export function MasterEditor({
     revision: string;
     values: Record<string, EvidenceUse>;
   }>();
+  // Keep the previous toolbar in place until the click lands. Moving it on
+  // pointer-down shifts the next line out from under a tap on small screens.
+  const [activeLine, setActiveLine] = useState("");
   const [cursor, setCursor] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
   const [destination, setDestination] = useState("");
@@ -1184,7 +1351,8 @@ export function MasterEditor({
     const index = pending.findIndex((entry) => entry.id === cursor);
     const id = pending[(index + 1) % pending.length].id;
     setCursor(id);
-    jump("block-" + id);
+    setPreview(false);
+    setDestination("block-" + id);
   }
   function perform(label: string, operation: () => Promise<void>) {
     run(label, async () => {
@@ -1321,7 +1489,15 @@ export function MasterEditor({
       {workspace && (
         <fieldset className="stack" disabled={!!working} aria-busy={!!working}>
           {!!blocks.length && (
-            <div className="row">
+            <div className="row master-commands">
+              <button
+                className="secondary"
+                disabled={!!draft || (!preview && !workspace.approved)}
+                aria-pressed={preview}
+                onClick={() => setPreview(!preview)}
+              >
+                {preview ? "Back to editing" : "Preview approved résumé"}
+              </button>
               <button className="secondary" onClick={() => onStrengthen()}>
                 Strengthen my profile
               </button>
@@ -1415,10 +1591,42 @@ export function MasterEditor({
               Your draft will appear here. Add a job, project or skill to get
               started.
             </p>
+          ) : preview ? (
+            <div className="master-paper master-approved">
+              <Suspense fallback={<p role="status">Rendering résumé…</p>}>
+                <Markdown
+                  skipHtml
+                  allowedElements={[
+                    "h1",
+                    "h2",
+                    "h3",
+                    "h4",
+                    "h5",
+                    "h6",
+                    "p",
+                    "ul",
+                    "ol",
+                    "li",
+                    "strong",
+                    "em",
+                    "code",
+                  ]}
+                  unwrapDisallowed
+                >
+                  {workspace.markdown}
+                </Markdown>
+              </Suspense>
+            </div>
           ) : (
             <div className="master-page">
               <SectionPicker sections={sections} />
-              <div className="stack">
+              <div className="master-paper">
+                {!!pending.length && (
+                  <div className="master-key">
+                    <span>Needs review</span>
+                    <span>Conflict</span> Select underlined text to review.
+                  </div>
+                )}
                 {sections.map(({ id, name, entries }, i) => {
                   const groupIds = entries.map((e) => e.id);
                   const picked = selected.filter((key) =>
@@ -1446,11 +1654,34 @@ export function MasterEditor({
                         return (
                           <article
                             className="master-block"
-                            tabIndex={-1}
+                            tabIndex={0}
                             key={entry.id}
                             id={"master-block-" + entry.id}
                             aria-label={entry.text}
-                            data-review={needsReview(entry)}
+                            aria-description={statuses[entry.status]}
+                            data-active={activeLine === entry.id}
+                            onClickCapture={() => setActiveLine(entry.id)}
+                            onFocus={(event) => {
+                              if (event.target.matches(":focus-visible"))
+                                setActiveLine(entry.id);
+                            }}
+                            onKeyDown={(event) => {
+                              if (
+                                event.target !== event.currentTarget ||
+                                event.key !== "Enter"
+                              )
+                                return;
+                              event.preventDefault();
+                              event.currentTarget
+                                .querySelector<HTMLButtonElement>(
+                                  needsReview(entry)
+                                    ? ".master-tools [aria-expanded]"
+                                    : ".master-tools button:enabled",
+                                )
+                                ?.click();
+                            }}
+                            data-status={entry.status}
+                            data-kind={entry.kind}
                             data-nested={
                               !!entry.parent_id &&
                               byId.get(entry.parent_id)?.category === "project"
@@ -1485,7 +1716,7 @@ export function MasterEditor({
                                       : [...picked, entry.id],
                                   )
                                 }
-                                edit={(editFact = false) => {
+                                edit={(editFact = false, caret) => {
                                   choose(
                                     picked.filter((key) => key !== entry.id),
                                   );
@@ -1493,6 +1724,7 @@ export function MasterEditor({
                                     entry,
                                     revision,
                                     editFact,
+                                    caret,
                                     text: editFact
                                       ? (entry.original ?? entry.text)
                                       : entry.text,
@@ -1518,16 +1750,16 @@ export function MasterEditor({
                         selected={picked}
                         change={choose}
                       />
-                      <button
-                        className="ghost master-return"
-                        onClick={() => jump("top")}
-                      >
-                        <ArrowUp size={16} aria-hidden />
-                        Back to top
-                      </button>
                     </section>
                   );
                 })}
+                <button
+                  className="ghost master-return"
+                  onClick={() => jump("top")}
+                >
+                  <ArrowUp size={16} aria-hidden />
+                  Back to top
+                </button>
               </div>
             </div>
           )}

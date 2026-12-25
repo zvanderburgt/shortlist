@@ -104,6 +104,10 @@ function setup(
 const button = (name: string | RegExp) =>
   screen.getByRole<HTMLButtonElement>("button", { name });
 const block = (name: string) => within(screen.getByRole("article", { name }));
+const details = (name: string) =>
+  block(name).getByRole("button", {
+    name: /Details and history|Review suggestion/,
+  });
 const select = (name: string) =>
   block(name).getByRole("checkbox", { name: /Select for approval/ });
 
@@ -125,6 +129,8 @@ it("groups nested projects with their role in parent-first order, preserving pri
   expect(document.activeElement).toBe(
     screen.getByRole("article", { name: "Engineer" }),
   );
+  for (const name of ["Changed permission", "Built maps", "Maps", "Engineer"])
+    await user.click(details(name));
   await user.selectOptions(
     block("Changed permission").getByRole("combobox"),
     "private",
@@ -165,6 +171,8 @@ it("previews only verbatim résumé text and keeps unresolved or agent-supplied 
   );
   expect(button("Approve selected (1)")).toBeTruthy();
   expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  await user.click(block("Unclear dates").getByRole("mark"));
+  await user.click(details("Report"));
   expect(block("Unclear dates").getByText("Which year?")).toBeTruthy();
   expect(
     block("Unclear dates").queryByRole("button", { name: /Approve/ }),
@@ -303,6 +311,8 @@ it("scopes paid requests to eligible project details, screens instructions and p
         ),
     },
   });
+  await screen.findByRole("article", { name: "Maps" });
+  await user.click(details("Built 3 maps"));
   await user.click(
     await screen.findByRole("button", { name: "Strengthen this project" }),
   );
@@ -325,6 +335,8 @@ it("scopes paid requests to eligible project details, screens instructions and p
     instruction: "Clarify the number",
   });
   const changed = await screen.findByRole("article", { name: "Built 4 maps" });
+  expect(within(changed).getByRole("mark").textContent).toBe("4");
+  await user.click(within(changed).getByRole("mark"));
   expect(changed.querySelector("del")?.textContent).toBe("3");
   expect(changed.querySelector("ins")?.textContent).toBe("4");
   expect(block("Built 3 maps")).toBeTruthy();
@@ -474,7 +486,8 @@ it("keeps a removal separate from suspending its underlying fact", async () => {
   const { user, calls } = setup([fact, removal], {
     responses: { decisions: () => workspace([fact], "current") },
   });
-  await screen.findByRole("button", { name: "Approve removal" });
+  await screen.findByRole("article", { name: "Remove queues" });
+  await user.click(details("Remove queues"));
   const proposal = block("Remove queues");
   expect(proposal.queryByRole("checkbox")).toBeNull();
   expect(proposal.queryByRole("combobox")).toBeNull();
@@ -485,6 +498,7 @@ it("keeps a removal separate from suspending its underlying fact", async () => {
       screen.getByRole("article", { name: fact.text }),
     ),
   );
+  await user.click(details(fact.text));
   await user.click(screen.getByText("Source and history"));
   vi.spyOn(window, "confirm")
     .mockReturnValueOnce(false)
@@ -548,6 +562,8 @@ it("shows a first draft against its source, keeps original facts visible and sup
   const proposed = await screen.findByRole("article", {
     name: "Reviewed 12 invoices",
   });
+  await user.click(details("Reduced wait time"));
+  await user.click(within(proposed).getByRole("mark"));
   expect(proposed.querySelector("del")?.textContent).toBe("10");
   expect(proposed.querySelector("ins")?.textContent).toBe("12");
   expect(
@@ -560,4 +576,74 @@ it("shows a first draft against its source, keeps original facts visible and sup
   expect(document.activeElement).toBe(screen.getByLabelText("Wording"));
   await user.keyboard("{Escape}");
   expect(document.activeElement).toBe(proposed);
+});
+
+it("renders approved Markdown separately and edits a line with the keyboard shortcut", async () => {
+  const entries = [approved("Wrote docs"), entry("New draft")];
+  const { user, calls } = setup(entries, {
+    responses: {
+      workspace: () => ({
+        ...workspace(entries),
+        markdown:
+          "# Master résumé\n\n## Experience\n\n- Wrote docs\n\n![tracker](https://example.org/track)",
+      }),
+    },
+  });
+  await user.click(
+    await screen.findByRole("button", { name: "Preview approved résumé" }),
+  );
+  expect((await screen.findByRole("listitem")).textContent).toBe("Wrote docs");
+  expect(screen.queryByText("New draft")).toBeNull();
+  expect(screen.queryByRole("img")).toBeNull();
+  await user.click(button("Back to editing"));
+  await user.click(block("Wrote docs").getByText("Wrote docs"));
+  expect(document.activeElement).toBe(screen.getByLabelText("Wording"));
+  await user.keyboard("{End} for APIs{Control>}{Enter}{/Control}");
+  await waitFor(() =>
+    expect(calls.find((c) => c.path === "decisions")?.body).toMatchObject({
+      decisions: [{ text: "Wrote docs for APIs" }],
+    }),
+  );
+});
+
+it("marks just the proposed date when only the dates changed", async () => {
+  const role = approved("Engineer", { kind: "heading", dates: "2020" });
+  const { user } = setup([
+    role,
+    entry("new dates", {
+      text: role.text,
+      kind: "heading",
+      dates: "2021",
+      previous: role.text,
+      claim_id: role.id,
+      action: "replace",
+      status: "conflict",
+      reason: "Verify the year",
+    }),
+  ]);
+  const mark = await screen.findByRole("mark");
+  expect(mark.textContent).toBe("2021");
+  await user.click(mark);
+  expect(screen.getByText("Verify the year")).toBeTruthy();
+});
+
+it("groups decisions with the floating tools and replaces them with edit controls", async () => {
+  const { user, calls } = setup([entry("Draft wording")]);
+  const article = await screen.findByRole("article", { name: "Draft wording" });
+  const tools = within(article).getByRole("group", { name: "Entry actions" });
+  await user.click(
+    within(tools).getByRole("button", { name: "Review suggestion" }),
+  );
+  for (const name of ["Approve for résumés", "Reject"])
+    expect(within(tools).getByRole("button", { name })).toBeTruthy();
+  await user.click(within(tools).getByRole("button", { name: "Edit" }));
+  const editing = within(article).getByRole("group", { name: "Edit actions" });
+  expect(
+    within(editing).getByRole("button", { name: "Save as my correction" }),
+  ).toBeTruthy();
+  await user.click(
+    within(editing).getByRole("button", { name: "Cancel edit" }),
+  );
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  expect(document.activeElement).toBe(article);
 });
