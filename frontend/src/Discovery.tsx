@@ -759,10 +759,9 @@ export function Discovery({
             </button>
           </div>
           <p>
-            Discovery checks eligibility and groups duplicate postings before
-            scoring. Review results in Shortlist. Qualification compares the
-            job’s requirements with confirmed experience. Preference fit is
-            separate.
+            Discovery filters and groups duplicate jobs. In Shortlist, compare
+            how well your experience meets each job’s requirements and how well
+            the job fits your preferences.
           </p>
         </div>
         {failed ? (
@@ -808,9 +807,9 @@ export function Discovery({
         )}
         <div className="setting-group">
           <p>
-            Preview saved screening settings without spending Fast requests or
-            changing scores. First use downloads the local model. View results
-            in Usage → Discovery runs.
+            Test your settings without changing scores or using Fast requests.
+            The first preview downloads a local model. See results in Usage →
+            Discovery runs.
           </p>
           <button
             className="secondary"

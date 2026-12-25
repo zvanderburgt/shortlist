@@ -141,7 +141,12 @@ function useDigest<T>(path: string) {
 
 function Recommendations({ items }: { items: Recommendation[] }) {
   return items.map((item) => (
-    <div className="inset digest-match" key={item.url}>
+    <div className="digest-match" key={item.url}>
+      {item.company && (
+        <span className="company-initial" aria-hidden="true">
+          {Array.from(item.company.trim())[0]}
+        </span>
+      )}
       <div className="spread">
         <h3>{item.title}</h3>
         {item.tier ? (
@@ -202,12 +207,14 @@ export function MorningDigest({
   if (!data) return <div className="end">{reload}</div>;
   const report = live || !data.latest ? data.preview : data.latest;
   return (
-    <section className="card stack digest">
+    <section className="stack digest">
       <div className="scenic-header">
         <Trail scene="lake" />
+        <span className="eyebrow">
+          {report === data.preview ? "Last 24 hours" : "Daily report"}
+        </span>
         <h2>Morning digest</h2>
         <small>
-          {report === data.preview ? "Last 24 hours" : "Daily report"} ·{" "}
           {date(report.start)} – {date(report.end)}
         </small>
       </div>
@@ -222,7 +229,11 @@ export function MorningDigest({
           {reload}
         </div>
       </div>
-      <div className="digest-totals">
+      <div
+        className="digest-totals"
+        role="group"
+        aria-label="Report totals, open current inbox"
+      >
         <button onClick={() => browse()}>
           <strong>{report.new}</strong>
           <span>New jobs</span>
@@ -246,11 +257,9 @@ export function MorningDigest({
           </button>
         )}
       </div>
-      <small>
-        Totals reflect this report. Select one to open the current inbox.
-      </small>
+
       {!report.top.length && !report.watch?.length && (
-        <div className="empty-state">
+        <div className="card empty-state">
           <p>No recommendations in this report.</p>
           <button className="secondary mx-auto mt-3" onClick={() => browse()}>
             Browse current inbox <ArrowRight size={16} aria-hidden="true" />
@@ -258,9 +267,10 @@ export function MorningDigest({
         </div>
       )}
       {!!report.top.length && (
-        <details open>
+        <details open className="card">
           <summary>
-            Top matches ({report.top.length})<ChevronDown size={16} />
+            Top matches ({report.top.length})
+            <ChevronDown size={18} aria-hidden="true" />
           </summary>
           <div className="stack digest-list">
             <Recommendations items={report.top} />
@@ -274,9 +284,10 @@ export function MorningDigest({
       )}
 
       {!!report.watch?.length && (
-        <details>
+        <details className="card">
           <summary>
-            Watch jobs ({report.watch.length})<ChevronDown size={16} />
+            Watch jobs ({report.watch.length})
+            <ChevronDown size={18} aria-hidden="true" />
           </summary>
           <div className="stack digest-list">
             <p>These jobs need review regardless of estimated fit.</p>
@@ -324,7 +335,7 @@ export function DeliveryHistory() {
         <details open={Boolean(data[0].error)}>
           <summary>
             {data[0].date ?? "Test email"} · {outcome(data[0])}
-            <ChevronDown size={16} />
+            <ChevronDown size={18} aria-hidden="true" />
           </summary>
           {data.map((row) => (
             <p key={row.created_at}>
@@ -387,7 +398,7 @@ export function DigestSettings({
     >
       <summary>
         Morning digest &amp; email
-        <ChevronDown size={16} />
+        <ChevronDown size={18} aria-hidden="true" />
       </summary>
       {loaded && <Settings run={run} />}
     </details>

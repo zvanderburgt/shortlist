@@ -9,6 +9,10 @@ import { ManageUsage } from "./ChatGPT";
 import { useCallback, useEffect, useState, useRef } from "react";
 import {
   BookmarkCheck,
+  Wallet,
+  CalendarDays,
+  Layers,
+  Send,
   UserRound,
   BriefcaseBusiness,
   Newspaper,
@@ -521,12 +525,14 @@ export function App() {
   const metrics = [
     {
       name: "Daily spend",
+      icon: Wallet,
       value: Number(usage.daily_cost_usd),
       limit: usage.daily_usd_cap === null ? null : Number(usage.daily_usd_cap),
       currency: true,
     },
     {
       name: "Monthly spend",
+      icon: CalendarDays,
       value: Number(usage.monthly_cost_usd),
       limit:
         usage.monthly_usd_cap === null ? null : Number(usage.monthly_usd_cap),
@@ -534,11 +540,13 @@ export function App() {
     },
     {
       name: "Daily tokens",
+      icon: Layers,
       value: usage.daily_tokens,
       limit: usage.max_daily_tokens,
     },
     {
       name: "Daily requests",
+      icon: Send,
       value: usage.daily_requests,
       limit: usage.max_daily_requests,
     },
@@ -563,6 +571,7 @@ export function App() {
         return (
           <a
             key={name}
+            className={name === "Settings" ? "settings-link" : undefined}
             href={href}
             aria-current={page === name ? "page" : undefined}
             onClick={(event) => {
@@ -905,35 +914,40 @@ export function App() {
                     </div>
                   </div>
                   <div className="usage-metrics">
-                    {metrics.map(({ name, value, limit, currency }) => {
-                      const format = (amount: number) =>
-                        currency
-                          ? cost(String(amount))
-                          : amount.toLocaleString();
-                      return (
-                        <div key={name} className="card">
-                          <h3>{name}</h3>
-                          <div>
-                            <strong>{format(value)}</strong>{" "}
-                            <small>
-                              / {limit == null ? "Unlimited" : format(limit)}
-                            </small>
+                    {metrics.map(
+                      ({ name, value, limit, currency, icon: Icon }) => {
+                        const format = (amount: number) =>
+                          currency
+                            ? cost(String(amount))
+                            : amount.toLocaleString();
+                        return (
+                          <div key={name} className="card">
+                            <h3>
+                              <Icon size={16} aria-hidden="true" />
+                              {name}
+                            </h3>
+                            <div>
+                              <strong>{format(value)}</strong>{" "}
+                              <small>
+                                / {limit == null ? "Unlimited" : format(limit)}
+                              </small>
+                            </div>
+                            {limit != null && limit > 0 && (
+                              <progress
+                                aria-label={name}
+                                max={limit}
+                                value={Math.min(value, limit)}
+                              />
+                            )}
+                            {limit != null && value >= limit && (
+                              <span className="status-pill status-pending">
+                                Limit reached
+                              </span>
+                            )}
                           </div>
-                          {limit != null && limit > 0 && (
-                            <progress
-                              aria-label={name}
-                              max={limit}
-                              value={Math.min(value, limit)}
-                            />
-                          )}
-                          {limit != null && value >= limit && (
-                            <span className="status-pill status-pending">
-                              Limit reached
-                            </span>
-                          )}
-                        </div>
-                      );
-                    })}
+                        );
+                      },
+                    )}
                   </div>
                   <p>
                     API costs in USD · ChatGPT <ManageUsage />

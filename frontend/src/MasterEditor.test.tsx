@@ -647,3 +647,33 @@ it("groups decisions with the floating tools and replaces them with edit control
   expect(calls.some((c) => c.path === "decisions")).toBe(false);
   expect(document.activeElement).toBe(article);
 });
+
+it("tracks section navigation and returns to the focused line when escaping review", async () => {
+  const { user, calls } = setup([
+    approved("Engineer", { kind: "heading" }),
+    entry("Delivered reports", { parent_id: "Engineer" }),
+  ]);
+  const outline = await screen.findByRole("navigation", {
+    name: "Résumé sections",
+  });
+  const link = within(outline).getByRole("button", { name: /Engineer/ });
+  await user.click(link);
+  expect(link.getAttribute("aria-current")).toBe("location");
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: "Engineer" }),
+  );
+  await user.click(button(/Review next/));
+  await user.keyboard("{Enter}");
+  expect(details("Delivered reports").getAttribute("aria-expanded")).toBe(
+    "true",
+  );
+  await user.tab();
+  await user.keyboard("{Escape}");
+  expect(details("Delivered reports").getAttribute("aria-expanded")).toBe(
+    "false",
+  );
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: "Delivered reports" }),
+  );
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+});

@@ -47,10 +47,10 @@ export type Posting = {
   salary_period?: string | null;
 };
 
-function salary(posting: Posting) {
+function salary(posting: Posting, expanded: boolean) {
   const low = posting.salary_min?.toLocaleString("en-CA");
   const high = posting.salary_max?.toLocaleString("en-CA");
-  if (!low && !high) return <small>Salary unavailable</small>;
+  if (!low && !high) return expanded && <small>Salary unavailable</small>;
   const amount = !low
     ? `Up to ${high}`
     : !high
@@ -468,7 +468,7 @@ export function Inbox({
     (filters.fit && filters.fit !== "all")
   );
   return (
-    <section className="card stack inbox">
+    <section className="stack inbox">
       <h2 className="sr-only">Discovered jobs</h2>
       <div className="spread inbox-toolbar">
         <div className="review-views" role="group" aria-label="Review status">
@@ -1013,7 +1013,7 @@ export function Inbox({
                       assessment={fastAssessment(detail)}
                     />
                   )}
-                  {salary(p)}
+                  {salary(p, !!expanded[id])}
                   {possible_package && !external_package && !package_built && (
                     <span className="tag">Possible external package</span>
                   )}

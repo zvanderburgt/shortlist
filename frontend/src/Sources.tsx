@@ -189,7 +189,7 @@ export function Sources({
             Models &amp; system
           </button>
         )}
-        {navigate && (
+        {navigate && panel !== "boards" && (
           <a
             href="/experience/preferences"
             onClick={(event) => {
@@ -817,40 +817,40 @@ function SourceSettings({
             <Trail scene="lookout" />
             <h2>Job sources</h2>
             <p>
-              Choose where to look for jobs. Job preferences filter and rank
-              results. To search by role or city, add a search below.
+              Choose the boards and feeds to check. Add a search below to find
+              jobs by role or city.
             </p>
           </div>
-          <div className="setting-group">
-            <p>
-              <strong>Target roles</strong> ·{" "}
-              {profile?.target_roles.join(", ") || "Not set"}
-            </p>
-            <p>
-              <strong>Locations</strong> ·{" "}
-              {profile?.target_locations.join(" · ") || "Not set"}
-            </p>
-            {profile?.hometown && (
+          <div className="source-preferences spread">
+            <div className="setting-group">
               <p>
-                <strong>Home</strong> · {profile.hometown}
-                {profile.commute_radius != null &&
-                  ` · Commute: ${profile.commute_radius} ${profile.commute_unit}`}
+                <strong>Target roles</strong> ·{" "}
+                {profile?.target_roles.join(", ") || "Not set"}
               </p>
-            )}
-            <p>
-              <strong>Work modes</strong> ·{" "}
-              {profile?.work_modes.join(" · ") || "No mode restriction"}
-              {profile?.canada_remote_ok === false && " · Canada remote off"}
-            </p>
+              <p>
+                <strong>Locations</strong> ·{" "}
+                {profile?.target_locations.join(" · ") || "Not set"}
+              </p>
+              {profile?.hometown && (
+                <p>
+                  <strong>Home</strong> · {profile.hometown}
+                  {profile.commute_radius != null &&
+                    ` · Commute: ${profile.commute_radius} ${profile.commute_unit}`}
+                </p>
+              )}
+              <p>
+                <strong>Work modes</strong> ·{" "}
+                {profile?.work_modes.join(" · ") || "No mode restriction"}
+                {profile?.canada_remote_ok === false && " · Canada remote off"}
+              </p>
+            </div>
             {navigate && (
-              <div className="end">
-                <button
-                  className="secondary"
-                  onClick={() => navigate("/experience/preferences")}
-                >
-                  Edit job preferences
-                </button>
-              </div>
+              <button
+                className="secondary"
+                onClick={() => navigate("/experience/preferences")}
+              >
+                Edit job preferences
+              </button>
             )}
           </div>
           <ScopeSummary scope={data.scope} />

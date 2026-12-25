@@ -343,7 +343,7 @@ function Preferences({
           options={roles}
           aliases={roleAliases}
           change={track(setTargets)}
-          placeholder="Try software developer, nurse, electrician…"
+          placeholder="Try software developer…"
         />
         <small>
           Choose a match or press Enter to add a custom entry. Remove selections
@@ -356,11 +356,9 @@ function Preferences({
           aliases={roleAliases}
           change={track(setAdjacent)}
           placeholder={
-            targets.length === 0
-              ? "Add target roles first, or type a related role"
-              : adjacentChoices.length > 0
-                ? "Search related roles or add your own"
-                : "Type a related role and press Enter"
+            adjacentChoices.length > 0
+              ? "Search related roles…"
+              : "Type a related role…"
           }
         />
         {recommended.length > 0 && (
@@ -402,7 +400,7 @@ function Preferences({
           values={locations}
           options={["Remote Canada", ...cities]}
           change={track(setLocations)}
-          placeholder="Search cities or add your own"
+          placeholder="Search or add a city…"
         />
         <div className="columns">
           <Hometown
@@ -669,7 +667,9 @@ function Preferences({
           cities={cities}
         />
       </div>
-      <div className={guided ? "end question-actions" : "end preference-actions"}>
+      <div
+        className={guided ? "end question-actions" : "end preference-actions"}
+      >
         {!guided && changed && <small role="status">Unsaved changes</small>}
         {guided && step > 0 && (
           <button

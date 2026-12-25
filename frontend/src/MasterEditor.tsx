@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import {
+  Eye,
   Check,
   X,
   Pencil,
@@ -515,10 +516,9 @@ function Correction({
         </div>
       )}
       {fixed ? (
-        <p>
-          Wording only · {permission[use]}. The cited facts keep their
-          permissions.
-        </p>
+        <small>
+          Wording only · {permission[use]}. Fact permissions stay the same.
+        </small>
       ) : (
         <details open={!context || draft.editFact || report}>
           <summary>Context, dates and permissions · {permission[use]}</summary>
@@ -551,9 +551,11 @@ function Correction({
           <Usage value={use} change={(use) => update({ use })} />
         </details>
       )}
-      <small>
-        Saving confirms this as your own statement. Press Ctrl or Cmd + Enter to
-        save.
+      <small className="master-edit-hint">
+        Saving confirms this is your statement.
+        <span>
+          <kbd>Ctrl / Cmd + Enter</kbd> Save <kbd>Esc</kbd> Cancel
+        </span>
       </small>
       {report && (
         <label className="check">
@@ -852,19 +854,11 @@ function Block({
         <div className="master-notes">
           <div className="spread">
             <div className="row">
-              <span
-                className={
-                  "status-pill " +
-                  (review
-                    ? "status-pending"
-                    : status === "approved"
-                      ? "status-ready"
-                      : "status-loading")
-                }
-              >
-                {ai && review && "AI suggestion · "}
-                {statuses[status]}
-              </span>
+              <strong className="master-status">
+                {ai && status === "pending"
+                  ? "AI suggestion"
+                  : statuses[status]}
+              </strong>
               {heading && (
                 <small>
                   {entry.category === "project" ? "Project" : "Role"}
@@ -906,10 +900,6 @@ function Block({
                 {[old.context, old.dates].filter(Boolean).join(" · ") || "None"}
               </p>
             )}
-          <small>
-            {source === "resume" ? "From your résumé" : readable(source)}
-            {!review && " · " + permission[entry.use]}
-          </small>
           {reason && (
             <p
               className={
@@ -940,7 +930,11 @@ function Block({
             </p>
           )}
           <Evidence entry={entry} />
-          <div className="spread">
+          <div className="spread master-source">
+            <small>
+              {source === "resume" ? "From your résumé" : readable(source)}
+              {!review && " · " + permission[entry.use]}
+            </small>
             <details>
               <summary>Source and history</summary>
               <div className="master-evidence">
@@ -976,17 +970,15 @@ function Block({
                 )}
               </div>
             </details>
-            <div className="end">
-              {entry.original !== undefined && (
-                <button
-                  className="secondary"
-                  disabled={editing}
-                  onClick={() => edit(true)}
-                >
-                  Edit fact and permissions
-                </button>
-              )}
-            </div>
+            {entry.original !== undefined && (
+              <button
+                className="secondary"
+                disabled={editing}
+                onClick={() => edit(true)}
+              >
+                Edit fact and permissions
+              </button>
+            )}
           </div>
           {status === "pending" && (
             <div className="end">
@@ -1004,10 +996,10 @@ function Block({
                     </p>
                   )}
                   {narrative(entry) ? (
-                    <p>
+                    <small>
                       {permission[use]} · Change permissions on the original
                       fact.
-                    </p>
+                    </small>
                   ) : (
                     action !== "remove" && <Usage value={use} change={setUse} />
                   )}
@@ -1211,17 +1203,29 @@ function jump(id: string) {
   focusAt("master-" + id);
 }
 
-function SectionPicker({ sections }: { sections: Section[] }) {
+function SectionPicker({
+  sections,
+  activeLine,
+  select,
+}: {
+  sections: Section[];
+  activeLine: string;
+  select: (id: string) => void;
+}) {
+  function goTo(id: string) {
+    select(id);
+    jump("block-" + id);
+  }
   return (
     <div>
       <label className="master-picker">
         Go to section
-        <select value="" onChange={(e) => jump(e.target.value)}>
+        <select value="" onChange={(e) => goTo(e.target.value)}>
           <option value="" disabled>
             Choose a section
           </option>
           {sections.map((section) => (
-            <option key={section.id} value={section.id}>
+            <option key={section.id} value={section.entries[0].id}>
               {section.label}
             </option>
           ))}
@@ -1235,10 +1239,36 @@ function SectionPicker({ sections }: { sections: Section[] }) {
         <strong>Sections</strong>
         {sections.map(({ id, label, entries }) => {
           const count = entries.filter(needsReview).length;
+          const heading = entries[0].kind === "heading" ? entries[0] : null;
           return (
-            <button key={id} className="ghost" onClick={() => jump(id)}>
-              {label}
-              {count > 0 && " (" + count + ")"}
+            <button
+              key={id}
+              className="ghost"
+              aria-current={
+                entries.some((e) => e.id === activeLine)
+                  ? "location"
+                  : undefined
+              }
+              onClick={() => goTo(entries[0].id)}
+            >
+              <span>
+                {heading?.text ?? label}
+                {heading && (
+                  <small>
+                    {[heading.context, heading.dates]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </small>
+                )}
+              </span>
+              {count > 0 && (
+                <span
+                  className="master-count"
+                  aria-label={count + " to review"}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -1351,6 +1381,7 @@ export function MasterEditor({
     const index = pending.findIndex((entry) => entry.id === cursor);
     const id = pending[(index + 1) % pending.length].id;
     setCursor(id);
+    setActiveLine(id);
     setPreview(false);
     setDestination("block-" + id);
   }
@@ -1489,13 +1520,18 @@ export function MasterEditor({
       {workspace && (
         <fieldset className="stack" disabled={!!working} aria-busy={!!working}>
           {!!blocks.length && (
-            <div className="row master-commands">
+            <div className="master-commands">
               <button
                 className="secondary"
                 disabled={!!draft || (!preview && !workspace.approved)}
                 aria-pressed={preview}
                 onClick={() => setPreview(!preview)}
               >
+                {preview ? (
+                  <Pencil size={16} aria-hidden />
+                ) : (
+                  <Eye size={16} aria-hidden />
+                )}
                 {preview ? "Back to editing" : "Preview approved résumé"}
               </button>
               <button className="secondary" onClick={() => onStrengthen()}>
@@ -1619,7 +1655,11 @@ export function MasterEditor({
             </div>
           ) : (
             <div className="master-page">
-              <SectionPicker sections={sections} />
+              <SectionPicker
+                sections={sections}
+                activeLine={activeLine}
+                select={setActiveLine}
+              />
               <div className="master-paper">
                 {!!pending.length && (
                   <div className="master-key">
@@ -1666,6 +1706,23 @@ export function MasterEditor({
                                 setActiveLine(entry.id);
                             }}
                             onKeyDown={(event) => {
+                              if (
+                                event.key === "Escape" &&
+                                !event.defaultPrevented
+                              ) {
+                                const toggle =
+                                  event.currentTarget.querySelector<HTMLButtonElement>(
+                                    '.master-tools [aria-expanded="true"]',
+                                  );
+                                if (toggle) {
+                                  event.preventDefault();
+                                  toggle.click();
+                                  event.currentTarget.focus({
+                                    preventScroll: true,
+                                  });
+                                }
+                                return;
+                              }
                               if (
                                 event.target !== event.currentTarget ||
                                 event.key !== "Enter"
