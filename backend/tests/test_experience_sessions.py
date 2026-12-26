@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import pytest
 import respx
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from app.api import sessions
 from app.db.models import EditorialBlock, ExperienceSession, LlmRun, ProfileClaim, SourceDocument
@@ -537,3 +537,72 @@ async def test_supplemental_master_preserves_structure_and_existing_work(clients
     assert response.status_code == 200, response.text
     text = response.json()["markdown"]
     assert "Tested payments." in text and "Improved reconciliation" in text
+
+
+async def test_status_poll_is_read_only_and_keeps_old_actionable_drafts(test_env, clients):
+    factory, owner, *_ = test_env
+    client, second, _ = clients
+    now = datetime.now(UTC)
+    async with factory.begin() as db:
+        for index, state in enumerate(
+            ["completed"] * (sessions.HISTORY_LIMIT + 5) + ["running", "failed", "pending"]
+        ):
+            db.add(
+                ExperienceSession(
+                    user_id=owner.id,
+                    state=state,
+                    stage="write",
+                    ticket="queued" if state == "running" else None,
+                    created_at=now - timedelta(minutes=index),
+                    updated_at=now,
+                    expires_at=now + timedelta(hours=1),
+                    payload={} if state == "completed" else {"private": "draft notes"},
+                )
+            )
+    engine = factory.kw["bind"].sync_engine
+    queries = []
+
+    def capture(conn, cursor, sql, params, context, many):
+        if "experience_sessions" in sql:
+            queries.append(sql)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        response = (await client.get(RUN)).raise_for_status()
+        rows = response.json()
+        assert len(queries) == 1 and queries[0].startswith("SELECT")
+        assert "experience_sessions.payload," not in queries[0]
+        assert "draft notes" not in response.text
+        assert len(rows) == sessions.HISTORY_LIMIT + 3
+        assert [r["state"] for r in rows[-3:]] == ["running", "failed", "pending"]
+        assert [r["can_resume"] for r in rows[-3:]] == [False, True, True]
+        assert (await second.get(RUN)).json() == []
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+async def test_status_recovers_lost_call_and_expires_payload_without_worker(test_env, clients):
+    factory, owner, *_ = test_env
+    client, _, provider = clients
+    now = datetime.now(UTC)
+    async with factory.begin() as db:
+        for key, expiry in [("lost", now + timedelta(hours=1)), ("expired", now)]:
+            db.add(
+                ExperienceSession(
+                    id=key,
+                    user_id=owner.id,
+                    state="running",
+                    stage="write",
+                    ticket="call-interrupted",
+                    payload={"private": "notes"},
+                    updated_at=now - timedelta(minutes=21),
+                    expires_at=expiry,
+                )
+            )
+    rows = {r["id"]: r for r in (await client.get(RUN)).raise_for_status().json()}
+    assert rows["lost"]["can_resume"] and rows["lost"]["error"] == sessions.UNCERTAIN
+    assert rows["expired"]["state"] == "expired" and not rows["expired"]["can_resume"]
+    assert provider.call_count == 0
+    async with factory() as db:
+        assert (await db.get(ExperienceSession, "expired")).payload == {}
+        assert (await db.get(ExperienceSession, "lost")).ticket is None

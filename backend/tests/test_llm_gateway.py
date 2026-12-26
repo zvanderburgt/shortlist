@@ -229,6 +229,8 @@ async def test_bounded_retries_record_each_attempt_and_stop_on_400(
     assert len(runs) == 3
     assert [r.status for r in runs] == ["http_error", "http_error", "succeeded"]
     assert [r.error_code for r in runs] == ["http_429", "http_503", None]
+    assert runs[0].input_tokens == runs[0].output_tokens == runs[0].cost_usd == 0
+    assert runs[1].diagnostics["usage_estimated"] and runs[1].cost_usd > 0
 
     # Non-retryable 400 fails immediately without retrying
     with respx.mock(assert_all_called=True) as router:
@@ -631,6 +633,7 @@ async def test_timeout_retries_bounded_and_records_attempts(
         runs = list((await session.execute(stmt)).scalars())
     assert len(runs) == 2
     assert all(r.status == "timeout" and r.error_code == "timeout" for r in runs)
+    assert all(r.diagnostics["usage_estimated"] and r.cost_usd > 0 for r in runs)
 
 
 def test_structlog_scrubber_redacts_secrets_and_pii() -> None:
@@ -665,3 +668,124 @@ def test_structlog_scrubber_redacts_secrets_and_pii() -> None:
         )
         assert logger is not None
         captured.extend(cap)
+
+
+def _test_completion(client, user, **kwargs):
+    return client.complete_structured(
+        user_id=user.id,
+        task_type="extract_jd",
+        messages=[{"role": "user", "content": "test"}],
+        response_schema=ExtractedClaimsPayload,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "usage, expected, estimated",
+    [
+        (None, (17, 4096), True),
+        ("unavailable", (17, 4096), True),
+        ({"input_tokens": 44}, (44, 4096), True),
+        ({"completion_tokens": 7}, (17, 7), True),
+        ({"prompt_tokens": -1, "output_tokens": 8}, (17, 8), True),
+        ({"prompt_tokens": 0, "completion_tokens": False}, (0, 4096), True),
+        ({"input_tokens": 3.5, "output_tokens": "0"}, (17, 4096), True),
+        ({"input_tokens": 2**64, "output_tokens": 0}, (17, 0), True),
+        ({"prompt_tokens": 0, "completion_tokens": 0}, (0, 0), False),
+        ({"input_tokens": 25, "output_tokens": 12}, (25, 12), False),
+    ],
+)
+async def test_only_unknown_counts_keep_reservation(test_env, usage, expected, estimated):
+    factory, user, _, cfg = test_env
+    ledger = LlmBudgetLedger(factory, cfg)
+    body = _chat_completion_payload('{"claims":[]}')
+    if usage is None:
+        del body["usage"]
+    else:
+        body["usage"] = usage
+    with respx.mock() as router:
+        router.post(build_chat_completions_url(cfg.llm_base_url)).respond(200, json=body)
+        result = await _test_completion(OpenAICompatClient(cfg, ledger), user)
+    snapshot = await ledger.get_usage_snapshot(user.id)
+    (run,) = snapshot.recent_runs
+    assert (result.input_tokens, result.output_tokens) == expected
+    assert (run.input_tokens, run.output_tokens) == expected
+    assert run.diagnostics.get("usage_estimated", False) is estimated
+    assert snapshot.daily_tokens == sum(expected)
+    assert (snapshot.daily_cost_usd > 0) == bool(sum(expected))
+    assert result.cost_usd == run.cost_usd == snapshot.daily_cost_usd
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_missing_usage_prevents_a_second_dispatch_over_budget(test_env, interrupted):
+    factory, user, _, cfg = test_env
+    cfg.max_daily_tokens = 4200
+    cfg.llm_max_retries = 1
+    ledger = LlmBudgetLedger(factory, cfg)
+    client = OpenAICompatClient(cfg, ledger, sleep_fn=lambda delay: asyncio.sleep(0))
+    with respx.mock() as router:
+        route = router.post(build_chat_completions_url(cfg.llm_base_url))
+        if interrupted:
+            route.mock(side_effect=httpx.ReadTimeout("after dispatch"))
+        else:
+            body = _chat_completion_payload('{"claims":[]}')
+            del body["usage"]
+            route.respond(200, json=body)
+            await _test_completion(client, user)
+        with pytest.raises(BudgetExceededError):
+            await _test_completion(client, user)
+        assert route.call_count == 1
+    totals = await ledger.get_usage_snapshot(user.id)
+    assert totals.daily_requests == 1 and totals.daily_tokens == 4113
+    assert totals.daily_cost_usd > 0
+
+
+@pytest.mark.parametrize(
+    "error, estimated",
+    [
+        (httpx.ConnectTimeout, False),
+        (httpx.PoolTimeout, False),
+        (httpx.ConnectError, False),
+        (httpx.ReadError, True),
+        (httpx.WriteTimeout, True),
+        (asyncio.CancelledError, True),
+    ],
+)
+async def test_transport_accounting_depends_on_dispatch(test_env, error, estimated):
+    factory, user, _, cfg = test_env
+    ledger = LlmBudgetLedger(factory, cfg)
+
+    async def interrupted(request):
+        raise error("interrupted")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(interrupted)) as http:
+        client = OpenAICompatClient(cfg, ledger, http_client=http)
+        with pytest.raises(
+            asyncio.CancelledError if error is asyncio.CancelledError else LLMRequestError
+        ):
+            await _test_completion(client, user)
+    snapshot = await ledger.get_usage_snapshot(user.id)
+    (run,) = snapshot.recent_runs
+    assert run.diagnostics.get("usage_estimated", False) is estimated
+    assert snapshot.daily_tokens == (4113 if estimated else 0)
+    assert (snapshot.daily_cost_usd > 0) is estimated
+
+
+async def test_missing_usage_alone_does_not_indicate_truncation(test_env):
+    factory, user, _, cfg = test_env
+    ledger = LlmBudgetLedger(factory, cfg)
+    initial = _chat_completion_payload('{"claims":')
+    del initial["usage"]
+    with respx.mock() as router:
+        route = router.post(build_chat_completions_url(cfg.llm_base_url)).mock(
+            side_effect=[
+                httpx.Response(200, json=initial),
+                httpx.Response(200, json=_chat_completion_payload('{"claims":[]}')),
+            ]
+        )
+        result = await _test_completion(OpenAICompatClient(cfg, ledger), user)
+    assert route.call_count == 2 and result.repair_used
+    snapshot = await ledger.get_usage_snapshot(user.id)
+    assert snapshot.daily_tokens == 4113 + 200
+    invalid = next(r for r in snapshot.recent_runs if r.status == "validation_error")
+    assert invalid.error_code == "invalid_json" and invalid.diagnostics["usage_estimated"]

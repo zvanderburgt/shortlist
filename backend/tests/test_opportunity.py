@@ -6,7 +6,7 @@ import httpx
 import respx
 from sqlalchemy import select, update
 
-from app.db.models import Listing, LlmRun, ProfileClaim, User
+from app.db.models import CandidateProfile, Listing, LlmRun, ProfileClaim, User
 from app.jobs import digest, mail, opportunity, ranking
 from app.jobs.compression import compress
 from app.jobs.discovery import check_sources, store_board
@@ -225,6 +225,26 @@ def reply(request):
             "usage": {"prompt_tokens": 200, "completion_tokens": 100},
         },
     )
+
+
+async def test_first_profile_created_while_waiting_for_owner_invalidates_review(
+    test_env, monkeypatch
+):
+    factory, owner, _, _ = test_env
+    current = ranking.current
+
+    async def create_after_check(db, uid, ctx):
+        assert await current(db, uid, ctx)
+        db.add(CandidateProfile(user_id=uid))
+        await db.flush()
+        return True
+
+    monkeypatch.setattr(ranking, "current", create_after_check)
+    async with factory.begin() as db:
+        ctx = await ranking.context(db, owner.id)
+        assert ctx.version == 0
+        config = ranking.extraction.preferences(owner.matching)
+        assert await opportunity.active(db, owner.id, config, ctx, None) is None
 
 
 async def test_batches_consent_cache_manual_and_late_digest(test_env):

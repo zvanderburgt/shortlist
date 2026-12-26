@@ -689,6 +689,7 @@ function initialEntries(initial: ConnectionInfo) {
 }
 
 export function Connection({
+  applications,
   browse,
   experience,
   initial,
@@ -696,6 +697,7 @@ export function Connection({
   cancel,
   lock,
 }: {
+  applications?: () => void;
   browse?: () => void;
   experience?: () => void;
   initial: ConnectionInfo;
@@ -914,6 +916,11 @@ export function Connection({
         {experience && (
           <button className="secondary" type="button" onClick={experience}>
             Open Experience without a provider
+          </button>
+        )}
+        {applications && (
+          <button className="secondary" type="button" onClick={applications}>
+            Open applications without a provider
           </button>
         )}
         {browse && (

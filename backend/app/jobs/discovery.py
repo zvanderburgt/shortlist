@@ -20,7 +20,7 @@ from app.db.models import (
     User,
 )
 from app.jobs import search as search_api
-from app.jobs.boards import BoardError, Boards, provider, public_client
+from app.jobs.boards import BoardError, Boards, Snapshot, provider, public_client
 from app.jobs.dayforce import Progress, YieldBoard
 from app.jobs.feeds import FEEDS, Feed
 from app.jobs.matching import bucket, similar
@@ -346,6 +346,19 @@ async def run_coverage(db, run, targets):
     return dict((await db.execute(totals)).mappings().one())
 
 
+async def validate_snapshot(db, reader, owner, board):
+    # Another worker can refresh the same board, or the owner can clear the inbox
+    # between runs. A 304 is useful only for the exact rows the validators describe.
+    key = (owner, board.url, board.name)
+    if cached := reader.validators.get(key):
+        result = await db.execute(
+            select(func.count(), func.count().filter(Listing.last_seen_at == cached.seen_at))
+            .where(Listing.user_id == owner, Listing.board_url == board.url, Listing.misses == 0)
+        )
+        if result.one() != (cached.count, cached.count):
+            reader.validators.pop(key)
+
+
 async def check_sources(ctx, run_id: str):
 
     uid = uuid.UUID(run_id)
@@ -389,7 +402,9 @@ async def check_sources(ctx, run_id: str):
                         report[count] += item.get(count, 0)
             run.report = report
     finished = {item["target"] for item in report["results"]}
-    reader = ctx.setdefault("boards", Boards())
+    if "boards" not in ctx:
+        ctx["boards"] = Boards()
+    reader = ctx["boards"]
     deadline = time.monotonic() + 40
     async with public_client() as client:
         for index, target in enumerate(report["targets"]):
@@ -405,7 +420,8 @@ async def check_sources(ctx, run_id: str):
                 # Profile edits do not bump the source version and only affect feeds.
                 if (version or 0) != settings.version or isinstance(available.get(target), Feed):
                     settings, available = await selection(db, owner, scheduled, manual_targets)
-            board = available.get(target)
+                if board := available.get(target):
+                    await validate_snapshot(db, reader, owner, board)
             result = {"target": target}
             # A Workday continuation always resumes the first unfinished target.
             previous = report.pop("workday_new", 0)
@@ -507,9 +523,12 @@ async def check_sources(ctx, run_id: str):
                     run.attempts -= 1
                     return
                 if "error" not in result:
-                    complete = not skipped and not is_search
+                    complete = not skipped and not is_search and (
+                        workday_state is None or workday_state.complete
+                    )
+                    seen_at = datetime.now(UTC)
                     added, count, expired = await store_board(
-                        db, owner, board, jobs, complete=complete
+                        db, owner, board, jobs, complete=complete, now=seen_at
                     )
                     result.update(
                         new=previous + added, seen=count, skipped=skipped, expired=expired
@@ -526,9 +545,11 @@ async def check_sources(ctx, run_id: str):
                     run.status = "queued"
                     run.attempts -= 1
             if "error" not in result and not is_search and workday_state is None:
-                reader.validators[owner, board.url, board.name] = (
-                    tags if not skipped and jobs != {} else {}
-                )
+                key = (owner, board.url, board.name)
+                if tags and not skipped and count:
+                    reader.validators[key] = Snapshot(tags, seen_at, count)
+                else:
+                    reader.validators.pop(key, None)
             if resume:
                 return
     # Rank saved listings even if a remote source is temporarily unavailable.
@@ -622,9 +643,9 @@ async def check_sources(ctx, run_id: str):
             run.finished_at = datetime.now(UTC)
 
 
-async def store_board(db, owner, board, jobs, *, complete=True):
+async def store_board(db, owner, board, jobs, *, complete=True, now=None):
     """One transaction per source, including its run checkpoint and missing counters."""
-    now = datetime.now(UTC)
+    now = now or datetime.now(UTC)
     scope = (Listing.user_id == owner, Listing.board_url == board.url)
     if jobs is None:
         # Conditional requests are used only after a complete nonempty snapshot.
@@ -636,13 +657,6 @@ async def store_board(db, owner, board, jobs, *, complete=True):
 
     seen_only = [key for key, job in jobs.items() if job is None]
     fetched = {key: job for key, job in jobs.items() if job is not None}
-    if seen_only:
-        await db.execute(
-            update(Listing)
-            .where(*scope, Listing.external_id.in_(seen_only))
-            .values(last_seen_at=now, misses=0)
-        )
-
     known = (
         await db.execute(
             select(Listing.external_id, Listing.id, Listing.group_id, Listing.match_key).where(
@@ -681,7 +695,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             candidates.setdefault(other.match_key, []).append(other)
 
     added = 0
-    changes = []
+    changes = {}
     for key, job in fetched.items():
         identity = job.identity()
         values = dict(
@@ -698,7 +712,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             ).casefold(),
         )
         if key in existing and key not in ungrouped:
-            changes.append(dict(id=existing[key], **values))
+            changes[key] = dict(id=existing[key], **values)
             continue
         # Never group two distinct IDs from the same board, even via a third source.
         match = next(
@@ -718,7 +732,7 @@ async def store_board(db, owner, board, jobs, *, complete=True):
             if match:
                 values["group_id"] = match.group_id
                 occupied.add(match.group_id)
-            changes.append(dict(id=existing[key], **values))
+            changes[key] = dict(id=existing[key], **values)
             continue
         uid = uuid.uuid4()
         group = match.group_id if match else uid
@@ -735,7 +749,44 @@ async def store_board(db, owner, board, jobs, *, complete=True):
         )
         added += int(match is None)
     if changes:
-        await db.execute(update(Listing), changes)
+        # Compare in bounded pages so we don't retain a second board's worth of text.
+        # Include excluded posting fields (metadata, expiry and description blocks).
+        rows = await db.stream(
+            select(
+                Listing.external_id,
+                Listing.posting,
+                Listing.description_blocks,
+                Listing.source_metadata,
+                Listing.expires_at,
+                Listing.canonical_url_hash,
+                Listing.match_key,
+                Listing.search_text,
+            )
+            .where(*scope, Listing.external_id.in_(changes))
+            .execution_options(yield_per=64)
+        )
+        async for old in rows:
+            values = changes[old.external_id]
+            if (
+                "group_id" not in values
+                and old.posting == values["posting"]
+                and old.description_blocks == values["description_blocks"]
+                and old.source_metadata == values["source_metadata"]
+                and (utc(old.expires_at) if old.expires_at else None) == values["expires_at"]
+                and old.canonical_url_hash == values["canonical_url_hash"]
+                and old.match_key == values["match_key"]
+                and old.search_text == values["search_text"]
+            ):
+                seen_only.append(old.external_id)
+                del changes[old.external_id]
+    if changes:
+        await db.execute(update(Listing), list(changes.values()))
+    if seen_only:
+        await db.execute(
+            update(Listing)
+            .where(*scope, Listing.external_id.in_(seen_only))
+            .values(last_seen_at=now, misses=0)
+        )
     expired = await age(db, (*scope, Listing.external_id.not_in(list(jobs)))) if complete else 0
     return added, len(jobs), expired
 

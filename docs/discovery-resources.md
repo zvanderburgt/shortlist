@@ -1,6 +1,6 @@
 # Discovery worker measurements
 
-On 2026-12-17 the offline discovery worker completed a 400-post Dayforce board in two invocations. At 1,944 postings, three successive scans preserved the same group identities, first-seen times, decisions, evaluation dates and first gap observations. The highest measured process RSS was **126.1 MiB**. A deployment check under the actual container limits remains necessary.
+On 2026-12-26 the offline discovery worker completed a 400-post Dayforce board in two invocations. At 1,944 postings, three successive scans preserved the same group identities, first-seen times, decisions, evaluation dates and first gap observations. The highest measured process RSS was **128.1 MiB**. A deployment check under the actual container limits remains necessary.
 
 ## Preview semantic screening on a saved inbox
 
@@ -51,32 +51,44 @@ cd backend
 
 [The benchmark](../backend/benchmark_discovery.py) creates a temporary SQLite database. It queues a manual run, calls the discovery worker serially and immediately resumes any queued continuation. A mock HTTP transport supplies synthetic robots, session and search responses in pages of 25. The benchmark replaces DNS checks for the fixture and uses no real board, model or user data. The first two commands remove request waits to isolate local work. The paced commands retain the worker’s one-second host spacing.
 
-Each posting has about 2 KiB of generated text. Every four include one strong match, one single-core Watch, one zero-core rejection and one seniority rejection. The software development preset recognizes a Kubernetes alias from a verified claim. AWS and Kotlin remain missing on all three postings that pass eligibility gates. Each employer has its own distinct postings. The benchmark checks the exact decision totals, gap counts, new and seen counts, and a digest of the stored identifiers and timestamps across scans.
+Each posting has about 2 KiB of generated text. Every four include one strong match, one single-core Watch, one zero-core Watch and one seniority rejection. The software development preset recognizes a Kubernetes alias from a verified claim. AWS and Kotlin remain missing on all three postings that pass eligibility gates. Each employer has its own distinct postings. The benchmark checks the exact decision totals, gap counts, new and seen counts, and a digest of the stored identifiers and timestamps across scans.
 
 ## Results
 
-The host ran Linux x86-64, Python 3.14.9, SQLAlchemy 2.1.10 and SQLite 3.53.1. The three values in each unpaced row are successive runs on the same database.
+The host ran Linux x86-64, Python 3.14.9, SQLAlchemy 2.1.10 and SQLite 3.53.1. The three values in each unpaced row are successive runs on the same database. Other jobs shared the development host, so these timings do not establish a speedup.
 
 | Unpaced fixture | Worker wall time (s) | Ranking (ms) | Peak RSS (MiB) | Match / Watch / Reject | Gaps |
 | --- | --- | --- | --- | --- | --- |
-| 1 × 324 | 0.413 / 0.323 / 0.273 | 194 / 99 / 100 | 113.1 / 114.3 / 114.4 | 81 / 81 / 162 | 486 |
-| 6 × 324 | 2.358 / 1.626 / 1.696 | 1,142 / 613 / 658 | 122.6 / 126.0 / 126.1 | 486 / 486 / 972 | 2,916 |
+| 1 × 324 | 1.335 / 0.862 / 0.836 | 747 / 324 / 293 | 118.3 / 120.0 / 120.6 | 81 / 162 / 81 | 486 |
+| 6 × 324 | 10.023 / 12.148 / 9.116 | 6,053 / 4,248 / 3,708 | 124.7 / 127.5 / 128.1 | 486 / 972 / 486 | 2,916 |
 
-Both repeat scans in each series reported zero new postings. The counts include gap observations for the zero-core rejections.
+Both repeat scans in each series reported zero new postings. The counts include gap observations for the zero-core Watch postings.
 
 | Paced fixture | Pages | Fetch calls (s) | Worker invocations (s) | CPU (s) | Peak RSS (MiB) | Groups / gaps |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 × 400 | 16 | 14.035 / 5.989 | 14.050 / 6.397 | 0.593 | 115.5 | 400 / 600 |
-| 4 × 224 | 36 | 11.044 / 10.970 / 10.981 / 10.981 | 44.139 / 0.506 | 1.138 | 115.1 | 896 / 1,344 |
+| 1 × 400 | 16 | 14.061 / 5.865 | 14.223 / 6.960 | 1.380 | 121.2 | 400 / 600 |
+| 4 × 224 | 36 | 11.073 / 10.839 / 11.006 / 10.092 | 44.495 / 3.326 | 3.126 | 119.0 | 896 / 1,344 |
 
-- **18-second source timeout.** Before the staging change, the 400-post case failed after 15 pages at 18.001 seconds. It recorded zero new listings. With [Dayforce checkpoints](../backend/app/jobs/dayforce.py), a fresh session resumed the remaining pages. Final counts were 100 Match, 100 Watch, 200 Reject and 600 gaps.
-- **40-second yield point.** The [discovery worker](../backend/app/jobs/discovery.py) checks the deadline after each source transaction. The fourth board finished at 44.139 seconds, then ranking ran on the next invocation. The yield point is a checkpoint boundary, so a source can extend the invocation past 40 seconds.
-- **90-second worker timeout.** Each invocation ran inside the configured timeout. The longest invocation used 44.139 seconds. Worker timings exclude queue waits, database creation and post-run verification. The CPU measurement includes reading continuation status.
-- **256 MiB worker limit.** Linux process high-water RSS includes Python, SQLite, fixture generation and verification. It is cumulative within each process. Startup after seeding used about 103 MiB. The worker process shared an uncapped development environment. These figures do not measure container memory accounting or enforce the deployed half-CPU allocation.
+- **18-second source timeout.** Before the staging change, the 400-post case failed after 15 pages at 18.001 seconds. It recorded zero new listings. With [Dayforce checkpoints](../backend/app/jobs/dayforce.py), a fresh session resumed the remaining pages. Final counts were 100 Match, 200 Watch, 100 Reject and 600 gaps.
+- **40-second yield point.** The [discovery worker](../backend/app/jobs/discovery.py) checks the deadline after each source transaction. The fourth board finished at 44.495 seconds, then ranking ran on the next invocation. The yield point is a checkpoint boundary, so a source can extend the invocation past 40 seconds.
+- **300-second worker timeout.** Each invocation ran inside the configured timeout. The longest invocation used 44.495 seconds. Worker timings exclude queue waits, database creation and post-run verification. The CPU measurement includes reading continuation status.
+- **256 MiB worker limit.** Linux process high-water RSS includes Python, SQLite, fixture generation and verification. It is cumulative within each process. Startup after seeding used about 108 MiB. The worker process shared an uncapped development environment. These figures do not measure container memory accounting or enforce the deployed half-CPU allocation.
 
-## PostgreSQL migration and restore drill
+## Repeat writes on PostgreSQL
 
-On PostgreSQL 16.10 with pgvector 0.8.0, a fresh upgrade to `0017_dayforce_progress` passed Alembic schema comparison. The same paced 400-post fixture used **113.5 MiB** peak Python process RSS. Fetches took 14.031 and 5.957 seconds. Worker invocations took 14.071 and 6.525 seconds, including 338 ms of ranking in the second invocation. The result matched SQLite with 100 Match, 100 Watch, 200 Reject and 600 gaps. PostgreSQL ran separately on the same host with compiler optimization disabled.
+Two additional scans of the six-board fixture on an isolated PostgreSQL 16.2 instance preserved the benchmark snapshot. Each scan saw 1,944 listings and added zero. The figures compare the December 26 review with a rerun after batching sightings and skipping unchanged posting and ranking writes.
+
+| Per repeat scan | Review | After changes |
+| --- | --- | --- |
+| Listing rows updated | 3,888 | 1,944 |
+| Gap rows updated | 2,916 | 2,916 |
+| Write-ahead log generated | ~11.2 MB | ~6.55 MB |
+
+The repeat measurements used the same synthetic reader and local ranking. Row counts came from the change in `pg_stat_user_tables.n_tup_upd` across the two scans. Log volume came from the difference in `pg_current_wal_insert_lsn()` around each run and can vary with checkpoints. Each sighting still updates its timestamp and resets misses. Each observed gap still advances its latest observation while preserving the original observation date and example.
+
+## Historical PostgreSQL migration and restore drill
+
+On PostgreSQL 16.10 with pgvector 0.8.0, a fresh upgrade to `0017_dayforce_progress` passed Alembic schema comparison. The same paced 400-post fixture used **113.5 MiB** peak Python process RSS. Fetches took 14.031 and 5.957 seconds. Worker invocations took 14.071 and 6.525 seconds, including 338 ms of ranking in the second invocation. The historical evaluator produced 100 Match, 100 Watch, 200 Reject and 600 gaps. PostgreSQL ran separately on the same host with compiler optimization disabled.
 
 Run the [drill](../backend/verify_discovery.py) from the project root against an isolated local PostgreSQL installation. Install the backend development dependencies, put PostgreSQL client tools on `PATH` and use a role allowed to create databases and install the vector extension. Replace the socket path and role below.
 
@@ -89,13 +101,13 @@ The drill generates disposable database names, overrides the application databas
 
 ## Regression checks
 
-Ruff, 270 backend tests, 61 frontend tests, the frontend production build and six upgrade helper tests passed. The known-posting ranking scored **1.000 NDCG@5** against a minimum of 0.80.
+The [two-scan benchmark test](../backend/tests/test_benchmark_discovery.py) checks the current decision split, stable group and evaluation history, updated sightings and gap recency, and the absence of posting and score rewrites on an identical scan.
 
 - [Criteria tests](../backend/tests/test_criteria.py) cover level boundaries, optional French, explicit US-only restrictions, ambiguous virtual locations and the 55 Watch, 53 Watch and 56 Match stack cases.
 - [Ranking tests](../backend/tests/test_ranking.py) keep a one-core job in Watch during budget exhaustion and at perfect semantic similarity.
-- [Gap tests](../backend/tests/test_gaps.py) preserve Kotlin and AWS observations on zero-core rejections. [Handled posting tests](../backend/tests/test_handled.py) distinguish phrase warnings from exact suppression.
+- [Gap tests](../backend/tests/test_gaps.py) preserve Kotlin and AWS observations on zero-core Watch postings. [Handled posting tests](../backend/tests/test_handled.py) distinguish phrase warnings from exact suppression.
 - [Dayforce tests](../backend/tests/test_dayforce.py) exercise worker restart, changed totals and board removal during paging. Incomplete snapshots leave existing miss counts unchanged.
 
 ## Release checks still needed on the target host
 
-Repeat representative board sizes under Compose and observe the worker with `docker stats --no-stream` during fetch, checkpoint and ranking. Check for restarts and interrupted runs. The measurements exclude Redis delivery delay, ARQ startup, external network latency, optional embeddings and near-limit 24 MiB snapshots. Only the PostgreSQL drill includes PostgreSQL I/O. The measurements cannot establish a maximum safe board size or a production service guarantee.
+Repeat representative board sizes under Compose and observe the worker with `docker stats --no-stream` during fetch, checkpoint and ranking. Check for restarts and interrupted runs. The measurements exclude Redis delivery delay, ARQ startup, external network latency, optional embeddings and near-limit 24 MiB snapshots. The PostgreSQL repeat scans and restore drill include PostgreSQL I/O. The measurements cannot establish a maximum safe board size or a production service guarantee.

@@ -3,6 +3,7 @@
 import re
 import uuid
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
@@ -14,7 +15,7 @@ from app.resume.assembly import scrub
 from app.resume.experience import ancestry, limits
 from app.resume.export import chronology, markdown
 from app.resume.grouping import clean
-from app.resume.library import library
+from app.resume.library import LibraryRows, explain_rows, library
 from app.resume.revisions import fingerprint
 from app.resume.support import fact_key
 from app.resume.validator import PhraseDigest, prohibited
@@ -71,7 +72,7 @@ def dependencies(keys, items):
 
 async def fact_history(db, uid, items):
     """Keep immutable receipts without retaining revoked text or contact details."""
-    previous = await receipts(db, uid, ["revision"])
+    previous = list(await receipts(db, uid, ["revision"]))
     latest = {r.claim_id: r for r in previous}
     for c in items.values():
         digest = stamp(c)
@@ -79,24 +80,25 @@ async def fact_history(db, uid, items):
         if prior and prior.digest == digest:
             continue
         data = c.experience or {}
-        db.add(
-            EditorialBlock(
-                user_id=uid,
-                claim_id=c.id,
-                digest=digest,
-                state="revision",
-                created_at=datetime.now(UTC),
-                content=dict(
-                    predecessor=prior.id if prior else None,
-                    parent=c.parent_id,
-                    provenance=c.provenance,
-                    verified=c.verified_by_user,
-                    use=data.get("use", "resume"),
-                    source=str(c.source_doc_id or ""),
-                    dependencies=dependencies([c.id], items),
-                ),
-            )
+        revision = EditorialBlock(
+            user_id=uid,
+            claim_id=c.id,
+            digest=digest,
+            state="revision",
+            created_at=datetime.now(UTC),
+            content=dict(
+                predecessor=prior.id if prior else None,
+                parent=c.parent_id,
+                provenance=c.provenance,
+                verified=c.verified_by_user,
+                use=data.get("use", "resume"),
+                source=str(c.source_doc_id or ""),
+                dependencies=dependencies([c.id], items),
+            ),
         )
+        db.add(revision)
+        previous.append(revision)
+    return previous
 
 
 def current(body, items):
@@ -672,22 +674,46 @@ async def persist(db, uid, channel, files):
         )
 
 
-async def workspace(db, uid, *, save=True):
-    from app.resume.library import explanations
+@dataclass
+class EditorSnapshot:
+    rows: LibraryRows
+    names: set[str]
+    banned: list[str]
+    items: dict[str, ProfileClaim]
+    sources: dict[str, SourceDocument]
+    reasons: dict[str, str]
+    locked: bool
 
-    rows, _, _, names, banned, *_ = await library(db, uid, lock=save)
-    items = await claims(db, uid, save)
-    if save:
+
+async def snapshot(db, uid, *, lock=False):
+    """Reuse evidence only within one transaction and one version of the facts."""
+    memory, sources, reasons = {}, {}, {}
+    rows, _, _, names, banned, *_ = await library(
+        db, uid, lock=lock, memory=memory, reasons=reasons, sources=sources if lock else None
+    )
+    if lock:
         await owner_lock(db, uid)
-    reasons = await explanations(db, uid)
+    items = {c.id: c for c in sorted(memory.values(), key=lambda c: (c.created_at, c.id))}
+    return EditorSnapshot(rows, names, banned, items, sources, explain_rows(rows, reasons), lock)
+
+
+async def workspace(db, uid, *, save=True):
+    return await project(db, uid, await snapshot(db, uid, lock=save))
+
+
+async def project(db, uid, state: EditorSnapshot):
+    rows, names, banned = state.rows, state.names, state.banned
+    items, reasons, save = state.items, state.reasons, state.locked
     entries = {
         k: entry(c, reasons.get(k, "Check evidence and source selection."))
         for k, c in items.items()
     }
     if save:
-        await fact_history(db, uid, items)
+        revisions = await fact_history(db, uid, items)
         await db.flush()
-    for revision in await receipts(db, uid, ["revision"]):
+    else:
+        revisions = await receipts(db, uid, ["revision"])
+    for revision in revisions:
         if revision.claim_id in entries and revision.content["predecessor"]:
             entries[revision.claim_id]["history"].append(
                 "Updated on " + revision.created_at.date().isoformat()
@@ -761,20 +787,22 @@ async def workspace(db, uid, *, save=True):
     )
 
 
-async def purge_stale(db, uid, *, rebuilding=False, withdrawn=None):
+async def purge_stale(db, uid, *, rebuilding: EditorSnapshot | None = None, withdrawn=None):
     """Purge materialized copies on changes made through classic source controls."""
-    if not rebuilding:
+    if rebuilding is not None:
+        items = rebuilding.items
+        sources = {k: doc.redacted_sha256 for k, doc in rebuilding.sources.items()}
+    else:
         await db.execute(delete(ExperienceDocument).where(ExperienceDocument.user_id == uid))
-    items = await claims(db, uid)
-    sources = {
-        str(k): digest
-        for k, digest in await db.execute(
-            select(SourceDocument.id, SourceDocument.redacted_sha256).where(
-                SourceDocument.user_id == uid
+        items = await claims(db, uid)
+        sources = {
+            str(k): digest
+            for k, digest in await db.execute(
+                select(SourceDocument.id, SourceDocument.redacted_sha256).where(
+                    SourceDocument.user_id == uid
+                )
             )
-        )
-    }
-    if not rebuilding:
+        }
         await fact_history(db, uid, items)
     records = await receipts(db, uid, ["approved", "pending"])
     invalid = set()

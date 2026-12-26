@@ -269,8 +269,11 @@ async def run_turn(rpc, model, mode, messages, schema, *, check_consent=None):
         if data["threadId"] != tid or data.get("turnId", turn) != turn:
             raise PlanError(502, UNSAFE)
         if kind == "thread/tokenUsage/updated":
-            total = data["tokenUsage"]["total"]
-            usage = {"input_tokens": total["inputTokens"], "output_tokens": total["outputTokens"]}
+            total = obj(data["tokenUsage"]["total"])
+            usage = {
+                "input_tokens": total.get("inputTokens"),
+                "output_tokens": total.get("outputTokens"),
+            }
             if type(total.get("reasoningOutputTokens")) is int:
                 usage["reasoning_tokens"] = total["reasoningOutputTokens"]
         elif kind == "turn/completed":

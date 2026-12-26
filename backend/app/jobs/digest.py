@@ -124,7 +124,9 @@ async def summary(db, owner, prefs, start, end, *, record=False):
     watch = []
     for row in rows:
         item = {k: row.posting[k] for k in ("title", "company", "url")}
-        item.update(source=source_for_url(row.board_url) or "Unknown", fit=row.fit)
+        item.update(
+            listing_id=str(row.id), source=source_for_url(row.board_url) or "Unknown", fit=row.fit
+        )
         detail = row.fit_detail or {}
         if detail.get("opportunity"):
             item["tier"] = detail["opportunity"]["tier"]

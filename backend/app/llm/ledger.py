@@ -459,13 +459,15 @@ class LlmBudgetLedger:
             daily_requests, daily_tokens, daily_cost, monthly_cost = await self._query_usage_totals(
                 session, user_id, now
             )
-            recent_stmt = (
-                select(LlmRun)
-                .where(LlmRun.user_id == user_id)
-                .order_by(LlmRun.created_at.desc())
-                .limit(recent_limit)
-            )
-            recent_runs = list((await session.execute(recent_stmt)).scalars().all())
+            recent_runs = []
+            if recent_limit > 0:
+                recent_stmt = (
+                    select(LlmRun)
+                    .where(LlmRun.user_id == user_id)
+                    .order_by(LlmRun.created_at.desc())
+                    .limit(recent_limit)
+                )
+                recent_runs = list((await session.execute(recent_stmt)).scalars().all())
             return UsageSnapshot(
                 daily_requests=daily_requests,
                 daily_tokens=daily_tokens,

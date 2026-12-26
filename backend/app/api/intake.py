@@ -151,11 +151,19 @@ async def list_source_documents(
 ) -> list[SourceDocumentSummary]:
     """List current user's resume source documents (never returns raw_text)."""
     stmt = (
-        select(SourceDocument)
+        select(
+            SourceDocument.id,
+            SourceDocument.filename,
+            SourceDocument.mime_type,
+            SourceDocument.uploaded_at,
+            SourceDocument.confirmed_at,
+            SourceDocument.redacted_sha256,
+            SourceDocument.contact_header_json,
+        )
         .where(SourceDocument.user_id == user.id)
         .order_by(SourceDocument.uploaded_at.desc())
     )
-    docs = (await db.execute(stmt)).scalars().all()
+    docs = (await db.execute(stmt)).all()
     return [
         SourceDocumentSummary(
             source_doc_id=doc.id,

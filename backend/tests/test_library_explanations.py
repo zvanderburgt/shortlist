@@ -179,8 +179,12 @@ async def test_real_manual_heading_and_explicit_link_require_both_sources(setup,
         )
     ).raise_for_status()
     for sources in (["manual"], [role["source_doc_id"]], ["manual", role["source_doc_id"]]):
+        version = (await client.get("/api/profile")).json()["version"]
         (
-            await client.put("/api/profile", json={"preferences": {"resume_sources": sources}})
+            await client.put(
+                "/api/profile",
+                json={"version": version, "preferences": {"resume_sources": sources}},
+            )
         ).raise_for_status()
         async with factory() as db:
             status = (await explanations(db, user.id))[child["id"]]

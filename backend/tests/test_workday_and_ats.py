@@ -152,6 +152,56 @@ async def test_workday_limits_repeated_pages_and_429(offline):
             await reader.fetch(client, 1, WD_BOARD)
 
 
+async def test_workday_only_ages_after_verified_complete_snapshots(test_env, offline):
+    factory, owner, _, settings = test_env
+    ctx = {"factory": factory}
+    rows = [{"externalPath": f"/job/Toronto/Developer_{i}"} for i in range(4)]
+
+    def page(total, items):
+        return respx.MockResponse(200, json={"total": total, "jobPostings": items})
+
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        prefs = Preferences(followed_only=True, followed=[WD_BOARD])
+        assert (await client.put("/api/sources", json=prefs.model_dump())).is_success
+        mock.get(f"https://{WD_HOST}/robots.txt").respond(404)
+        listing = mock.post(f"{WD_CXS}/jobs")
+        for row in rows:
+            mock.get(WD_CXS + row["externalPath"]).respond(
+                200,
+                json={"jobPostingInfo": {"title": "Developer", "jobDescription": "Build APIs"}},
+            )
+
+        async def scan(*pages):
+            listing.side_effect = list(pages)
+            uid = (await client.post("/api/sources/runs")).json()["id"]
+            await check_sources(ctx, uid)
+            async with factory() as db:
+                run = await db.get(DiscoveryRun, uuid.UUID(uid))
+                saved = await db.scalars(select(Listing).order_by(Listing.external_id))
+                return run, saved.all()
+
+        run, saved = await scan(page(4, rows))
+        assert run.status == "completed" and len(saved) == 4
+        original = saved[-1].last_seen_at
+        for pages in (
+            [page(4, rows[:2]), page(4, [])],
+            [page(4, rows[:2]), page(4, rows[:2])],
+            [page(4, rows[:2]), page(4, rows[1:3])],
+            [page(4, rows[:2]), page(4, rows[2:3]), page(4, [])],
+            [page(3, rows[:2]), page(4, rows[2:3])],
+        ):
+            previous = saved[0].last_seen_at
+            run, saved = await scan(*pages)
+            result = run.report["results"][0]
+            assert run.status == "partial" and result["skipped"] > 0
+            assert result["expired"] == 0 and saved[0].last_seen_at > previous
+            assert saved[-1].last_seen_at == original and saved[-1].misses == 0
+        for misses in range(1, 4):
+            run, saved = await scan(page(3, rows[:3]))
+            assert run.status == "completed" and saved[-1].misses == misses
+            assert run.report["results"][0]["expired"] == int(misses == 3)
+
+
 @pytest.mark.parametrize("fail_resume", [False, True])
 async def test_workday_known_skip_continuation_and_workspace_filters(
     test_env, offline, monkeypatch, fail_resume

@@ -186,7 +186,9 @@ async def evidence(
         for c in await db.scalars(query.with_for_update(read=purpose == "local") if lock else query)
     }
     if memory is not None:
-        memory.update((k, c) for k, c in rows.items() if c.verified_by_user)
+        # The editor also needs excluded originals for review. Only allowed
+        # claims below are eligible for use, regardless of what was loaded.
+        memory.update(rows)
     allowed = []
     for c in rows.values():
         reason = exclusion(c, rows, purpose)

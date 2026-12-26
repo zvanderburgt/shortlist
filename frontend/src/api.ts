@@ -188,6 +188,12 @@ export interface Feedback {
 }
 export interface Job {
   outcomes?: Partial<Record<keyof typeof milestones, string>>;
+  tracking_revision?: number;
+  submitted_variant_id?: string | null;
+  submitted_version?: number | null;
+  external_resume?: boolean;
+  next_action?: { title: string; due: string; note: string } | null;
+  activity_at?: string;
   application_state?: "in_progress" | "completed" | "dismissed";
   dismissal?: Feedback | null;
   package_built?: boolean;
@@ -375,10 +381,12 @@ export interface Usage {
     cost_usd: string;
     prompt_version?: string | null;
     prompt_template?: string | null;
+    prompt_available?: boolean;
     diagnostics?: {
       thinking: string;
       output_limit: number;
       reservation_only: boolean;
+      usage_estimated?: boolean;
       reasoning_tokens: number | null;
       visible_tokens: number | null;
       finish_reason: string | null;
@@ -400,7 +408,7 @@ export interface Data {
   docs: DocumentInfo[];
   claims: Claim[];
   jobs: Job[];
-  usage: Usage;
+  usage?: Usage;
 }
 export type Run = (label: string, fn: () => Promise<void>) => void;
 export class ApiError extends Error {
@@ -431,6 +439,7 @@ export async function waitForExtraction(
           AbortSignal.timeout(15000),
         );
         complete = !result.pending;
+        if (complete) usageChanged();
       }
       if (complete)
         return await api<Claim[]>(
@@ -470,12 +479,28 @@ let passcode = "";
 export function unlock(value: string) {
   passcode = value;
 }
+export const usageEvent = "shortlist:usage-changed";
+export function usageChanged() {
+  window.dispatchEvent(new Event(usageEvent));
+}
+
+// These requests can charge the provider even if the server returns an error.
+// Background tasks signal completion separately, after polling settles.
+const modelActions = new Set([
+  "/jobs/manual",
+  "/master",
+  "/experience/ask",
+  "/support/review",
+  "/support/batch/review",
+]);
+
 export async function api<T>(
   path: string,
   body?: unknown,
   method = body === undefined ? "GET" : "POST",
   signal?: AbortSignal,
 ): Promise<T> {
+  const build = method === "POST" && /^\/jobs\/[^/]+\/tailor$/.test(path);
   const res = await fetch("/api" + path, {
     method,
     signal,
@@ -483,6 +508,7 @@ export async function api<T>(
     keepalive: method === "POST" && body === undefined && !signal,
     headers: {
       "X-Shortlist-Client": "web",
+      ...(build ? { Prefer: "respond-async" } : {}),
       ...(passcode ? { "X-Shortlist-Passcode": passcode } : {}),
       ...(body !== undefined
         ? {
@@ -498,6 +524,13 @@ export async function api<T>(
     mode: "same-origin",
     redirect: "error",
   });
+  // The build poller signals completion for accepted background work.
+  if (
+    method === "POST" &&
+    res.status !== 202 &&
+    (modelActions.has(path) || build)
+  )
+    usageChanged();
   if (res.status === 204) return undefined as T;
   if (
     res.ok &&

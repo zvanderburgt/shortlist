@@ -187,7 +187,10 @@ async def test_master_and_separate_skills_only_verified_source_lines(setup):
         "resume_sources": [master[0]["source_doc_id"], skills[0]["source_doc_id"]],
         "resume_contact": "",
     }
-    assert (await client.put("/api/profile", json={"preferences": prefs})).is_success
+    version = (await client.get("/api/profile")).json()["version"]
+    assert (
+        await client.put("/api/profile", json={"version": version, "preferences": prefs})
+    ).is_success
     work = bullet(master[2]["claim_text"], master[2]["id"])
     skill = bullet(skills[0]["claim_text"], skills[0]["id"])
     route.reset()
@@ -362,7 +365,10 @@ async def test_contact_approval_and_stale_preference_before_provider(setup):
     assert response.is_success
     assert "internal.example.test" not in response.json()["rendered_html"]
     assert all("internal.example.test" not in call.request.content.decode() for call in route.calls)
-    await client.put("/api/profile", json={"preferences": {"resume_contact": key}})
+    version = (await client.get("/api/profile")).json()["version"]
+    await client.put(
+        "/api/profile", json={"version": version, "preferences": {"resume_contact": key}}
+    )
     assert (await client.post(job + "/tailor")).status_code == 409
     assert route.call_count == 1
 
@@ -374,7 +380,10 @@ async def test_explicit_manual_source_allows_verified_legacy_entries(setup, test
     async with test_env[0]() as db:
         (await db.get(ProfileClaim, "real")).provenance = None
         await db.commit()
-    await client.put("/api/profile", json={"preferences": {"resume_sources": ["manual"]}})
+    version = (await client.get("/api/profile")).json()["version"]
+    await client.put(
+        "/api/profile", json={"version": version, "preferences": {"resume_sources": ["manual"]}}
+    )
     route.mock(return_value=completion(lines=[bullet(ORIGINAL)]))
     draft = (await client.post(job + "/tailor")).raise_for_status().json()
     assert ORIGINAL in draft["rendered_markdown"]

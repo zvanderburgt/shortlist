@@ -9,13 +9,12 @@ from pydantic import Field, StrictBool
 
 from app.api.claims import invalidate_approvals, set_verified
 from app.api.support import classify
-from app.db.models import EditorialBlock, ProfileClaim, SourceDocument, new_claim_id
+from app.db.models import EditorialBlock, ProfileClaim, new_claim_id
 from app.resume import documents as doc
 from app.resume import master
 from app.resume.assembly import project_dates_fit
 from app.resume.experience import Use, ancestry
 from app.resume.grouping import clean, valid_parent
-from app.resume.library import explanations, library
 from app.resume.revisions import fingerprint
 from app.resume.support import correction_link, identity, relationship
 from app.resume.tailoring import ClaimId, Contract
@@ -195,10 +194,11 @@ def fact(uid, b, d, items):
 
 
 async def decide(db, uid, review):
-    view = await doc.workspace(db, uid)
+    before = await doc.snapshot(db, uid, lock=True)
+    view = await doc.project(db, uid, before)
     if view["revision"] != review.revision:
         raise HTTPException(409, "Experience changed. Reload and compare before saving.")
-    items = await doc.claims(db, uid)
+    items = before.items
     old = await doc.receipts(db, uid, ["pending", "approved"])
     pending = {r.id: r for r in old if r.state == "pending"}
     narratives = {
@@ -214,7 +214,6 @@ async def decide(db, uid, review):
             409, "Choose one change per fact and review the alternatives separately."
         )
     now = datetime.now(UTC)
-    _, _, _, names, banned, *_ = await library(db, uid)
     changed = set()
     corrected = {
         d.id
@@ -278,9 +277,7 @@ async def decide(db, uid, review):
             if b["agent"] and not d.attest:
                 raise HTTPException(422, "Confirm your contribution to this agent report first.")
             if b["document_id"]:
-                src = await db.get(
-                    SourceDocument, uuid.UUID(b["document_id"]), populate_existing=True
-                )
+                src = before.sources.get(b["document_id"])
                 if not src or src.user_id != uid or src.redacted_sha256 != b["document_hash"]:
                     raise HTTPException(409, "Recheck the current redacted document.")
                 if not src.confirmed_at:
@@ -374,8 +371,9 @@ async def decide(db, uid, review):
                     previous.decided_at = now
                     previous.content = {}
     await db.flush()
-    reasons = await explanations(db, uid)
-    rows, *_ = await library(db, uid)
+    after = await doc.snapshot(db, uid, lock=True)
+    reasons, rows, items = after.reasons, after.rows, after.items
+    names, banned = after.names, after.banned
     for k in changed:
         c = items[k]
         if not c.verified_by_user:
@@ -434,8 +432,8 @@ async def decide(db, uid, review):
         }
         r.content = b
     await db.flush()
-    await doc.purge_stale(db, uid, rebuilding=True)
+    await doc.purge_stale(db, uid, rebuilding=after)
     if changed:
         await master.invalidate(db, uid)
     await db.flush()
-    return await doc.workspace(db, uid)
+    return await doc.project(db, uid, after)

@@ -77,6 +77,7 @@ it("keeps hard limits and existing profile fields when adding targets", async ()
   expect(request).not.toHaveBeenCalled();
   await user.type(high, "0");
   await user.click(save);
+  expect(JSON.parse(String(request.mock.calls[0][1].body)).version).toBe(1);
   expect(
     JSON.parse(String(request.mock.calls[0][1].body)).preferences,
   ).toMatchObject({
@@ -92,4 +93,64 @@ it("keeps hard limits and existing profile fields when adding targets", async ()
     target_salary_min_cad: 85000,
     target_salary_max_cad: 90000,
   });
+});
+
+it("keeps a conflicting draft until the user chooses to reload the saved limits", async () => {
+  const user = userEvent.setup();
+  const profile = {
+    version: 2,
+    preferences: {
+      target_roles: [],
+      target_locations: [],
+      work_modes: [],
+      blocked_terms: [],
+      blocked_companies: [],
+      dealbreakers: [],
+      resume_sources: null,
+      resume_contact: null,
+    },
+    expanded_roles: {},
+    skill_aliases: {},
+  };
+  const latest = {
+    ...profile,
+    version: 3,
+    preferences: {
+      ...profile.preferences,
+      resume_sources: [],
+      resume_contact: "",
+    },
+  };
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ detail: "Conflict" }, { status: 409 }),
+    )
+    .mockResolvedValueOnce(Response.json(latest));
+  vi.stubGlobal("fetch", request);
+  const patch = vi.fn();
+  const next = vi.fn();
+  render(
+    <ProfilePage
+      panel="preferences"
+      data={{ profile, docs: [], claims: [], locations: [] } as unknown as Data}
+      patch={patch}
+      run={(_, fn) => void fn()}
+      next={next}
+    />,
+  );
+  const context = screen.getByLabelText<HTMLTextAreaElement>(
+    "Preferred work context",
+  );
+  await user.type(context, "My draft");
+  await user.click(screen.getByText(/Save & continue/));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("No sources");
+  expect(alert.textContent).toContain("No contact details");
+  expect(context.value).toBe("My draft");
+  expect(patch).not.toHaveBeenCalled();
+  expect(next).not.toHaveBeenCalled();
+  await user.click(screen.getByText(/Discard draft and reload/));
+  expect(patch).toHaveBeenCalledWith({ profile: latest });
+  expect(request).toHaveBeenCalledTimes(2);
 });

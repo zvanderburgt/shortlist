@@ -181,3 +181,59 @@ it("keeps the scheduled report separate from current inbox results", async () =>
     screen.getByRole("button", { name: /0 Matches scoring 50/ }),
   ).toBeTruthy();
 });
+
+it("links new recommendations to exact posting IDs and preserves older source links", async () => {
+  const user = userEvent.setup();
+  const openListing = vi.fn();
+  const now = new Date().toISOString();
+  const match = {
+    title: "Developer",
+    company: "Lake",
+    source: "Lever",
+    fit: 87,
+    url: "https://example.com/1",
+  };
+  vi.stubGlobal("fetch", async () =>
+    Response.json({
+      latest: null,
+      next_at: now,
+      preview: {
+        start: now,
+        end: now,
+        matches: 2,
+        new: 2,
+        fetched: 3,
+        tokens: 10,
+        usd: 0,
+        min_fit: 50,
+        top: [
+          { ...match, listing_id: "one" },
+          { ...match, title: "Earlier listing", url: "https://example.com/2" },
+        ],
+        watch: [
+          {
+            ...match,
+            title: "Watch listing",
+            listing_id: "three",
+            url: "https://example.com/3",
+          },
+        ],
+        watch_count: 1,
+      },
+    }),
+  );
+  render(<MorningDigest browse={vi.fn()} openListing={openListing} />);
+  const link = await screen.findByRole("link", { name: "Developer" });
+  expect(link.getAttribute("href")).toBe("/shortlist#listing=one");
+  await user.click(link);
+  expect(openListing).toHaveBeenCalledWith("one");
+  expect(screen.queryByRole("link", { name: "Earlier listing" })).toBeNull();
+  expect(
+    screen
+      .getByRole("link", { name: "Lever · Earlier listing at Lake" })
+      .getAttribute("href"),
+  ).toBe("https://example.com/2");
+  await user.click(screen.getByText("Watch jobs (1)"));
+  await user.click(screen.getByRole("link", { name: "Watch listing" }));
+  expect(openListing).toHaveBeenLastCalledWith("three");
+});

@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import {
   api,
+  ApiError,
   Claim,
   DocumentInfo,
   Data,
@@ -33,6 +34,7 @@ import { Citations, SupportingImport } from "./SupportingImport";
 import "./Experience.css";
 
 type Props = {
+  strengthenId?: string;
   data: Pick<Data, "profile" | "docs" | "claims" | "locations">;
   patch: (data: Partial<Data>) => void;
   run: Run;
@@ -191,6 +193,52 @@ function Hometown({
   );
 }
 
+function PreferenceConflict({
+  latest,
+  docs,
+  reload,
+}: {
+  latest: Profile;
+  docs: DocumentInfo[];
+  reload: () => void;
+}) {
+  const notice = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => notice.current?.focus(), [latest]);
+  const { resume_sources: sources, resume_contact: contact } =
+    latest.preferences;
+  const documentName = (id: string) => {
+    const doc = docs.find((d) => d.source_doc_id === id);
+    return doc ? docName(doc) : "Unavailable document";
+  };
+  return (
+    <div role="alert" className="stack" tabIndex={-1} ref={notice}>
+      <strong>Preferences changed elsewhere. Your draft is still below.</strong>
+      <p>
+        Saved résumé sources{" · "}
+        {sources == null
+          ? "All eligible sources"
+          : sources
+              .map((id) =>
+                id === "manual" ? "Verified manual entries" : documentName(id),
+              )
+              .join(", ") || "No sources"}
+      </p>
+      <p>
+        Saved contact details{" · "}
+        {contact == null
+          ? "Latest approved contact header"
+          : contact
+            ? documentName(contact)
+            : "No contact details"}
+      </p>
+      <p>Copy any edits you want to keep before reloading.</p>
+      <button type="button" className="secondary" onClick={reload}>
+        Discard draft and reload saved preferences
+      </button>
+    </div>
+  );
+}
+
 function Preferences({
   docs,
   cities,
@@ -283,6 +331,7 @@ function Preferences({
           if (name.trim()) aliases[name.trim()] = list(rest.join("="));
         }
         save({
+          version: profile.version,
           preferences: {
             ...p,
             resume_sources: f.has("limitSources")
@@ -1544,6 +1593,7 @@ type Panel = "skills" | "preferences" | "import";
 type Composer = { target?: string; initial?: Preview; additive: boolean };
 export function ProfilePage(props: Props) {
   const { data, patch, run, active = true, localOnly } = props;
+  const [conflict, setConflict] = useState<Profile>();
   const [localPanel, select] = useState<Panel>();
   const [session, setSession] = useState(0);
   const [hasSessions, remember] = useState(false);
@@ -1559,6 +1609,11 @@ export function ProfilePage(props: Props) {
       ? props.panel
       : (localPanel ?? (hasExperience && !inProgress ? "skills" : "import"));
   const enabled = active && panel === "skills";
+  useEffect(() => {
+    if (enabled && props.strengthenId) {
+      ask((current) => current ?? { id: props.strengthenId });
+    }
+  }, [enabled, props.strengthenId]);
   const [visited, visit] = useState(enabled);
   useLayoutEffect(() => {
     if (panel === "import" && !composer) start({ additive: hasExperience });
@@ -1669,6 +1724,16 @@ export function ProfilePage(props: Props) {
       </div>
       <section className="card stack" id="profile-panel">
         <div hidden={panel !== "preferences"}>
+          {conflict && (
+            <PreferenceConflict
+              latest={conflict}
+              docs={data.docs}
+              reload={() => {
+                patch({ profile: conflict });
+                setConflict(undefined);
+              }}
+            />
+          )}
           <Preferences
             docs={data.docs}
             cities={data.locations}
@@ -1676,9 +1741,17 @@ export function ProfilePage(props: Props) {
             profile={data.profile}
             save={(payload) =>
               run("Saving preferences", async () => {
-                patch({
-                  profile: await api<Profile>("/profile", payload, "PUT"),
-                });
+                try {
+                  patch({
+                    profile: await api<Profile>("/profile", payload, "PUT"),
+                  });
+                } catch (error) {
+                  if (!(error instanceof ApiError && error.status === 409))
+                    throw error;
+                  setConflict(await api<Profile>("/profile"));
+                  return;
+                }
+                setConflict(undefined);
                 go(inProgress || !hasExperience ? "import" : "skills");
               })
             }

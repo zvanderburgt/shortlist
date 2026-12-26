@@ -577,9 +577,13 @@ it("shows opportunity evidence and allows requesting a full review below the pre
     });
   });
   vi.stubGlobal("fetch", load);
-  render(<Inbox />);
+  const { rerender } = render(<Inbox />);
   await user.click(await screen.findByRole("button", { name: "Developer" }));
   await screen.findByText("Check product scope");
+  expect(
+    screen.queryByRole("button", { name: "Request full review with Fast" }),
+  ).toBeNull();
+  rerender(<Inbox score={vi.fn()} />);
   screen.getByText(/1 awaiting opportunity review/);
   screen.getByText(
     /Reviewed · Confirm whether you can work remotely from Canada/,
@@ -635,3 +639,100 @@ it("selects a posting without expanding it and returns focus to results on page 
   await screen.findByText("Analyst");
   expect(document.activeElement).toBe(results);
 });
+
+it("saves the checked discoveries and restores the batch with filters intact", async () => {
+  const user = userEvent.setup();
+  const items = ["One", "Two", "Three"].map((id) => ({
+    id,
+    posting: { title: id, company: "Pine", url: "https://example.com/" + id },
+    source: "Lever",
+    last_seen: "2026-01-01",
+  }));
+  const writes = vi.fn();
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    if (init.method === "PUT") {
+      writes(url, JSON.parse(String(init.body)));
+      return Response.json({});
+    }
+    return Response.json({
+      items: writes.mock.calls.length === 1 ? items.slice(2) : items,
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const score = vi.fn();
+  render(<Inbox score={score} query="q=Pine&work_mode=remote" />);
+  await user.click(await screen.findByLabelText("Select all on this page"));
+  await user.click(screen.getByLabelText("Select Three at Pine"));
+  await user.click(screen.getByRole("button", { name: "Save selected" }));
+  await screen.findByText("2 selected jobs · Saved");
+  await user.click(await screen.findByText("Undo"));
+  await screen.findByText("2 selected jobs · Restored to Inbox");
+  await screen.findByLabelText("Select One at Pine");
+  expect(writes.mock.calls).toEqual([
+    ["/api/sources/listings/reviews", { ids: ["One", "Two"], state: "saved" }],
+    ["/api/sources/listings/reviews", { ids: ["One", "Two"], state: "inbox" }],
+  ]);
+  expect(
+    fetch.mock.calls
+      .filter(([, init]) => init.method === "GET")
+      .every(
+        ([url]) => url.includes("work_mode=remote") && url.includes("q=Pine"),
+      ),
+  ).toBe(true);
+  expect(score).not.toHaveBeenCalled();
+});
+
+it("opens a digest item in its current group and explains a removed recommendation", async () => {
+  const user = userEvent.setup();
+  const openRanked = vi.fn();
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (url === "/api/sources/listings?listing_id=original")
+      return Response.json({
+        focused_view: "saved",
+        items: [
+          {
+            id: "replacement",
+            posting: {
+              title: "Analyst",
+              company: "Pine",
+              description: "Work with data",
+              url: "https://example.com/job",
+            },
+            job_id: "j",
+            source: "Lever",
+            last_seen: "2026-01-01",
+          },
+        ],
+      });
+    if (url === "/api/sources/listings?listing_id=gone")
+      return Response.json({ detail: "Gone" }, { status: 404 });
+    throw new Error("Unexpected request");
+  });
+  const { rerender } = render(
+    <Inbox score={vi.fn()} query="listing=original" openRanked={openRanked} />,
+  );
+  await screen.findByText("Work with data");
+  expect(screen.getByText("Saved")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Open ranked job" }));
+  expect(openRanked).toHaveBeenCalledWith("j");
+  rerender(<Inbox score={vi.fn()} query="listing=gone" />);
+  await screen.findByText(/no longer in your discovery history/);
+  expect(screen.queryByText("Work with data")).toBeNull();
+});
+
+it.each([
+  [0, ""],
+  [20, "offset=10"],
+  [23, "offset=20"],
+])(
+  "redirects a stale page directly to the final page of %i postings",
+  async (total, target) => {
+    const updateQuery = vi.fn();
+    const load = vi.fn(async () => Response.json({ items: [], total }));
+    vi.stubGlobal("fetch", load);
+    render(<Inbox query="offset=1000" updateQuery={updateQuery} />);
+    await waitFor(() => expect(updateQuery).toHaveBeenCalledWith(target));
+    expect(load).toHaveBeenCalledOnce();
+  },
+);

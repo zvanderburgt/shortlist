@@ -85,3 +85,57 @@ it("reviews normalized imports, invalidates edited previews and removes saved en
     ),
   ).toBe(true);
 });
+
+it("searches private experience locally and keeps learning goals outside claims", async () => {
+  const user = userEvent.setup();
+  const goal = { skill: "Kotlin", key: "kotlin" };
+  const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+    if (init.method === "PUT")
+      return Response.json(JSON.parse(String(init.body)).enabled ? [goal] : []);
+    return Response.json({
+      items: [{ ...goal, count: 2, examples: [] }],
+      goals: [],
+    });
+  });
+  vi.stubGlobal("fetch", fetch);
+  const navigate = vi.fn();
+  render(
+    <DiscoveryHistory
+      changed={vi.fn()}
+      navigate={navigate}
+      claims={[
+        {
+          id: "one",
+          category: "project",
+          claim_text: "Created a Kotlin app",
+          employer_or_context: "Personal",
+          verified_by_user: false,
+          date_range: null,
+          experience: { use: "private" },
+        },
+      ]}
+    />,
+  );
+  await user.click(screen.getByText("Skill gap history"));
+  await user.click(await screen.findByText("Kotlin · 2 jobs"));
+  await user.click(screen.getByText("Find evidence"));
+  expect(screen.getByText("Created a Kotlin app")).toBeTruthy();
+  expect(screen.getByText(/Needs review · Private/)).toBeTruthy();
+  await user.type(screen.getByRole("searchbox"), " native");
+  expect(screen.queryByText("Created a Kotlin app")).toBeNull();
+  await user.click(screen.getByText("Review in Experience & Skills"));
+  expect(navigate).toHaveBeenCalledWith("/experience/skills");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByText("Add to learning goals"));
+  await screen.findByText("Kotlin added to learning goals.");
+  await user.click(screen.getByLabelText("Remove Kotlin from learning goals"));
+  await screen.findByText("Kotlin removed from learning goals.");
+  expect(
+    fetch.mock.calls
+      .slice(1)
+      .map(([url, init]) => [url, JSON.parse(String(init.body))]),
+  ).toEqual([
+    ["/api/sources/gaps/goal", { skill: "Kotlin", enabled: true }],
+    ["/api/sources/gaps/goal", { skill: "Kotlin", enabled: false }],
+  ]);
+});

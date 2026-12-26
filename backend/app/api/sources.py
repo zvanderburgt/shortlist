@@ -290,6 +290,7 @@ async def active_run(db: AsyncSession, owner):
 
 @local_router.get("/listings")
 async def listings(
+    listing_id: uuid.UUID | None = None,
     q: str = Query("", max_length=120),
     offset: int = Query(0, ge=0),
     view: workspace.View = "inbox",
@@ -327,6 +328,7 @@ async def listings(
         offset,
         decision,
         active_run=active,
+        listing_id=listing_id,
     )
     return page | {"run_active": active is not None}
 
@@ -580,7 +582,19 @@ async def gap_history(
     until = (
         datetime.combine(end + timedelta(days=1), time.min, UTC) if end and end < date.max else None
     )
-    return {"items": await gaps.report(db, user.id, first, until, limit, still_missing)}
+    return {
+        "items": await gaps.report(db, user.id, first, until, limit, still_missing),
+        "goals": await gaps.goals(db, user.id),
+    }
+
+
+@router.put("/gaps/goal")
+async def update_goal(
+    body: gaps.GoalUpdate,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await gaps.set_goal(db, user.id, body)
 
 
 @router.get("/handled")

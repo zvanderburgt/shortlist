@@ -133,12 +133,15 @@ class Runtime:
                         },
                     )
                     if outcome != "missing":
+                        total = {"inputTokens": 111, "outputTokens": 22}
+                        if outcome == "partial":
+                            del total["outputTokens"]
                         self.send(
                             writer,
                             method="thread/tokenUsage/updated",
                             params={
                                 **event,
-                                "tokenUsage": {"total": {"inputTokens": 111, "outputTokens": 22}},
+                                "tokenUsage": {"total": total},
                             },
                         )
                     turn = dict(id="turn", status="completed")
@@ -415,3 +418,35 @@ async def test_slow_codex_turn_is_a_timeout_not_a_service_failure(
     with pytest.raises(TimeoutError):
         await codex.complete(cfg, user.id, "fast", "default", [], Probe)
     assert started.is_set()
+
+
+@pytest.mark.parametrize("outcome", ["policy", "missing", "partial"])
+async def test_device_reserve_only_after_turn_start(workspace, test_env, runtime, outcome):
+    _, cfg = workspace
+    factory, user, _, _ = test_env
+    runtime.accounts.add(user.id.hex + "deep")
+    codex.marker(cfg, user.id, "deep").touch()
+    settings = candidate(cfg, Connection.model_validate(SPLIT))
+    ledger = LlmBudgetLedger(factory, settings)
+    client = OpenAICompatClient(settings, ledger)
+    runtime.outcomes = [outcome]
+    if outcome == "policy":
+        runtime.config["mcp_servers"] = {"untrusted": {}}
+    with pytest.raises(PlanError):
+        await client.complete_structured(
+            user_id=user.id,
+            slot="deep",
+            task_type="extract_jd",
+            response_schema=Probe,
+            messages=[{"role": "user", "content": "test"}],
+        )
+    snapshot = await ledger.get_usage_snapshot(user.id)
+    (run,) = snapshot.recent_runs
+    assert snapshot.daily_cost_usd == 0
+    if outcome == "policy":
+        assert snapshot.daily_tokens == 0 and not run.diagnostics.get("usage_estimated")
+    else:
+        assert run.diagnostics["usage_estimated"]
+        assert run.output_tokens == settings.output_limit("extract_jd") and run.input_tokens > 0
+        if outcome == "partial":
+            assert run.input_tokens == 111

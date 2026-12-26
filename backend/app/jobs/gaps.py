@@ -1,13 +1,52 @@
 """Historical first-observation windows and live verified-evidence filtering."""
 
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.db.models import CandidateProfile, ListingGap
-from app.jobs.criteria import name_key
+from app.db.models import CandidateProfile, LearningGoal, ListingGap, User
+from app.jobs.criteria import Name, StrictModel, name_key
 from app.jobs.decisions import known_skills, matches
 from app.resume.experience import evidence as experience_evidence
+
+
+class GoalUpdate(StrictModel):
+    skill: Name
+    enabled: bool
+
+
+async def goals(db, owner):
+    return [
+        {"key": goal.skill_key, "skill": goal.name}
+        for goal in await db.scalars(
+            select(LearningGoal)
+            .where(LearningGoal.user_id == owner)
+            .order_by(LearningGoal.skill_key)
+        )
+    ]
+
+
+async def set_goal(db, owner, body: GoalUpdate):
+    key = name_key(body.skill)
+    await db.scalar(select(User.id).where(User.id == owner).with_for_update())
+    existing = await db.get(LearningGoal, (owner, key))
+    if body.enabled and not existing:
+        # Only accept names from the owner's observed gaps. Once saved, the goal
+        # can still be removed after discovery history has been cleared.
+        name = await db.scalar(
+            select(ListingGap.name)
+            .where(ListingGap.user_id == owner, ListingGap.skill_key == key)
+            .order_by(ListingGap.last_observed_at.desc(), ListingGap.group_id)
+            .limit(1)
+        )
+        if not name:
+            raise HTTPException(404, "Skill gap no longer available. Refresh gap history.")
+        db.add(LearningGoal(user_id=owner, skill_key=key, name=name))
+    elif not body.enabled and existing:
+        await db.delete(existing)
+    await db.commit()
+    return await goals(db, owner)
 
 
 async def observe(db, owner, observations, rules, now):
@@ -93,7 +132,9 @@ async def report(db, owner, start, end, limit, still_missing=False):
     )
     totals = {}
     for row in await db.execute(query):
-        item = totals.setdefault(row.skill_key, dict(skill=row.name, count=row.total, examples=[]))
+        item = totals.setdefault(
+            row.skill_key, dict(key=row.skill_key, skill=row.name, count=row.total, examples=[])
+        )
         item["examples"].append(
             dict(
                 **row.example,

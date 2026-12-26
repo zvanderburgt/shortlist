@@ -11,8 +11,10 @@ import structlog
 from fastapi import Depends, FastAPI, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.builds import router as builds_router
 from app.api.chatgpt import SignIn
 from app.api.chatgpt import router as chatgpt_router
 from app.api.claims import router as claims_router
@@ -29,6 +31,7 @@ from app.api.jobs import router as jobs_router
 from app.api.master import router as master_router
 from app.api.ops import router as ops_router
 from app.api.profile import router as profile_router
+from app.api.readiness import router as readiness_router
 from app.api.sessions import router as experience_router
 from app.api.sources import local_router as local_sources
 from app.api.sources import router as sources_router
@@ -40,7 +43,7 @@ from app.auth.deps import get_current_user
 from app.auth.password import Sessions
 from app.auth.password import router as password_router
 from app.config import Settings, get_settings
-from app.db.models import User
+from app.db.models import CandidateProfile, ProfileClaim, User
 from app.db.seed import ensure_default_user
 from app.db.session import check_db_connection, dispose_engine, get_db, get_session_factory
 from app.llm.connection import configured
@@ -159,6 +162,27 @@ def create_app() -> FastAPI:
             auth_mode=cfg.auth_mode,
         )
 
+    @application.get("/api/me/summary", tags=["auth"])
+    async def workspace_summary(
+        user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> dict[str, bool | int]:
+        """Digest needs only counts and whether matching criteria are enabled."""
+        criteria = (
+            select(CandidateProfile.preferences_json["criteria"])
+            .where(CandidateProfile.user_id == user.id)
+            .order_by(CandidateProfile.version.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        stmt = select(
+            func.count(ProfileClaim.id),
+            func.count().filter(ProfileClaim.verified_by_user.is_(False)),
+            criteria,
+        ).where(ProfileClaim.user_id == user.id)
+        claims, unconfirmed, rules = (await db.execute(stmt)).one()
+        return {"claims": claims, "unconfirmed": unconfirmed, "has_criteria": rules is not None}
+
     application.state.sessions = Sessions()
     application.include_router(password_router)
     application.include_router(upgrade_router)
@@ -171,6 +195,10 @@ def create_app() -> FastAPI:
     application.include_router(connection_router)
     # Local experience tools are usable during setup. Deep operations check configured separately.
     for local in (
+        jobs_router,
+        readiness_router,
+        builds_router,
+        variants_router,
         local_sources,
         local_digests,
         discovery_coverage_router,
@@ -184,12 +212,10 @@ def create_app() -> FastAPI:
     ):
         application.include_router(local, dependencies=[Depends(get_current_user)])
     for router in (
-        jobs_router,
         master_router,
         sources_router,
         digests_router,
         ops_router,
-        variants_router,
     ):
         application.include_router(router, dependencies=[Depends(configured)])
 

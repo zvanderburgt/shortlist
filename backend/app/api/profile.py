@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,14 +50,45 @@ def _to_profile_response(profile: CandidateProfile) -> CandidateProfileResponse:
     )
 
 
-async def _get_or_create_profile(db: AsyncSession, user: User) -> CandidateProfile:
+def _profile_conflict() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail="Reload preferences and compare résumé sources and contact details.",
+    )
+
+
+async def _current_profile(
+    db: AsyncSession, user: User, *, writing: bool = False
+) -> CandidateProfile | None:
     stmt = (
         select(CandidateProfile)
         .where(CandidateProfile.user_id == user.id)
         .order_by(CandidateProfile.version.desc())
         .limit(1)
     )
-    profile = (await db.execute(stmt)).scalar_one_or_none()
+    sqlite = db.get_bind().dialect.name == "sqlite"
+    if writing and sqlite:
+        # SQLite ignores FOR UPDATE. Acquire its write lock before reading.
+        await db.execute(update(User).where(User.id == user.id).values(id=User.id))
+    profile = await db.scalar(stmt.with_for_update() if writing else stmt)
+    if profile is not None:
+        return profile
+
+    # Serialize first creation when there is no profile row to lock yet.
+    if not sqlite:
+        await db.scalar(select(User.id).where(User.id == user.id).with_for_update())
+    elif not writing:
+        await db.execute(update(User).where(User.id == user.id).values(id=User.id))
+    # Never lock an existing profile after the owner. If another request created
+    # it while we waited, a writer must start again with the new version.
+    profile = await db.scalar(stmt)
+    if writing and profile is not None:
+        raise _profile_conflict()
+    return profile
+
+
+async def _get_or_create_profile(db: AsyncSession, user: User) -> CandidateProfile:
+    profile = await _current_profile(db, user)
     if profile is not None:
         return profile
 
@@ -91,13 +122,15 @@ async def update_profile(
     db: AsyncSession = Depends(get_db),
 ) -> CandidateProfileResponse:
     """Update the current user's preferences, expanded roles, and skill aliases."""
-    stmt = (
-        select(CandidateProfile)
-        .where(CandidateProfile.user_id == user.id)
-        .order_by(CandidateProfile.version.desc())
-        .limit(1)
-    )
-    existing = (await db.execute(stmt)).scalar_one_or_none()
+    existing = await _current_profile(db, user, writing=True)
+    # Legacy callers can still save search preferences if they leave both
+    # disclosure settings untouched. Explicit null broadens access too.
+    if body.version is None:
+        conflict = bool({"resume_sources", "resume_contact"} & body.preferences.model_fields_set)
+    else:
+        conflict = existing is None or existing.version != body.version
+    if conflict:
+        raise _profile_conflict()
     if existing is None:
         profile = CandidateProfile(
             user_id=user.id,
@@ -119,9 +152,11 @@ async def update_profile(
         profile.skill_aliases_json = body.skill_aliases
         profile.updated_at = datetime.now(UTC)
 
+    await db.flush()
+    await db.refresh(profile, attribute_names=["updated_at"])
+    saved = _to_profile_response(profile)
     await commit_experience(db, user.id)
-    await db.refresh(profile)
-    return _to_profile_response(profile)
+    return saved
 
 
 @router.get("/locations")

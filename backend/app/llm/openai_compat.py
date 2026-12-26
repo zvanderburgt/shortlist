@@ -20,7 +20,7 @@ from pydantic import BaseModel, ValidationError
 from app.config import DEFAULT_CLAIM_RESERVATION, Settings
 from app.llm import codex, plan
 from app.llm.catalog import high_claim_limits, is_go_deepseek_flash, provider
-from app.llm.diagnostics import counters, read_completion
+from app.llm.diagnostics import IncompleteStream, counters, read_completion
 from app.llm.errors import LLMError, LLMRequestError, StructuredOutputError
 from app.llm.ledger import LlmBudgetLedger, opportunity_metadata
 from app.llm.pricing import compute_cost_usd, estimate_input_tokens
@@ -42,10 +42,6 @@ def build_chat_completions_url(base_url: str) -> str:
     if stripped.endswith("/chat/completions"):
         return stripped
     return f"{stripped}/chat/completions"
-
-
-class IncompleteStream(Exception):
-    """Missing final usage, malformed event or truncated stream."""
 
 
 async def _request_chat(client, url, headers, payload, started):
@@ -71,20 +67,24 @@ def _strip_json_code_fence(text: str) -> str:
     return match.group(1).strip() if match else text.strip()
 
 
-def _extract_usage_tokens(body: dict[str, Any]) -> tuple[int, int]:
-    usage = body.get("usage")
+def _extract_usage_tokens(usage: Any) -> tuple[int | None, int | None]:
+    """Keep valid counters independently, including explicitly reported zero."""
     if not isinstance(usage, dict):
-        return 0, 0
-    prompt_tokens = usage.get("prompt_tokens")
-    if prompt_tokens is None:
-        prompt_tokens = usage.get("input_tokens", 0)
-    completion_tokens = usage.get("completion_tokens")
-    if completion_tokens is None:
-        completion_tokens = usage.get("output_tokens", 0)
-    try:
-        return max(0, int(prompt_tokens or 0)), max(0, int(completion_tokens or 0))
-    except (TypeError, ValueError):
-        return 0, 0
+        return None, None
+
+    def count(*names: str) -> int | None:
+        for key in names:
+            value = usage.get(key)
+            if type(value) is int and 0 <= value <= 2**31 - 1:
+                return value
+        return None
+
+    return count("prompt_tokens", "input_tokens"), count("completion_tokens", "output_tokens")
+
+
+def _uncertain_status(status: int) -> bool:
+    # Timeouts and upstream failures can follow a billable generation.
+    return status >= 500 or status == 408 or 200 <= status < 300
 
 
 def _extract_message_content(body: dict[str, Any]) -> str:
@@ -284,6 +284,7 @@ class OpenAICompatClient:
         max_attempts = 1 + self._settings.llm_max_retries
         attempts_made = 0
 
+        dispatched = False
         for attempt in range(max_attempts):
             attempts_made += 1
             token = await grant.token() if grant else None
@@ -305,20 +306,50 @@ class OpenAICompatClient:
             first_text_ms = None
             streamed = None
 
-            async def check_consent(reservation=run_id):
-                nonlocal finalized
+            async def check_consent(reservation=run_id, *, dispatch=True):
+                nonlocal finalized, dispatched
                 try:
                     if still_allowed and not await still_allowed():
                         raise LLMError("Evidence changed", error_code="evidence_changed")
-                except Exception:
+                    dispatched = dispatch
+                except (Exception, asyncio.CancelledError):
                     # Consent checks run before dispatch, even when the provider goes offline.
                     await self._ledger.release_unsent(reservation)
                     finalized = True
                     raise
 
+            async def fail(
+                status, code, *, uncertain=True, usage=None, reservation=run_id, since=started
+            ):
+                nonlocal finalized
+                if finalized:
+                    return
+                reported_in, reported_out = _extract_usage_tokens(usage)
+                # Keep reservations when a model may have run. Connection setup
+                # failures and explicit rejections still count as request attempts.
+                estimate = dispatched and (uncertain or bool(usage))
+                in_tok = (
+                    reported_in if reported_in is not None else estimated_tokens if estimate else 0
+                )
+                out_tok = (
+                    reported_out if reported_out is not None else estimate_out if estimate else 0
+                )
+                estimated = estimate and (reported_in is None or reported_out is None)
+                await self._ledger.finalize_attempt(
+                    reservation,
+                    status=status,
+                    input_tokens=in_tok,
+                    output_tokens=out_tok,
+                    cost_usd=compute_cost_usd(model_id, in_tok, out_tok, cfg),
+                    latency_ms=int((time.monotonic() - since) * 1000),
+                    error_code=code,
+                    diagnostics={"usage_estimated": True} if estimated else None,
+                )
+                finalized = True
+
             try:
-                # Revalidate after the budget wait and again after Codex session setup.
-                await check_consent()
+                # Codex checks again immediately before it starts the actual turn.
+                await check_consent(dispatch=not (cfg.plan_slot and cfg.codex_device))
                 if cfg.plan_slot:
                     try:
                         if cfg.codex_device:
@@ -337,17 +368,12 @@ class OpenAICompatClient:
                                 body = await plan.stream(client, token, payload, started)
                                 first_text_ms = body.pop("first_text_ms", None)
                     except plan.PlanError as exc:
-                        in_tok, out_tok = _extract_usage_tokens({"usage": exc.usage})
-                        await self._ledger.finalize_attempt(
-                            run_id,
-                            status="error",
-                            input_tokens=in_tok,
-                            output_tokens=out_tok,
-                            cost_usd=Decimal(0),
-                            latency_ms=int((time.monotonic() - started) * 1000),
-                            error_code=f"chatgpt_{exc.status_code}",
+                        await fail(
+                            "error",
+                            f"chatgpt_{exc.status_code}",
+                            uncertain=_uncertain_status(exc.status_code),
+                            usage=exc.usage,
                         )
-                        finalized = True
                         if exc.status_code == 413 and task_type.partition(":")[0] in (
                             "build_master",
                             "tailor_resume",
@@ -378,26 +404,27 @@ class OpenAICompatClient:
                         if not isinstance(body, dict):
                             raise ValueError("Expected object")
                     except ValueError as exc:
-                        await self._ledger.finalize_attempt(
-                            run_id,
-                            status="error",
-                            input_tokens=0,
-                            output_tokens=0,
-                            cost_usd=Decimal("0"),
-                            latency_ms=latency_ms,
-                            error_code="invalid_http_json",
-                        )
-                        finalized = True
+                        await fail("error", "invalid_http_json")
                         raise LLMRequestError(
                             "Upstream LLM returned non-JSON HTTP 200 payload.",
                             status_code=200,
                             error_code="invalid_http_json",
                         ) from exc
 
-                    in_tok, out_tok = _extract_usage_tokens(body)
+                    reported_in, reported_out = _extract_usage_tokens(body.get("usage"))
+                    in_tok = estimated_tokens if reported_in is None else reported_in
+                    out_tok = estimate_out if reported_out is None else reported_out
                     cost = compute_cost_usd(model_id, in_tok, out_tok, cfg)
-                    metrics = counters(body, out_tok, first_text_ms)
-                    at_limit = not reservation_only and estimate_out > 0 and out_tok >= estimate_out
+                    metrics = counters(body, reported_out, first_text_ms)
+                    if reported_in is None or reported_out is None:
+                        metrics["usage_estimated"] = True
+                    # An estimate is never evidence of truncation.
+                    at_limit = (
+                        not reservation_only
+                        and estimate_out > 0
+                        and reported_out is not None
+                        and reported_out >= estimate_out
+                    )
                     try:
                         raw_content = _extract_message_content(body)
                     except StructuredOutputError as exc:
@@ -437,16 +464,9 @@ class OpenAICompatClient:
                 if oversized is None:
                     oversized = await plan.oversized(response)
                 error_code = "context_too_large" if oversized else f"http_{response.status_code}"
-                await self._ledger.finalize_attempt(
-                    run_id,
-                    status="http_error",
-                    input_tokens=0,
-                    output_tokens=0,
-                    cost_usd=Decimal("0"),
-                    latency_ms=latency_ms,
-                    error_code=error_code,
+                await fail(
+                    "http_error", error_code, uncertain=_uncertain_status(response.status_code)
                 )
-                finalized = True
                 logger.warning(
                     "llm_http_error",
                     user_id=str(user_id),
@@ -473,17 +493,8 @@ class OpenAICompatClient:
                     error_code=error_code,
                 )
 
-            except IncompleteStream:
-                await self._ledger.finalize_attempt(
-                    run_id,
-                    status="error",
-                    input_tokens=0,
-                    output_tokens=0,
-                    cost_usd=Decimal("0"),
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    error_code="incomplete_stream",
-                )
-                finalized = True
+            except IncompleteStream as exc:
+                await fail("error", "incomplete_stream", usage=exc.usage)
                 raise LLMRequestError(
                     "Incomplete response or missing usage.", error_code="incomplete_stream"
                 ) from None
@@ -493,17 +504,11 @@ class OpenAICompatClient:
                     and task_type.removesuffix(":repair") == "extract_claims"
                 )
                 error_code = "connect_timeout" if connect_timeout else "timeout"
-                latency_ms = int((time.monotonic() - started) * 1000)
-                await self._ledger.finalize_attempt(
-                    run_id,
-                    status="timeout",
-                    input_tokens=0,
-                    output_tokens=0,
-                    cost_usd=Decimal("0"),
-                    latency_ms=latency_ms,
-                    error_code=error_code,
+                await fail(
+                    "timeout",
+                    error_code,
+                    uncertain=not isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout)),
                 )
-                finalized = True
                 logger.warning(
                     "llm_request_timeout",
                     user_id=str(user_id),
@@ -522,17 +527,11 @@ class OpenAICompatClient:
                 ) from exc
 
             except httpx.TransportError as exc:
-                latency_ms = int((time.monotonic() - started) * 1000)
-                await self._ledger.finalize_attempt(
-                    run_id,
-                    status="error",
-                    input_tokens=0,
-                    output_tokens=0,
-                    cost_usd=Decimal("0"),
-                    latency_ms=latency_ms,
-                    error_code="transport_error",
+                await fail(
+                    "error",
+                    "transport_error",
+                    uncertain=not isinstance(exc, (httpx.ConnectError, httpx.ProxyError)),
                 )
-                finalized = True
                 logger.warning(
                     "llm_transport_error",
                     user_id=str(user_id),
@@ -550,16 +549,7 @@ class OpenAICompatClient:
 
             finally:
                 if not finalized:
-                    latency_ms = int((time.monotonic() - started) * 1000)
-                    await self._ledger.finalize_attempt(
-                        run_id,
-                        status="error",
-                        input_tokens=0,
-                        output_tokens=0,
-                        cost_usd=Decimal("0"),
-                        latency_ms=latency_ms,
-                        error_code="unexpected_error",
-                    )
+                    await fail("error", "unexpected_error")
 
         raise LLMRequestError("Exhausted LLM retry attempts.", error_code="retries_exhausted")
 

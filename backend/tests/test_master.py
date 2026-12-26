@@ -178,8 +178,11 @@ async def test_restrictions_and_selected_sources_bind_even_unchanged_text(setup,
     second = (await client.post("/api/master")).raise_for_status().json()
     assert first["markdown"] == second["markdown"]
     assert "private inherited phrase" not in route.calls.last.request.content.decode()
+    version = (await client.get("/api/profile")).json()["version"]
     (
-        await client.put("/api/profile", json={"preferences": {"resume_sources": ["manual"]}})
+        await client.put(
+            "/api/profile", json={"version": version, "preferences": {"resume_sources": ["manual"]}}
+        )
     ).raise_for_status()
     assert (await client.get("/api/master")).json()["state"] == "stale"
     third = (await client.post("/api/master")).raise_for_status().json()

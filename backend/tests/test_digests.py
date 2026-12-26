@@ -241,8 +241,10 @@ async def test_watch_groups_have_independent_limit_and_threshold(test_env):
             db, owner.id, mail.Preferences(min_fit=80, limit=1), now - timedelta(days=1), now
         )
         assert report["matches"] == 1 and report["top"][0]["title"] == "Developer 0"
+        assert report["top"][0]["listing_id"] == str(rows[0].id)
         assert report["watch_count"] == 2 and len(report["watch"]) == 1
         assert report["watch"][0]["title"] == "Developer 10"
+        assert report["watch"][0]["listing_id"] == str(rows[10].id)
         assert report["watch"][0]["reason"] == "thin_stack_signal"
         row = DailyDigest(digest_date="2026-10-05", report=report)
         account = mail.Mail(**ACCOUNT)
@@ -251,6 +253,7 @@ async def test_watch_groups_have_independent_limit_and_threshold(test_env):
         shared = mail.message(account, row, include_watch=True)
         assert "Watch" in shared.get_content() and "Developer 10" in shared.get_content()
         assert "private" not in shared.get_content()
+        assert str(rows[10].id) not in shared.get_content()
         legacy = {k: v for k, v in report.items() if k not in ("watch", "watch_count")}
         row.report = legacy
         assert "Watch" not in mail.message(account, row, include_watch=True).get_content()

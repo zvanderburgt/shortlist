@@ -35,6 +35,8 @@ EXPECTED_PHASE1_TABLES = {
     "editorial_blocks",
     "experience_documents",
     "llm_runs",
+    "learning_goals",
+    "resume_builds",
 }
 
 USER_OWNED_TABLES = EXPECTED_PHASE1_TABLES - {"users"}
@@ -91,8 +93,16 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0028_experience_documents"]
-    assert script.get_revision(heads[0]).down_revision == "0027_master_build_revision"
+    assert heads == ["0031_resume_builds"]
+    chain = [
+        "0027_master_build_revision",
+        "0028_experience_documents",
+        "0029_application_tracking",
+        "0030_learning_goals",
+        "0031_resume_builds",
+    ]
+    for previous, revision in zip(chain, chain[1:], strict=False):
+        assert script.get_revision(revision).down_revision == previous
     assert script.get_revision("0027_master_build_revision").down_revision == "0026_resume_masters"
     assert script.get_revision("0026_resume_masters").down_revision == "0025_experience_memory"
     assert script.get_revision("0025_experience_memory").down_revision == "0024_search_feedback"
@@ -147,6 +157,8 @@ def test_experience_migration_repeated_upgrade_preserves_existing_owners(tmp_pat
     engine = create_engine(f"sqlite:///{path}")
     with engine.begin() as db:
         db.exec_driver_sql("CREATE TABLE users (id CHAR(32) PRIMARY KEY)")
+        db.exec_driver_sql("CREATE TABLE jobs (id CHAR(32) PRIMARY KEY)")
+        db.exec_driver_sql("CREATE TABLE resume_variants (id CHAR(32) PRIMARY KEY)")
         db.exec_driver_sql("CREATE TABLE resume_masters (user_id CHAR(32), automatic BOOLEAN)")
         db.exec_driver_sql("INSERT INTO resume_masters VALUES ('owner', 1)")
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{path}")

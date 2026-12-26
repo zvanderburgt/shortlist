@@ -77,12 +77,18 @@ async def test_group_review_survives_expiry_and_scoring(test_env):
 
         item = (await page())[0]
         path = f"{URL}/{item['id']}/review"
+        focused = f"{URL}?listing_id={item['id']}"
+        assert (await second.get(focused)).status_code == 404
+        assert (await client.get(focused)).json()["focused_view"] == "inbox"
         assert (await second.put(path, json={"state": "saved"})).status_code == 404
         assert (await client.put(path, json={"state": "invalid"})).status_code == 422
         for _ in range(2):
             assert (await client.put(path, json={"state": "dismissed"})).is_success
         await save(feed, {"b": b})
         assert not await page()
+        current = (await client.get(focused)).json()
+        assert current["focused_view"] == "dismissed"
+        assert len(current["items"]) == 1 and current["items"][0]["id"] == item["id"]
         assert len((await page("dismissed"))[0]["links"]) == 2
         assert (await rank(factory, owner.id))["count"] == 0
         assert not (await second.get(URL + "?view=dismissed")).json()["items"]
@@ -94,16 +100,22 @@ async def test_group_review_survives_expiry_and_scoring(test_env):
             await save(board, {})
             await save(feed, {})
         assert (await page("saved"))[0]["expired"]
+        assert (await client.get(focused)).json()["items"][0]["expired"]
         await save(feed, {"b": b})
         row = (await page("saved"))[0]
         assert not row["expired"] and row["source"] == feed.name
+        current = (await client.get(focused)).json()
+        assert current["focused_view"] == "saved"
+        assert current["items"][0]["id"] == row["id"]
         assert not await page()
         await client.put("/api/profile", json={"preferences": {"blocked_companies": ["Pine"]}})
         job = (await client.post("/api/jobs/manual", json=row["posting"])).json()
         assert (await page("saved"))[0]["job_id"] == job["id"]
         await client.put(path, json={"state": "inbox"})
         assert not await page() and not await page("saved")
+        assert (await client.get(focused)).json()["items"][0]["job_id"] == job["id"]
         assert (await client.delete(URL + "?confirm=all")).status_code == 204
+        assert (await client.get(focused)).status_code == 404
         assert len((await client.get("/api/jobs")).json()) == 1
 
 
@@ -300,6 +312,12 @@ async def test_decision_filter_before_pagination_and_independent_reviews(test_en
         assert (await outsider.put(bulk, json=body)).status_code == 404
         missing = "00000000-0000-0000-0000-000000000000"
         assert (await client.put(bulk, json=dict(body, ids=[*ids, missing]))).status_code == 404
+        assert (await client.get(URL, params=query)).json()["total"] == 12
+        assert (await client.put(bulk, json=dict(ids=ids, state="saved"))).is_success
+        saved = (await client.get(URL, params=dict(query, view="saved"))).json()
+        assert {row["id"] for row in saved["items"]} == set(ids)
+        assert (await client.get(URL, params=query)).json()["total"] == 10
+        assert (await client.put(bulk, json=dict(ids=ids, state="inbox"))).is_success
         assert (await client.get(URL, params=query)).json()["total"] == 12
         assert (await client.put(bulk, json=body)).is_success
         dismissed = (await client.get(URL, params=dict(query, view="dismissed"))).json()

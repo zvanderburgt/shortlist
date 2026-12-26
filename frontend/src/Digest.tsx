@@ -7,6 +7,7 @@ import { ArrowRight, ArrowUpRight, ChevronDown, RefreshCw } from "lucide-react";
 import { api, cost, date, readable, Run } from "./api";
 
 type Recommendation = {
+  listing_id?: string;
   reason?: string;
   region_note?: string;
   possible_package?: boolean;
@@ -139,16 +140,44 @@ function useDigest<T>(path: string) {
   return { data, reload };
 }
 
-function Recommendations({ items }: { items: Recommendation[] }) {
+function Recommendations({
+  items,
+  openListing,
+}: {
+  items: Recommendation[];
+  openListing?: (id: string) => void;
+}) {
   return items.map((item) => (
-    <div className="digest-match" key={item.url}>
+    <div className="digest-match" key={item.listing_id ?? item.url}>
       {item.company && (
         <span className="company-initial" aria-hidden="true">
           {Array.from(item.company.trim())[0]}
         </span>
       )}
       <div className="spread">
-        <h3>{item.title}</h3>
+        <h3>
+          {item.listing_id && openListing ? (
+            <a
+              href={"/shortlist#listing=" + encodeURIComponent(item.listing_id)}
+              onClick={(event) => {
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button
+                )
+                  return;
+                event.preventDefault();
+                openListing(item.listing_id!);
+              }}
+            >
+              {item.title} <ArrowRight size={16} aria-hidden="true" />
+            </a>
+          ) : (
+            item.title
+          )}
+        </h3>
         {item.tier ? (
           <span className="tag capitalize">
             {item.tier}
@@ -194,9 +223,11 @@ function Recommendations({ items }: { items: Recommendation[] }) {
 export function MorningDigest({
   browse,
   configure,
+  openListing,
 }: {
   browse: (decision?: "watch", minFit?: number) => void;
   configure?: () => void;
+  openListing?: (id: string) => void;
 }) {
   const { data, reload } = useDigest<{
     latest: Report | null;
@@ -273,7 +304,7 @@ export function MorningDigest({
             <ChevronDown size={18} aria-hidden="true" />
           </summary>
           <div className="stack digest-list">
-            <Recommendations items={report.top} />
+            <Recommendations items={report.top} openListing={openListing} />
             <div className="end">
               <button onClick={() => browse(undefined, report.min_fit)}>
                 Review discovered jobs
@@ -291,7 +322,7 @@ export function MorningDigest({
           </summary>
           <div className="stack digest-list">
             <p>These jobs need review regardless of estimated fit.</p>
-            <Recommendations items={report.watch} />
+            <Recommendations items={report.watch} openListing={openListing} />
             <div className="end">
               <button onClick={() => browse("watch")}>Review Watch jobs</button>
             </div>

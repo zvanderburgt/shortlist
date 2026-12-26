@@ -24,6 +24,7 @@ import {
 import {
   api,
   ApiError,
+  usageChanged,
   date,
   readable,
   type Data,
@@ -97,7 +98,7 @@ function Sessions({
   refresh: () => void;
 }) {
   const [sessions, setSessions] = useState<Session[]>([]);
-  const unfinished = useRef(new Set<string>());
+  const unfinished = useRef(new Map<string, Session["state"]>());
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
@@ -115,14 +116,22 @@ function Sessions({
           controller.signal,
         );
         if (controller.signal.aborted) return;
-        if (
-          result.some(
-            (s) => s.state === "completed" && unfinished.current.has(s.id),
-          )
-        )
-          refresh();
-        unfinished.current = new Set(
-          result.filter((s) => running(s) || s.can_resume).map((s) => s.id),
+        const states = new Map(result.map((s) => [s.id, s.state]));
+        let completed = false;
+        let settled = false;
+        for (const [id, previous] of unfinished.current) {
+          const state = states.get(id);
+          // A long-running draft may finish outside the recent history window.
+          if (!state || state === "completed") completed = true;
+          if (state !== previous && state !== "running" && state !== "pending")
+            settled = true;
+        }
+        if (completed) refresh();
+        if (settled) usageChanged();
+        unfinished.current = new Map(
+          result
+            .filter((s) => running(s) || s.can_resume)
+            .map((s) => [s.id, s.state]),
         );
         setSessions(result);
         setError("");
@@ -149,6 +158,7 @@ function Sessions({
             "/experience/sessions/" + encodeURIComponent(id) + "/" + action,
             {},
           );
+          if (action === "resume") unfinished.current.set(id, "running");
         } catch (e) {
           setActionError(message(e));
           if (e instanceof ApiError && [401, 428].includes(e.status)) throw e;
@@ -230,7 +240,7 @@ function Sessions({
       {sessions.filter(actionable).map(row)}
       {!!history.length && (
         <details>
-          <summary>Draft history ({history.length})</summary>
+          <summary>Draft history (recent, {history.length})</summary>
           {history.map(row)}
         </details>
       )}
@@ -1333,8 +1343,23 @@ export function MasterEditor({
   }, [destination, working, active]);
   useUnsaved(!!draft || !!working);
 
+  // Only skip the claims patch produced by this exact save. A new source,
+  // profile, refresh or return to the editor must still reload permissions.
+  const savedPatch = useRef<
+    (EditorProps["data"] & { refreshKey: number }) | undefined
+  >(undefined);
   useEffect(() => {
+    const saved = savedPatch.current;
+    savedPatch.current = undefined;
     if (!active) return;
+    if (
+      saved &&
+      saved.claims === data.claims &&
+      saved.docs === data.docs &&
+      saved.profile === data.profile &&
+      saved.refreshKey === refreshKey
+    )
+      return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
@@ -1423,7 +1448,14 @@ export function MasterEditor({
         result.blocks.find((e) => originals.has(e.id)) ??
         result.blocks.find(needsReview);
       setDestination(target ? "block-" + target.id : "feedback");
-      patch({ claims: await api<Data["claims"]>("/claims") });
+      const claims = await api<Data["claims"]>("/claims");
+      savedPatch.current = {
+        claims,
+        docs: data.docs,
+        profile: data.profile,
+        refreshKey,
+      };
+      patch({ claims });
     });
   }
   function submit(ids: string[], instruction: string) {

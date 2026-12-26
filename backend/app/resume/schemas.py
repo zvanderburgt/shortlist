@@ -387,6 +387,9 @@ class ProfilePreferencesSchema(BaseModel):
 class CandidateProfileUpdateRequest(BaseModel):
     """Request body for PUT /api/profile."""
 
+    # Concurrency metadata must not affect the ranking input fingerprint.
+    version: int | None = Field(default=None, ge=1, strict=True, exclude=True)
+
     preferences: ProfilePreferencesSchema = Field(default_factory=ProfilePreferencesSchema)
     expanded_roles: dict[str, Any] = Field(default_factory=dict)
     skill_aliases: dict[str, list[str]] = Field(default_factory=dict)
@@ -407,6 +410,7 @@ class GenerationDiagnostics(BaseModel):
     thinking: str
     output_limit: int
     reservation_only: bool
+    usage_estimated: bool = False
     reasoning_tokens: int | None = None
     visible_tokens: int | None = None
     finish_reason: str | None = None
@@ -424,6 +428,7 @@ class LlmRunItem(BaseModel):
     slot: Literal["fast", "deep"] | None = None
     diagnostics: GenerationDiagnostics | None = None
     prompt_template: str | None = None
+    prompt_available: bool = False
     opencode_go: bool = False
     codex_device: bool = False
     chatgpt: bool = False

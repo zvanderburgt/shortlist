@@ -389,7 +389,10 @@ async def test_reset_experience_allows_clean_reimport(owners, test_env):
         resume_sources=[doc["source_doc_id"]],
         resume_contact=doc["source_doc_id"],
     )
-    (await client.put("/api/profile", json=dict(preferences=preferences))).raise_for_status()
+    version = (await client.get("/api/profile")).json()["version"]
+    (
+        await client.put("/api/profile", json=dict(version=version, preferences=preferences))
+    ).raise_for_status()
     async with factory.begin() as db:
         db.add(ResumeMaster(user_id=owner.id, automatic=True, outline={"old": True}))
 

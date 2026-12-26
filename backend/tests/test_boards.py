@@ -1,12 +1,15 @@
 import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
 import respx
+from sqlalchemy import select
 
-from app.db.models import DiscoveryRun
+from app import worker
+from app.db.models import DiscoveryRun, Listing
 from app.jobs.boards import BoardError, Boards, parse, public_client
-from app.jobs.discovery import check_sources, selected
+from app.jobs.discovery import check_sources, selected, store_board, utc
 from app.jobs.sources import Board, Preferences
 from tests.conftest import _make_client_for_user
 
@@ -123,6 +126,67 @@ async def test_robots_and_response_cap(offline, monkeypatch):
         mock.get(JOBS).respond(200, text="x" * 9)
         with pytest.raises(BoardError, match="response_too_large"):
             await Boards().fetch(client, 1, GH)
+
+
+async def test_repeat_sightings_restore_misses_and_keep_provider_only_edits(test_env):
+    factory, owner, *_ = test_env
+    jobs, _ = parse(GH, {"jobs": [ROW]})
+    async with factory.begin() as db:
+        await store_board(db, owner.id, GH, jobs)
+    async with factory.begin() as db:
+        for _ in range(3):
+            await store_board(db, owner.id, GH, {})
+        assert await db.scalar(select(Listing.misses)) == 3
+        await store_board(db, owner.id, GH, jobs)
+        assert await db.scalar(select(Listing.misses)) == 0
+    expiry = datetime.now(UTC) + timedelta(days=2)
+    original = jobs["7"]
+    for field, value in (
+        ("source_metadata", {"confirm_location": True}),
+        ("expires_at", expiry),
+        ("description_blocks", "Read\nplans"),
+    ):
+        jobs["7"] = jobs["7"].model_copy(update={field: value})
+        async with factory.begin() as db:
+            await store_board(db, owner.id, GH, jobs)
+            item = await db.scalar(select(Listing))
+            assert item.posting == original.model_dump(mode="json", exclude_none=True)
+            saved = getattr(item, field)
+            assert (utc(saved) if field == "expires_at" else saved) == value
+
+
+async def test_worker_jobs_share_cooldowns_and_only_reuse_live_snapshots(
+    test_env, offline, monkeypatch
+):
+    factory, owner, _, settings = test_env
+    monkeypatch.setattr(worker, "get_session_factory", lambda: factory)
+    ctx = {}
+    await worker.startup(ctx)
+    async with _make_client_for_user(factory, owner, settings) as client, respx.mock() as mock:
+        prefs = Preferences(followed_only=True, followed=[GH])
+        assert (await client.put("/api/sources", json=prefs.model_dump())).is_success
+        robots = mock.get(ROOT + "/robots.txt").respond(404)
+        gh = mock.get(JOBS).respond(200, json={"jobs": [ROW]}, headers={"ETag": "v1"})
+
+        async def scan():
+            uid = (await client.post("/api/sources/runs")).json()["id"]
+            await check_sources({**ctx, "job_id": uid}, uid)
+            async with factory() as db:
+                run = await db.get(DiscoveryRun, uuid.UUID(uid))
+                return run.report["results"][0]
+
+        assert (await scan())["new"] == 1
+        gh.respond(304)
+        assert (await scan())["seen"] == 1
+        assert gh.calls.last.request.headers["if-none-match"] == "v1"
+        assert (await client.delete("/api/sources/listings?confirm=all")).is_success
+        gh.respond(200, json={"jobs": [ROW]}, headers={"ETag": "v1"})
+        assert (await scan())["new"] == 1
+        assert "if-none-match" not in gh.calls.last.request.headers
+        gh.respond(429, headers={"Retry-After": "900"})
+        assert (await scan())["error"] == "rate_limited"
+        assert (await scan())["error"] == "rate_limited"
+        assert gh.call_count == 4 and robots.call_count == 1
 
 
 async def test_partial_run_and_inbox(test_env, offline):

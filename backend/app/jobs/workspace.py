@@ -140,26 +140,43 @@ async def page(
     offset,
     decision=None,
     active_run=None,
+    listing_id=None,
 ):
     available = Listing.available(datetime.now(UTC))
     opportunity = Listing.fit_detail["mode"].as_string() == "opportunity"
+    order = (Listing.misses, Listing.first_seen_at, Listing.id)
+    review = and_(ListingReview.group_id == Listing.group_id, ListingReview.user_id == owner)
+    if listing_id:
+        # Resolve the original copy, even when the group has since left the inbox.
+        target = (
+            await db.execute(
+                select(Listing.group_id, ListingReview.state)
+                .outerjoin(ListingReview, review)
+                .where(Listing.user_id == owner, Listing.id == listing_id)
+            )
+        ).one_or_none()
+        if not target:
+            raise HTTPException(404, "This posting is no longer in your discovery history.")
+        view = target.state or "inbox"
+        q, fit, sort, offset = "", "all", "fit", 0
+        source = work_mode = min_fit = decision = None
+        order = (available.desc(), (Listing.id == listing_id).desc(), *order)
     query = (
         select(
             Listing.id,
             func.row_number()
             .over(
                 partition_by=Listing.group_id,
-                order_by=(Listing.misses, Listing.first_seen_at, Listing.id),
+                order_by=order,
             )
             .label("position"),
         )
-        .outerjoin(
-            ListingReview,
-            and_(ListingReview.group_id == Listing.group_id, ListingReview.user_id == owner),
-        )
+        .outerjoin(ListingReview, review)
         .where(Listing.user_id == owner)
     )
-    if view == "inbox":
+    if listing_id:
+        query = query.where(Listing.group_id == target.group_id)
+    elif view == "inbox":
         query = query.where(
             ListingReview.state.is_(None),
             available,
@@ -185,7 +202,7 @@ async def page(
         & (func.coalesce(Listing.fit_detail["failures"].as_integer(), 0) < 3)
     )
     pending_count = 0
-    if view == "inbox":
+    if not listing_id and view == "inbox":
         pending_count = await db.scalar(
             query.with_only_columns(func.count(func.distinct(Listing.group_id))).where(
                 waiting,
@@ -270,7 +287,7 @@ async def page(
     packages = set()
     possible = await handled.suggested_groups(db, owner, groups)
     external = set()
-    if groups and view != "inbox":
+    if groups and (listing_id or view != "inbox"):
         exact = handled.external_groups(owner).subquery()
         external = set(
             await db.scalars(select(exact.c.group_id).where(exact.c.group_id.in_(groups)))
@@ -300,6 +317,7 @@ async def page(
                     dict(source=source_for_url(board) or "Unknown", url=url)
                 )
     return dict(
+        **({"focused_view": view} if listing_id else {}),
         priorities=config,
         priority_presets=priorities.PRESETS,
         opportunity_pending=pending_count,

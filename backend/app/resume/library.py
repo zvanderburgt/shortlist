@@ -1,11 +1,12 @@
 """Shared authorization boundary for master resumes and tailored exports."""
 
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from app.db.models import CandidateProfile, SourceDocument
 from app.resume import dossier, revisions
 from app.resume.assembly import eligible
-from app.resume.constraints import banned_facts
+from app.resume.constraints import document_restrictions
 from app.resume.experience import ancestry, evidence, limits
 from app.resume.export import section
 from app.resume.schemas import ContactHeaderSchema
@@ -18,7 +19,7 @@ class LibraryRows(dict):
     master_permissions: str
 
 
-async def library(db, uid, *, lock=False, memory=None, reasons=None):
+async def library(db, uid, *, lock=False, memory=None, reasons=None, sources=None):
     def query(model):
         stmt = select(model).where(model.user_id == uid).execution_options(populate_existing=True)
         return stmt.with_for_update() if lock else stmt
@@ -30,9 +31,13 @@ async def library(db, uid, *, lock=False, memory=None, reasons=None):
     documents = {
         str(d.id): d
         for d in await db.scalars(
-            query(SourceDocument).order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
+            query(SourceDocument)
+            .options(defer(SourceDocument.raw_text))
+            .order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
         )
     }
+    if sources is not None:
+        sources.update(documents)
     names = {
         d.contact_header_json["full_name"]
         for d in documents.values()
@@ -43,7 +48,7 @@ async def library(db, uid, *, lock=False, memory=None, reasons=None):
     claims = await evidence(
         db, uid, "resume", lock=lock, memory=memory, reasons=reasons, documents=documents
     )
-    banned = await banned_facts(db, uid)
+    banned = document_restrictions(documents.values())
     rows = LibraryRows(eligible(claims, documents, prefs, banned, names, reasons=reasons))
     restrictions = {}
     revisions.bind_revisions(rows, memory, documents)
@@ -92,6 +97,10 @@ async def explanations(db, uid) -> dict[str, str]:
     """Owner-only dispositions from the real authorization and serialization paths."""
     reasons = {}
     rows, *_ = await library(db, uid, reasons=reasons)
+    return explain_rows(rows, reasons)
+
+
+def explain_rows(rows, reasons) -> dict[str, str]:
     _, ids = dossier.master(rows)
     citable = set(ids)
     context = dossier.context_ids(rows)

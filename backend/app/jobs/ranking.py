@@ -707,6 +707,32 @@ def ranking_rows(owner):
     )
 
 
+def score_key(fit, fit_detail, decision, decision_detail, decision_hash, evaluated_at):
+    # Keep only a digest per copy while Fast and opportunity caches hydrate the group.
+    return fingerprint(
+        fit,
+        fit_detail,
+        decision,
+        decision_detail,
+        decision_hash,
+        evaluated_at.isoformat() if evaluated_at else None,
+    )
+
+
+async def save_scores(db, previous, groups):
+    changes = []
+    for ids, values in groups:
+        key = score_key(**values) if any(uid in previous for uid in ids) else None
+        for uid in ids:
+            if key is None or previous.get(uid) != key:
+                changes.append(dict(id=uid, **values))
+            if len(changes) == 128:
+                await db.execute(update(Listing), changes)
+                changes.clear()
+    if changes:
+        await db.execute(update(Listing), changes)
+
+
 async def rank(
     factory, owner, settings=None, *, unranked_only=False, progress=None, preview=False, run_id=None
 ):
@@ -758,6 +784,7 @@ async def rank(
             Listing.fit_detail,
             Listing.first_seen_at,
             Listing.fit,
+            Listing.decision,
             Listing.board_url,
             Listing.description_blocks if opportunities else literal(None),
         )
@@ -775,6 +802,7 @@ async def rank(
         rows = await db.stream(stmt.execution_options(yield_per=64))
         groups = {}
         copies = {}
+        previous_scores = {}
         observations = []
         now = datetime.now(UTC)
         today = now.date()
@@ -790,6 +818,7 @@ async def rank(
             old_detail,
             first_seen,
             old_fit,
+            old_decision,
             board_url,
             blocks,
         ) in rows:
@@ -882,6 +911,21 @@ async def rank(
                             ),
                         )
                     )
+            # Local scores are final here. Compare each copy separately, since a new
+            # duplicate can join a group whose original already has the right score.
+            if old_detail is not None and not preview:
+                old_values = dict(
+                    fit=old_fit,
+                    fit_detail=old_detail,
+                    decision=old_decision,
+                    decision_detail=prior,
+                    decision_hash=prior_hash,
+                    evaluated_at=evaluated_at,
+                )
+                if fast:
+                    previous_scores[uid] = score_key(**old_values)
+                elif groups[group] == old_values:
+                    continue
             if opportunities and (old_detail or {}).get("review_key"):
                 previous = groups[group]["fit_detail"].get("_previous")
                 if previous is not None:
@@ -905,14 +949,15 @@ async def rank(
                 )
             if not await current(db, owner, ctx):
                 return report | {"fallback": "profile_changed"}
-            changes = [
-                dict(id=uid, **groups[g])
-                for g, ids in copies.items()
-                if "_previous" not in groups[g]["fit_detail"]
-                for uid in ids
-            ]
-            for offset in range(0, len(changes), 128):
-                await db.execute(update(Listing), changes[offset : offset + 128])
+            await save_scores(
+                db,
+                previous_scores,
+                (
+                    (ids, groups[g])
+                    for g, ids in copies.items()
+                    if "_previous" not in groups[g]["fit_detail"]
+                ),
+            )
             if observations:
                 await gaps.observe(db, owner, observations, prefs.criteria, now)
             await db.commit()
@@ -930,6 +975,7 @@ async def rank(
                 run_id,
                 manual,
                 templates,
+                previous_scores=previous_scores,
                 unranked_only=unranked_only,
             )
         candidates.sort(
@@ -998,12 +1044,10 @@ async def rank(
         if run_id and pending and not problem and not report.get("fallback"):
             for candidate in pending:
                 candidate.values["fit_detail"]["queued_run"] = str(run_id)
-        changes = [dict(id=uid, **groups[group]) for group, ids in copies.items() for uid in ids]
-        if changes:
+        if groups:
             if not await current(db, owner, ctx):
                 return dict(count=0, mode=config.mode, fallback="profile_changed")
-            for offset in range(0, len(changes), 128):
-                await db.execute(update(Listing), changes[offset : offset + 128])
+            await save_scores(db, previous_scores, ((ids, groups[g]) for g, ids in copies.items()))
             if observations:
                 await gaps.observe(db, owner, observations, prefs.criteria, now)
             await db.commit()

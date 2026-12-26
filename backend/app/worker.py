@@ -13,12 +13,15 @@ from app.api.master import refresh_due
 from app.api.sessions import cleanup_sessions
 from app.config import get_settings
 from app.db.session import dispose_engine, get_session_factory
+from app.jobs.boards import Boards
 from app.jobs.digest import deliver_digest, dispatch_digests
 from app.jobs.discovery import HEALTH_KEY, JOB_TIMEOUT, check_sources, dispatch
 
 
 async def startup(ctx):
     ctx["factory"] = get_session_factory()
+    # ARQ shallow-copies ctx for each job. Keep host cooldowns and validators across jobs.
+    ctx["boards"] = Boards()
 
 
 async def shutdown(ctx):

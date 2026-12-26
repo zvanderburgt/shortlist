@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   cleanup,
+  configure,
   fireEvent,
   render,
   screen,
@@ -9,7 +10,10 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./App";
-import { unlock } from "./api";
+import { unlock, usageChanged, type Job } from "./api";
+
+// Cold imports of lazy workspace panels also run through Vite in these tests.
+configure({ asyncUtilTimeout: 5000 });
 
 const claim = {
   id: "C1",
@@ -75,6 +79,7 @@ const profile = {
 const data: Record<string, unknown> = {
   "/healthz": { status: "ok", database: "ok" },
   "/me": { auth_mode: "trusted_network" },
+  "/me/summary": { claims: 0, unconfirmed: 0, has_criteria: false },
   "/connection": { ready: true },
   "/profile/locations": ["Toronto, ON", "Waterloo, ON"],
   "/profile": profile,
@@ -98,6 +103,8 @@ const data: Record<string, unknown> = {
   },
   "/claims": [],
   "/jobs": [],
+  "/jobs/agenda": [],
+  "/jobs/j/builds/latest": { build: null },
   "/intake/scrub-preview": preview,
   "/intake/documents/doc/redaction": {
     ...preview,
@@ -146,7 +153,26 @@ beforeEach(() => {
         body: init.body ? JSON.parse(String(init.body)) : undefined,
         headers: new Headers(init.headers),
       });
-      const res = await responses[path];
+      if (path.startsWith("/jobs/page?") && !responses[path]) {
+        const params = new URLSearchParams(path.split("?")[1]);
+        const offset = Number(params.get("offset"));
+        const limit = Number(params.get("limit"));
+        const jobs = responses["/jobs"] as Job[];
+        const active = (job: Job) =>
+          (job.application_state ?? "in_progress") === "in_progress";
+        const items = jobs.filter(
+          (job) => active(job) === (params.get("view") === "in_progress"),
+        );
+        return Response.json({
+          items: items.slice(offset, offset + limit),
+          total: items.length,
+          in_progress: jobs.filter(active).length,
+        });
+      }
+      const res =
+        await responses[
+          path.startsWith("/ops/llm-usage?") ? "/ops/llm-usage" : path
+        ];
       if (res instanceof Response) return res.clone();
       return Response.json(res ?? { detail: "Unexpected endpoint" }, {
         status: res ? 200 : 404,
@@ -609,7 +635,7 @@ describe("Experience", () => {
     await user.click(await button("Lock"));
     expect(
       calls
-        .find((c) => c.path === "/claims")
+        .find((c) => c.path === "/me/summary")
         ?.headers.get("X-Shortlist-Passcode"),
     ).toBe("synthetic");
     expect(screen.queryByText("Search preferences")).toBeNull();
@@ -706,7 +732,12 @@ describe("Resume assembly", () => {
       responses["/variants/variant"] = saved;
       history.replaceState(null, "", "/jobs/j/tailor");
       responses["/claims"] = [claim];
-      responses["/jobs"] = [{ id: "j", title: "Developer", company: "Lab" }];
+      responses["/jobs/j"] = {
+        id: "j",
+        title: "Developer",
+        company: "Lab",
+        score: {},
+      };
       const user = userEvent.setup();
       render(<App />);
       const frame = await screen.findByTitle("ATS resume preview");
@@ -1209,7 +1240,7 @@ it("keeps job drafts and discovery filters across navigation and Back", async ()
   const user = userEvent.setup();
   render(<App />);
   await user.click(await link("Shortlist"));
-  await user.type(screen.getByRole("searchbox"), "nurse");
+  await user.type(await screen.findByRole("searchbox"), "nurse");
   expect(window.location.hash).toBe("#q=nurse");
   await user.click(await button("Add job"));
   await user.type(screen.getByLabelText("Job description"), "draft posting");
@@ -2323,17 +2354,41 @@ it("opens Digest after setup and starts, archives and reopens a discovered appli
   responses["/jobs/manual"] = detail;
   render(<App />);
   await screen.findByRole("heading", { name: "Digest" });
+  await screen.findByRole("heading", { name: "Morning digest" });
+  expect(
+    calls.some((c) =>
+      [
+        "/jobs",
+        "/profile",
+        "/claims",
+        "/intake/documents",
+        "/profile/locations",
+      ].includes(c.path),
+    ),
+  ).toBe(false);
+  expect(calls.filter((c) => c.path === "/ops/llm-usage?limit=0")).toHaveLength(
+    1,
+  );
   expect(location.pathname).toBe("/digest");
   await user.click(await button(/1 Watch for review/));
-  await user.click(await button("Engineer"));
+  await user.click(
+    await screen.findByRole("button", { name: "Engineer" }, { timeout: 3500 }),
+  );
   await user.click(await button("Build resume"));
-  await screen.findByTitle("ATS resume preview");
+  await screen.findByTitle("ATS resume preview", undefined, { timeout: 3500 });
   expect(calls.filter((c) => c.path.endsWith("/tailor"))).toHaveLength(1);
   await user.click(await button("Back to application"));
   const archived = { ...detail, application_state: "completed" };
+  responses["/jobs"] = [archived];
   responses["/jobs/j/application"] = archived;
-  await user.click(await button("Mark complete"));
+  const usageBeforeArchive = calls.filter((c) =>
+    c.path.startsWith("/ops/llm-usage"),
+  ).length;
+  await user.click(await button("Archive application"));
   await screen.findByText("Archived applications");
+  expect(calls.filter((c) => c.path.startsWith("/ops/llm-usage"))).toHaveLength(
+    usageBeforeArchive,
+  );
   responses["/jobs/j"] = archived;
   await user.click(await button(/Engineer/));
   responses["/jobs/j/application"] = detail;
@@ -2344,7 +2399,7 @@ it("opens Digest after setup and starts, archives and reopens a discovered appli
       .filter((c) => c.path.endsWith("/application"))
       .map((c) => c.body?.state),
   ).toEqual(["completed", "in_progress"]);
-});
+}, 10000);
 
 it("distinguishes Full draft writers, master refreshes and archived usage", async () => {
   history.replaceState(null, "", "/usage");
@@ -2516,3 +2571,131 @@ it.each([
     expect((await link(page)).getAttribute("href")).toBe(newPath);
   },
 );
+
+it("pages through the archive without fetching claims, documents or the full job collection", async () => {
+  history.replaceState(null, "", "/shortlist/archive");
+  responses["/jobs"] = Array.from({ length: 21 }, (_, i) => ({
+    id: String(i),
+    title: "Developer " + (i + 1),
+    company: "Lake",
+    application_state: "completed",
+    score: { final_score: 80 },
+  }));
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("Page 1 of 2");
+  expect(screen.queryByText("Developer 21")).toBeNull();
+  await user.click(await button("Next"));
+  await screen.findByText("Developer 21");
+  expect(screen.queryByText("Developer 1")).toBeNull();
+  expect(
+    calls.filter((c) => c.path.startsWith("/jobs/page?")).map((c) => c.path),
+  ).toEqual([
+    "/jobs/page?view=archive&offset=0&limit=20",
+    "/jobs/page?view=archive&offset=20&limit=20",
+  ]);
+  expect(
+    calls.some((c) =>
+      ["/jobs", "/claims", "/intake/documents"].includes(c.path),
+    ),
+  ).toBe(false);
+});
+
+it("shows Digest counts while Experience is unavailable, then retries only on demand", async () => {
+  history.replaceState(null, "", "/digest");
+  responses["/me/summary"] = { claims: 3, unconfirmed: 2, has_criteria: true };
+  responses["/claims"] = new Response("Failed", { status: 500 });
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText(/2 details need/);
+  expect(calls.some((c) => c.path === "/claims")).toBe(false);
+  await user.click(await link("Experience"));
+  await screen.findByText("Couldn’t load experience details.");
+  responses["/claims"] = [claim];
+  await user.click(await button("Try again"));
+  await screen.findByText("1 confirmed detail");
+  expect(calls.filter((c) => c.path.startsWith("/ops/llm-usage"))).toHaveLength(
+    1,
+  );
+});
+
+it("coalesces refreshes and loads an estimated run's template once on expansion", async () => {
+  history.replaceState(null, "", "/usage");
+  responses["/ops/llm-usage"] = {
+    ...usage,
+    recent_runs: [
+      {
+        id: "r1",
+        task_type: "extract_claims",
+        prompt_version: "v1",
+        prompt_available: true,
+        cost_usd: "0",
+        model_id: "test",
+        diagnostics: { usage_estimated: true, output_limit: 1000 },
+      },
+    ],
+  };
+  const template = "/ops/llm-usage/r1/prompt";
+  responses[template] = { template: "Only the base prompt" };
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("Estimated usage");
+  expect(calls.some((c) => c.path === template)).toBe(false);
+  const toggle = screen.getByText(/View prompt/);
+  await user.click(toggle);
+  await screen.findByText("Only the base prompt");
+  await user.click(toggle);
+  await user.click(toggle);
+  expect(calls.filter((c) => c.path === template)).toHaveLength(1);
+  const usageCalls = () =>
+    calls.filter((c) => c.path === "/ops/llm-usage?templates=false");
+  expect(usageCalls()).toHaveLength(1);
+  await user.click(await button("Refresh"));
+  await waitFor(() => expect(usageCalls()).toHaveLength(2));
+  responses["/ops/llm-usage"] = new Promise(() => {});
+  usageChanged();
+  usageChanged();
+  expect(usageCalls()).toHaveLength(3);
+});
+
+it("opens an archived submitted version from model setup without provider calls", async () => {
+  responses["/connection"] = firstRun;
+  const job = {
+    id: "j",
+    title: "Platform engineer",
+    company: "Spruce",
+    application_state: "completed",
+    outcomes: { applied: "2026-01-01" },
+    package_built: true,
+    submitted_variant_id: "variant",
+    submitted_version: 1,
+    tracking_revision: 1,
+    description_plain: "Build applications",
+    extracted_json: {},
+    score: {
+      profile_version: 1,
+      final_score: 80,
+      breakdown_json: { filter_reasons: [], unknowns: [] },
+    },
+  };
+  responses["/jobs"] = [job];
+  responses["/jobs/j"] = job;
+  responses["/jobs/j/variants"] = [
+    { ...resume, id: "later", version_num: 2 },
+    resume,
+  ];
+  responses["/variants/variant"] = resume;
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await button("Open applications without a provider"));
+  await user.click(await button("Archive"));
+  await user.click(await button(/Platform engineer/));
+  await user.click(await button(/submitted.*v1/i));
+  await screen.findByTitle("ATS resume preview");
+  expect(calls.some((c) => c.path === "/variants/variant")).toBe(true);
+  expect(calls.some((c) => c.path === "/variants/later")).toBe(false);
+  expect(
+    calls.some((c) => c.path.startsWith("/ops/") || c.method === "POST"),
+  ).toBe(false);
+  expect(screen.queryByRole("button", { name: "Build resume" })).toBeNull();
+});

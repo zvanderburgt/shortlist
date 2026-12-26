@@ -1,9 +1,10 @@
 import { ErrorNotice } from "./ErrorNotice";
 import { useEffect, useState } from "react";
-import { api, date } from "./api";
+import { api, date, type Claim } from "./api";
+import type { Navigate } from "./hooks/useNavigation";
 
-type Gap = {
-  skill: string;
+type Goal = { key: string; skill: string };
+type Gap = Goal & {
   count: number;
   examples: {
     title: string;
@@ -14,14 +15,120 @@ type Gap = {
   }[];
 };
 
-function GapReport() {
+type GapProps = {
+  readOnly?: boolean;
+  claims?: Claim[];
+  navigate?: Navigate;
+};
+
+function EvidenceSearch({
+  skill,
+  claims,
+  navigate,
+}: {
+  skill: string;
+  claims: Claim[];
+  navigate?: Navigate;
+}) {
+  const [query, edit] = useState<string>();
+  if (query === undefined)
+    return (
+      <button className="secondary" onClick={() => edit(skill)}>
+        Find evidence
+      </button>
+    );
+  const words = query.trim().normalize("NFKC").toLowerCase().split(/\s+/);
+  const matches = query.trim()
+    ? claims.filter((claim) => {
+        const text = [claim.employer_or_context, claim.claim_text]
+          .join(" ")
+          .normalize("NFKC")
+          .toLowerCase();
+        return words.every((word) => text.includes(word));
+      })
+    : [];
+  return (
+    <div className="stack">
+      <label>
+        Search your experience for {skill}
+        <input
+          type="search"
+          value={query}
+          maxLength={120}
+          onChange={(event) => edit(event.target.value)}
+        />
+      </label>
+      <small>
+        Local text matches include private and unconfirmed entries. Review the
+        facts and permissions before using them.
+      </small>
+      {query.trim() && (
+        <p role="status">
+          {matches.length > 10
+            ? `Showing 10 of ${matches.length} matches. Refine your search.`
+            : matches.length
+              ? `${matches.length} ${matches.length === 1 ? "match" : "matches"}`
+              : "No matching entries. Try a related term or add your own example in Experience & Skills."}
+        </p>
+      )}
+      {matches.slice(0, 10).map((claim) => (
+        <div key={claim.id}>
+          <strong>{claim.employer_or_context}</strong>
+          <p>{claim.claim_text}</p>
+          <small>
+            {claim.verified_by_user ? "Confirmed" : "Needs review"}
+            {claim.experience?.use === "private" && " · Private"}
+          </small>
+        </div>
+      ))}
+      <div className="row">
+        {navigate && (
+          <button
+            className="secondary"
+            onClick={() => navigate("/experience/skills")}
+          >
+            Review in Experience &amp; Skills
+          </button>
+        )}
+        <button className="ghost" onClick={() => edit(undefined)}>
+          Close search
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function GapReport({ claims, navigate, readOnly }: GapProps) {
   const [filters, change] = useState({
     start: "",
     end: "",
     still_missing: false,
   });
   const [items, show] = useState<Gap[]>();
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [failure, setFailure] = useState("");
   const [error, report] = useState("");
+  async function changeGoal(skill: string, enabled: boolean) {
+    setSaving(true);
+    setNotice("");
+    setFailure("");
+    try {
+      setGoals(
+        await api<Goal[]>("/sources/gaps/goal", { skill, enabled }, "PUT"),
+      );
+      setNotice(
+        `${skill} ${enabled ? "added to" : "removed from"} learning goals.`,
+      );
+    } catch (e) {
+      setFailure(
+        e instanceof Error ? e.message : "Couldn’t update learning goals.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams();
@@ -30,14 +137,16 @@ function GapReport() {
     if (filters.still_missing) params.set("still_missing", "true");
     show(undefined);
     report("");
-    api<{ items: Gap[] }>(
+    api<{ items: Gap[]; goals?: Goal[] }>(
       "/sources/gaps?" + params,
       undefined,
       "GET",
       controller.signal,
     )
       .then((data) => {
-        if (!controller.signal.aborted) show(data.items);
+        if (controller.signal.aborted) return;
+        show(data.items);
+        setGoals(data.goals ?? []);
       })
       .catch((e) => {
         if (!controller.signal.aborted) report(e.message);
@@ -46,6 +155,32 @@ function GapReport() {
   }, [filters]);
   return (
     <div className="stack">
+      {!!goals.length && (
+        <div className="stack">
+          <h3>Learning goals</h3>
+          <small>
+            Private reminders stay here across date filters and discovery
+            resets. They never count as experience.
+          </small>
+          {goals.map((goal) => (
+            <div className="spread" key={goal.key}>
+              <strong>{goal.skill}</strong>
+              {!readOnly && (
+                <button
+                  className="secondary"
+                  disabled={saving || !items}
+                  aria-label={`Remove ${goal.skill} from learning goals`}
+                  onClick={() => changeGoal(goal.skill, false)}
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {notice && <p role="status">{notice}</p>}
+      {failure && <ErrorNotice message={failure} />}
       <p>
         Top 20 skills missing when jobs were first assessed, including expired
         jobs. Each group counts once per skill. Dates use UTC.
@@ -55,6 +190,7 @@ function GapReport() {
           First observed from
           <input
             type="date"
+            disabled={saving}
             value={filters.start}
             onChange={(e) => change({ ...filters, start: e.target.value })}
           />
@@ -63,6 +199,7 @@ function GapReport() {
           Through
           <input
             type="date"
+            disabled={saving}
             value={filters.end}
             onChange={(e) => change({ ...filters, end: e.target.value })}
           />
@@ -71,6 +208,7 @@ function GapReport() {
       <label className="row">
         <input
           type="checkbox"
+          disabled={saving}
           checked={filters.still_missing}
           onChange={(e) =>
             change({ ...filters, still_missing: e.target.checked })
@@ -93,6 +231,28 @@ function GapReport() {
             <summary>
               {item.skill} · {item.count} {item.count === 1 ? "job" : "jobs"}
             </summary>
+            <div className="stack">
+              {claims && (
+                <EvidenceSearch
+                  skill={item.skill}
+                  claims={claims}
+                  navigate={navigate}
+                />
+              )}
+              {goals.some((goal) => goal.key === item.key) ? (
+                <small>In learning goals</small>
+              ) : (
+                !readOnly && (
+                  <button
+                    className="secondary"
+                    disabled={saving}
+                    onClick={() => changeGoal(item.skill, true)}
+                  >
+                    Add to learning goals
+                  </button>
+                )
+              )}
+            </div>
             {item.examples.map((example, i) => (
               <p key={i}>
                 {example.url ? (
@@ -298,9 +458,10 @@ function ExternalPackages({ changed }: { changed: () => void }) {
 export function DiscoveryHistory({
   changed,
   readOnly,
-}: {
+  claims,
+  navigate,
+}: GapProps & {
   changed: () => void;
-  readOnly?: boolean;
 }) {
   const [gaps, showGaps] = useState(false);
   const [packages, showPackages] = useState(false);
@@ -311,7 +472,9 @@ export function DiscoveryHistory({
         onToggle={(e) => showGaps(e.currentTarget.open)}
       >
         <summary>Skill gap history</summary>
-        {gaps && <GapReport />}
+        {gaps && (
+          <GapReport readOnly={readOnly} claims={claims} navigate={navigate} />
+        )}
       </details>
       {!readOnly && (
         <details

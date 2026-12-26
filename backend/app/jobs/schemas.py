@@ -231,6 +231,13 @@ class Dismissal(BaseModel):
 Milestone = Literal["applied", "screen", "interview", "offer", "accepted", "rejected", "withdrawn"]
 
 
+class NextAction(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=120)
+    due: date
+    note: str = Field(default="", max_length=1000)
+
+
 class OutcomeUpdate(BaseModel):
     """Replace the timeline read by the editor. Omitting a date clears it."""
 
@@ -238,6 +245,10 @@ class OutcomeUpdate(BaseModel):
     original: dict[Milestone, date]
     outcomes: dict[Milestone, date]
     timezone: str = Field(default="UTC", max_length=100)
+    tracking_revision: int | None = Field(default=None, ge=0)
+    submitted_variant_id: uuid.UUID | None = None
+    external_resume: bool = False
+    next_action: NextAction | None = None
 
     @model_validator(mode="after")
     def chronological(self):
@@ -248,6 +259,13 @@ class OutcomeUpdate(BaseModel):
         except (ValueError, ZoneInfoNotFoundError):
             raise ValueError("Select a valid IANA time zone.") from None
         dates = self.outcomes
+        if self.model_fields_set & {"next_action", "submitted_variant_id", "external_resume"}:
+            if self.tracking_revision is None:
+                raise ValueError("Include the last saved revision to change application details.")
+        if self.external_resume and self.submitted_variant_id:
+            raise ValueError("Choose either a saved résumé or an external one.")
+        if (self.external_resume or self.submitted_variant_id) and "applied" not in dates:
+            raise ValueError("Enter the application date to record the submitted résumé.")
         if len(dates.keys() & {"accepted", "rejected", "withdrawn"}) > 1:
             raise ValueError("Choose only one final outcome.")
         ordered = [dates[k] for k in get_args(Milestone) if k in dates]
@@ -266,6 +284,12 @@ class ApplicationUpdate(BaseModel):
 
 class JobView(BaseModel):
     outcomes: dict[Milestone, date] = Field(default_factory=dict)
+    tracking_revision: int
+    submitted_variant_id: uuid.UUID | None
+    submitted_version: int | None
+    external_resume: bool
+    next_action: NextAction | None
+    activity_at: datetime
     application_state: Literal["in_progress", "completed", "dismissed"]
     dismissal: Dismissal | None
     package_built: bool = False
@@ -276,6 +300,12 @@ class JobView(BaseModel):
     location_raw: str | None
     work_mode: str | None
     score: ScoreView
+
+
+class JobPage(BaseModel):
+    items: list[JobView]
+    total: int
+    in_progress: int
 
 
 class JobDetail(JobView):

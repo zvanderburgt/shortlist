@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, model_validator
 from sqlalchemy import select, update
 
-from app.db.models import DiscoveryRun, Listing, LlmRun, User
+from app.db.models import CandidateProfile, DiscoveryRun, Listing, LlmRun, User
 from app.jobs import compression, extraction, related
 from app.jobs.decisions import fingerprint
 from app.llm.errors import BudgetExceededError, LLMError, StructuredOutputError
@@ -410,11 +410,19 @@ def publish(candidate, result):
 async def active(db, owner, config, ctx, run_id, protections=None):
     from app.jobs.ranking import current
 
+    # Match the editor and import sessions: profile, documents, claims, then owner.
+    # The shared locks from current() stay held while we check the live opt-in.
+    if not await current(db, owner, ctx):
+        return None
     user = await db.get(User, owner, with_for_update=True, populate_existing=True)
+    # With no profile to lock, first creation could have won the owner lock.
+    if ctx.version == 0 and await db.scalar(
+        select(CandidateProfile.id).where(CandidateProfile.user_id == owner).limit(1)
+    ):
+        return None
     if (
         not user
         or extraction.preferences(user.matching) != config
-        or not await current(db, owner, ctx)
         or (
             protections is not None
             and await related.inputs(db, owner, opportunity=True) != protections
@@ -513,6 +521,7 @@ async def run(
     manual,
     templates,
     *,
+    previous_scores,
     unranked_only=False,
 ):
     from app.jobs import ranking
@@ -670,9 +679,7 @@ async def run(
         if run_id:
             worker = await db.get(DiscoveryRun, run_id)
             worker.report = {**worker.report, "ranking": snapshot()}
-        changes = [dict(id=uid, **c.values) for c in candidates for uid in c.ids]
-        for i in range(0, len(changes), 128):
-            await db.execute(update(Listing), changes[i : i + 128])
+        await ranking.save_scores(db, previous_scores, ((c.ids, c.values) for c in candidates))
     if not (broad or deep or waiting or report.get("failed") or progress.get("budget_deferred")):
         return snapshot()
     if problem:

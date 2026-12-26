@@ -1,12 +1,19 @@
+import { ActionAgenda } from "./ActionAgenda";
+import { BuildEstimate } from "./JobReadiness";
 import { ErrorNotice } from "./ErrorNotice";
 import { isFullDraft, useResumeBuild } from "./ResumeBuild";
 import { DeliveryHistory, MorningDigest } from "./Digest";
 import { DiscoveryRuns } from "./Discovery";
-import { Inbox } from "./Inbox";
 import { Upgrade } from "./Upgrade";
-import { Sources } from "./Sources";
 import { ManageUsage } from "./ChatGPT";
-import { useCallback, useEffect, useState, useRef } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  useRef,
+} from "react";
 import {
   BookmarkCheck,
   Wallet,
@@ -36,12 +43,24 @@ import {
   Usage,
 } from "./api";
 import { useHealth } from "./hooks/useHealth";
-import { ProfilePage } from "./Profile";
-import { Connection, ConnectionInfo } from "./Connection";
-import { Jobs } from "./Jobs";
+import type { ConnectionInfo } from "./Connection";
+import { useUsage } from "./hooks/useUsage";
 import { useNavigation } from "./hooks/useNavigation";
-import { Tailor } from "./Tailor";
 
+const Inbox = lazy(() => import("./Inbox").then((m) => ({ default: m.Inbox })));
+const Sources = lazy(() =>
+  import("./Sources").then((m) => ({ default: m.Sources })),
+);
+const ProfilePage = lazy(() =>
+  import("./Profile").then((m) => ({ default: m.ProfilePage })),
+);
+const Jobs = lazy(() => import("./Jobs").then((m) => ({ default: m.Jobs })));
+const loadTailor = () =>
+  import("./Tailor").then((m) => ({ default: m.Tailor }));
+const Tailor = lazy(loadTailor);
+const Connection = lazy(() =>
+  import("./Connection").then((m) => ({ default: m.Connection })),
+);
 const pages = {
   Digest: Newspaper,
   Shortlist: BriefcaseBusiness,
@@ -72,6 +91,7 @@ function LocalDiscovery({
   back: () => void;
   lock?: () => void;
 }) {
+  const [listing, setListing] = useState<string>();
   const [minFit, setMinFit] = useState<number>();
   const [inbox, show] = useState<"all" | "watch" | null>("all");
   return (
@@ -99,6 +119,7 @@ function LocalDiscovery({
           aria-pressed={!!inbox}
           className={inbox ? "" : "secondary"}
           onClick={() => {
+            setListing(undefined);
             setMinFit(undefined);
             show("all");
           }}
@@ -115,14 +136,20 @@ function LocalDiscovery({
       </div>
       {inbox ? (
         <Inbox
+          initialListing={listing}
           initialMinFit={minFit}
-          key={inbox}
+          key={listing ?? inbox}
           initialDecision={inbox === "watch" ? "watch" : ""}
         />
       ) : (
         <>
           <MorningDigest
+            openListing={(id) => {
+              setListing(id);
+              show("all");
+            }}
             browse={(decision, minimum) => {
+              setListing(undefined);
               setMinFit(minimum);
               show(decision ?? "all");
             }}
@@ -199,32 +226,78 @@ function ExperienceReset({
   );
 }
 
+type Summary = { claims: number; unconfirmed: number; has_criteria: boolean };
+type WorkspaceData = Partial<Data> & {
+  jobs: Data["jobs"];
+  connection: ConnectionInfo;
+  summary?: Summary;
+};
+
+async function experienceData(signal?: AbortSignal) {
+  const [profile, claims, docs, locations] = await Promise.all([
+    api<Data["profile"]>("/profile", undefined, "GET", signal),
+    api<Data["claims"]>("/claims", undefined, "GET", signal),
+    api<Data["docs"]>("/intake/documents", undefined, "GET", signal),
+    api<string[]>("/profile/locations", undefined, "GET", signal),
+  ]);
+  return { profile, claims, docs, locations };
+}
+
+const loading = <p role="status">Loading…</p>;
+
 export function App() {
+  return (
+    <Suspense fallback={loading}>
+      <Workspace />
+    </Suspense>
+  );
+}
+
+function Workspace() {
   const { health, refresh } = useHealth();
   const [local, readLocal] = useState(false);
   const [localProfile, setLocalProfile] =
     useState<Pick<Data, "profile" | "docs" | "claims" | "locations">>();
   const [setup, setSetup] = useState<ConnectionInfo>();
-  const [data, setData] = useState<Data & { connection: ConnectionInfo }>();
+  const [data, setData] = useState<WorkspaceData>();
   const [locked, setLocked] = useState(false),
     [auth, setAuth] = useState("");
   const [busy, setBusy] = useState("Opening workspace"),
     [error, setError] = useState("");
   const { path, base, last, heading, navigate, reset } = useNavigation();
   const [, root, panel, sub] = base.split("/");
-  const page = pageFor(root) ?? "Digest";
+  const localMode = data?.connection.ready === false;
+  const hash = new URLSearchParams(path.split("#")[1]);
+  const page =
+    localMode && ["settings", "usage"].includes(root)
+      ? "Digest"
+      : (pageFor(root) ?? "Digest");
+  const {
+    usage,
+    hasHistory,
+    failed: usageFailed,
+    refresh: updateUsage,
+  } = useUsage(localMode ? undefined : data?.connection, page === "Usage");
   const selectedJob =
     root === "shortlist"
       ? data?.jobs.find((j) => j.id === panel)?.id
       : undefined;
   const view = selectedJob && sub === "tailor" ? "Tailor" : page;
+  // On a direct link, load the editor in parallel with the application lookup.
+  // The lazy component still owns rendering once the job is available.
+  const openingTailor =
+    page === "Shortlist" && sub === "tailor" && !selectedJob;
+  useEffect(() => {
+    if (openingTailor) void loadTailor().catch(() => {});
+  }, [openingTailor]);
   const [job, setJob] = useState("");
   const [draftJobs, setDraftJobs] = useState<string[]>([]);
-  const { buildResume, building, built, setBuilt } = useResumeBuild(
-    view === "Tailor" && !setup ? selectedJob : undefined,
-    navigate,
-    draftJobs,
-  );
+  const { buildResume, building, built, setBuilt, submitting, controls } =
+    useResumeBuild(
+      view === "Tailor" && !setup ? selectedJob : undefined,
+      navigate,
+      draftJobs,
+    );
   const retainDraft = useCallback((id: string, dirty: boolean) => {
     setDraftJobs((old) =>
       old.includes(id) === dirty
@@ -241,7 +314,7 @@ export function App() {
   const [pending, setPending] = useState<Record<string, string>>({});
   const [failures, setFailures] = useState<Record<string, string>>({});
   const working =
-    page === "Shortlist" && building ? "Building resume" : pending[page];
+    page === "Shortlist" && submitting ? "Building resume" : pending[page];
   const [experienceReset, setExperienceReset] = useState(0);
   const [experienceReady, setExperienceReady] = useState(false);
   useEffect(() => {
@@ -251,7 +324,12 @@ export function App() {
     const filters = new URLSearchParams();
     if (decision) filters.set("decision", decision);
     if (minimum !== undefined) {
-      if (data?.profile.preferences.criteria) filters.set("decision", "match");
+      if (
+        data?.profile
+          ? !!data.profile.preferences.criteria
+          : data?.summary?.has_criteria
+      )
+        filters.set("decision", "match");
       filters.set("min_fit", String(minimum));
     }
     const query = filters.toString();
@@ -272,10 +350,6 @@ export function App() {
     setJob("");
     setDraftJobs([]);
     setError("");
-  }
-  async function updateUsage() {
-    const usage = await api<Usage>("/ops/llm-usage");
-    setData((d) => d && { ...d, usage });
   }
   const run: Run = (label, fn) => execute(label, fn, false);
   async function execute(
@@ -316,7 +390,6 @@ export function App() {
     } finally {
       if (global) setBusy("");
       else setPending((old) => ({ ...old, [scope]: "" }));
-      if (data) void updateUsage().catch(() => {});
     }
   }
   function load(password?: string) {
@@ -333,28 +406,15 @@ export function App() {
         setSetup(status);
         return;
       }
-      const [profile, claims, docs, jobs, usage, locations] = await Promise.all(
-        [
-          api<Data["profile"]>("/profile"),
-          api<Data["claims"]>("/claims"),
-          api<Data["docs"]>("/intake/documents"),
-          api<Data["jobs"]>("/jobs"),
-          api<Usage>("/ops/llm-usage"),
-          api<string[]>("/profile/locations"),
-        ],
-      );
       if (!pageFor(window.location.pathname.split("/")[1]))
         navigate("/digest", true);
-      setData({
+      // Updating connection settings must not unmount editors with unsaved drafts.
+      setData((current) => ({
+        ...current,
         connection: status,
         highClaimLimits: status.high_claim_limits,
-        profile,
-        claims,
-        docs,
-        jobs,
-        usage,
-        locations,
-      });
+        jobs: current?.jobs ?? [],
+      }));
       setLocked(false);
       const id = me.active_extraction_id;
       if (id) {
@@ -364,7 +424,6 @@ export function App() {
             const claims = await waitForExtraction(id);
             setData((d) => d && { ...d, claims });
             setExperienceReady(true);
-            void updateUsage().catch(() => {});
           },
           false,
           "Experience",
@@ -379,6 +438,58 @@ export function App() {
       load();
     }
   }, []);
+  const [retry, retryLoad] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const ready =
+    data?.profile && data.claims && data.docs && data.locations
+      ? {
+          ...data,
+          profile: data.profile,
+          claims: data.claims,
+          docs: data.docs,
+          locations: data.locations,
+        }
+      : undefined;
+  const applicationList =
+    page === "Shortlist" && ["in_progress", "archive"].includes(panel);
+  const needExperience =
+    page === "Experience" || (page === "Shortlist" && !applicationList);
+  const needsSummary = page === "Digest" && !data?.summary && !ready;
+  const connection = data?.connection;
+  const deferred = !connection
+    ? undefined
+    : needsSummary
+      ? "summary"
+      : needExperience && !ready
+        ? "experience"
+        : undefined;
+  useEffect(() => {
+    setLoadFailed(false);
+    if (!deferred) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const request =
+      deferred === "summary"
+        ? api<Summary>("/me/summary", undefined, "GET", signal).then(
+            (summary) => ({ summary }),
+          )
+        : experienceData(signal);
+    void request
+      .then((values) => {
+        if (signal.aborted) return;
+        setData((current) =>
+          current && current.connection === connection
+            ? { ...values, ...current }
+            : current,
+        );
+      })
+      .catch((e) => {
+        if (signal.aborted) return;
+        if (e instanceof ApiError && e.status === 401) lock();
+        else setLoadFailed(true);
+      });
+    return () => controller.abort();
+  }, [connection, deferred, retry]);
   const passwordMode = auth === "password";
   const signOut = passwordMode
     ? () =>
@@ -445,18 +556,23 @@ export function App() {
   function openLocalProfile() {
     if (busy) return;
     void execute("Opening Experience", async () => {
-      const [profile, claims, docs, locations] = await Promise.all([
-        api<Data["profile"]>("/profile"),
-        api<Data["claims"]>("/claims"),
-        api<Data["docs"]>("/intake/documents"),
-        api<string[]>("/profile/locations"),
-      ]);
-      setLocalProfile({ profile, claims, docs, locations });
+      setLocalProfile(await experienceData());
     });
   }
   const connectionPanel = setup && (
     <Connection
       initial={setup}
+      applications={
+        data
+          ? undefined
+          : () => {
+              setData({ connection: setup, jobs: [] });
+              setSetup(undefined);
+              setError("");
+              if (root !== "shortlist" || panel === "add")
+                navigate("/shortlist/in_progress");
+            }
+      }
       browse={data ? undefined : () => readLocal(true)}
       experience={data ? undefined : openLocalProfile}
       lock={lock}
@@ -518,39 +634,45 @@ export function App() {
         </div>
       </main>
     );
-  const { usage, connection } = data;
-  const unconfirmed = data.claims.filter(
-    (claim) => !claim.verified_by_user,
-  ).length;
-  const metrics = [
-    {
-      name: "Daily spend",
-      icon: Wallet,
-      value: Number(usage.daily_cost_usd),
-      limit: usage.daily_usd_cap === null ? null : Number(usage.daily_usd_cap),
-      currency: true,
-    },
-    {
-      name: "Monthly spend",
-      icon: CalendarDays,
-      value: Number(usage.monthly_cost_usd),
-      limit:
-        usage.monthly_usd_cap === null ? null : Number(usage.monthly_usd_cap),
-      currency: true,
-    },
-    {
-      name: "Daily tokens",
-      icon: Layers,
-      value: usage.daily_tokens,
-      limit: usage.max_daily_tokens,
-    },
-    {
-      name: "Daily requests",
-      icon: Send,
-      value: usage.daily_requests,
-      limit: usage.max_daily_requests,
-    },
-  ];
+  if (!connection) return null;
+  const unconfirmed =
+    data.claims?.filter((claim) => !claim.verified_by_user).length ??
+    data.summary?.unconfirmed ??
+    0;
+  const metrics = !usage
+    ? []
+    : [
+        {
+          name: "Daily spend",
+          icon: Wallet,
+          value: Number(usage.daily_cost_usd),
+          limit:
+            usage.daily_usd_cap === null ? null : Number(usage.daily_usd_cap),
+          currency: true,
+        },
+        {
+          name: "Monthly spend",
+          icon: CalendarDays,
+          value: Number(usage.monthly_cost_usd),
+          limit:
+            usage.monthly_usd_cap === null
+              ? null
+              : Number(usage.monthly_usd_cap),
+          currency: true,
+        },
+        {
+          name: "Daily tokens",
+          icon: Layers,
+          value: usage.daily_tokens,
+          limit: usage.max_daily_tokens,
+        },
+        {
+          name: "Daily requests",
+          icon: Send,
+          value: usage.daily_requests,
+          limit: usage.max_daily_requests,
+        },
+      ];
   const reached = metrics.filter(
     ({ value, limit }) => limit != null && value >= limit,
   );
@@ -559,39 +681,43 @@ export function App() {
   const anyPending = !!busy || Object.values(pending).some(Boolean);
   const nav = (
     <nav aria-label="Workspace">
-      {pageNames.map((name) => {
-        const Icon = pages[name];
-        const slug = name.toLowerCase();
-        const href =
-          name === "Shortlist"
-            ? (last.discovery ?? "/shortlist")
-            : name === page
-              ? path
-              : (last[slug] ?? "/" + slug);
-        return (
-          <a
-            key={name}
-            className={name === "Settings" ? "settings-link" : undefined}
-            href={href}
-            aria-current={page === name ? "page" : undefined}
-            onClick={(event) => {
-              if (
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey ||
-                event.button
-              )
-                return;
-              event.preventDefault();
-              if (!busy) navigate(href);
-            }}
-          >
-            <Icon size={19} aria-hidden="true" />
-            {name}
-          </a>
-        );
-      })}
+      {pageNames
+        .filter(
+          (name) => !localMode || (name !== "Settings" && name !== "Usage"),
+        )
+        .map((name) => {
+          const Icon = pages[name];
+          const slug = name.toLowerCase();
+          const href =
+            name === "Shortlist"
+              ? (last.discovery ?? "/shortlist")
+              : name === page
+                ? path
+                : (last[slug] ?? "/" + slug);
+          return (
+            <a
+              key={name}
+              className={name === "Settings" ? "settings-link" : undefined}
+              href={href}
+              aria-current={page === name ? "page" : undefined}
+              onClick={(event) => {
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button
+                )
+                  return;
+                event.preventDefault();
+                if (!busy) navigate(href);
+              }}
+            >
+              <Icon size={19} aria-hidden="true" />
+              {name}
+            </a>
+          );
+        })}
     </nav>
   );
   return (
@@ -634,6 +760,20 @@ export function App() {
               )}
             </div>
           </header>
+          {localMode && (
+            <div className="info spread mb-4">
+              <span>
+                Local workspace · You can track applications and review saved
+                résumés.
+              </span>
+              <button
+                className="secondary"
+                onClick={() => setSetup(data.connection)}
+              >
+                Model setup
+              </button>
+            </div>
+          )}
           {experienceReady && base !== "/experience/skills" && (
             <div className="notice" role="status">
               Experience extraction finished.
@@ -703,90 +843,141 @@ export function App() {
             aria-label={view}
             aria-busy={!!busy || !!working}
           >
+            {deferred && loadFailed && (
+              <ErrorNotice message="Couldn’t load experience details.">
+                <button
+                  className="secondary"
+                  onClick={() => retryLoad((n) => n + 1)}
+                >
+                  Try again
+                </button>
+              </ErrorNotice>
+            )}
+            {deferred === "experience" && !loadFailed && loading}
             <div hidden={view !== "Experience"}>
-              {(page === "Experience" || last.experience) && (
-                <ProfilePage
-                  key={experienceReset}
-                  active={page === "Experience" && !setup}
-                  panel={
-                    page === "Experience"
-                      ? panel
-                      : last.experience?.split("/")[2]
-                  }
-                  navigate={navigate}
-                  data={data}
-                  patch={patch}
-                  run={run}
-                  next={() => navigate(last.discovery ?? "/shortlist")}
-                />
+              {ready && (page === "Experience" || last.experience) && (
+                <Suspense fallback={loading}>
+                  <ProfilePage
+                    key={experienceReset}
+                    strengthenId={hash.get("strengthen") ?? undefined}
+                    localOnly={localMode}
+                    active={page === "Experience" && !setup}
+                    panel={
+                      page === "Experience"
+                        ? panel
+                        : last.experience?.split("/")[2]
+                    }
+                    navigate={navigate}
+                    data={ready}
+                    patch={patch}
+                    run={run}
+                    next={() => navigate(last.discovery ?? "/shortlist")}
+                  />
+                </Suspense>
               )}
             </div>
             <div hidden={view !== "Shortlist"}>
-              {(page === "Shortlist" || last.shortlist) && (
-                <Jobs
-                  path={page === "Shortlist" ? path : last.shortlist}
-                  discovery={
-                    base === "/shortlist"
-                      ? path
-                      : (last.discovery ?? "/shortlist")
-                  }
-                  navigate={navigate}
-                  active={view === "Shortlist" && !setup}
-                  data={data}
-                  patch={patch}
-                  run={run}
-                  buildResume={buildResume}
-                />
-              )}
+              {(ready || applicationList || last.shortlist) &&
+                (page === "Shortlist" || last.shortlist) && (
+                  <Suspense fallback={loading}>
+                    <Jobs
+                      local={localMode}
+                      path={page === "Shortlist" ? path : last.shortlist}
+                      discovery={
+                        base === "/shortlist"
+                          ? path
+                          : (last.discovery ?? "/shortlist")
+                      }
+                      navigate={navigate}
+                      active={view === "Shortlist" && !setup}
+                      data={data}
+                      patch={patch}
+                      run={run}
+                      buildResume={buildResume}
+                    />
+                  </Suspense>
+                )}
             </div>
             <div hidden={view !== "Tailor"}>
-              {Array.from(
-                new Set(currentJob ? [...draftJobs, currentJob] : draftJobs),
-              ).map((id) => (
-                <div key={id} hidden={id !== selectedJob}>
-                  <Tailor
-                    updateClaims={(changed) =>
-                      setData(
-                        (d) =>
-                          d && {
-                            ...d,
-                            claims: [
-                              ...changed,
-                              ...d.claims.filter(
-                                (c) => !changed.some((x) => x.id === c.id),
-                              ),
-                            ],
-                          },
-                      )
-                    }
-                    buildResume={buildResume}
-                    building={building === id}
-                    built={built?.job_id === id ? built : undefined}
-                    consume={() => setBuilt(undefined)}
-                    retainDraft={retainDraft}
-                    markBuilt={(id) =>
-                      patch({
-                        jobs: data.jobs.map((item) =>
-                          item.id === id
-                            ? { ...item, package_built: true }
-                            : item,
-                        ),
-                      })
-                    }
-                    data={data}
-                    job={id}
-                    run={run}
-                    active={view === "Tailor" && id === selectedJob && !setup}
-                    jobs={() => navigate("/shortlist/" + id)}
-                  />
-                </div>
-              ))}
+              {ready &&
+                Array.from(
+                  new Set(currentJob ? [...draftJobs, currentJob] : draftJobs),
+                ).map((id) => (
+                  <div key={id} hidden={id !== selectedJob}>
+                    <Suspense fallback={loading}>
+                      <Tailor
+                        local={localMode}
+                        navigate={navigate}
+                        variantId={
+                          selectedJob === id
+                            ? (hash.get("variant") ?? undefined)
+                            : undefined
+                        }
+                        buildControls={
+                          view === "Tailor" &&
+                          selectedJob === id && (
+                            <>
+                              {controls}
+                              {!localMode && (
+                                <BuildEstimate
+                                  job={id}
+                                  active={!building && !setup}
+                                />
+                              )}
+                            </>
+                          )
+                        }
+                        updateClaims={(changed) =>
+                          setData(
+                            (d) =>
+                              d && {
+                                ...d,
+                                claims: [
+                                  ...changed,
+                                  ...(d.claims ?? []).filter(
+                                    (c) => !changed.some((x) => x.id === c.id),
+                                  ),
+                                ],
+                              },
+                          )
+                        }
+                        buildResume={buildResume}
+                        building={building === id}
+                        built={built?.job_id === id ? built : undefined}
+                        consume={() => setBuilt(undefined)}
+                        retainDraft={retainDraft}
+                        markBuilt={(id) =>
+                          patch({
+                            jobs: data.jobs.map((item) =>
+                              item.id === id
+                                ? { ...item, package_built: true }
+                                : item,
+                            ),
+                          })
+                        }
+                        data={ready}
+                        job={id}
+                        run={run}
+                        active={
+                          view === "Tailor" && id === selectedJob && !setup
+                        }
+                        jobs={() => navigate("/shortlist/" + id)}
+                      />
+                    </Suspense>
+                  </div>
+                ))}
             </div>
             {view === "Digest" && (
               <div className="stack">
+                <ActionAgenda navigate={navigate} />
                 <MorningDigest
+                  openListing={(id) =>
+                    navigate("/shortlist#listing=" + encodeURIComponent(id))
+                  }
                   browse={browse}
-                  configure={() => navigate("/settings/digest")}
+                  configure={
+                    localMode ? undefined : () => navigate("/settings/digest")
+                  }
                 />
                 {unconfirmed > 0 && (
                   <div className="card spread">
@@ -806,7 +997,7 @@ export function App() {
                     </button>
                   </div>
                 )}
-                {!data.claims.length && (
+                {(data.claims?.length ?? data.summary?.claims) === 0 && (
                   <div className="card spread">
                     <div>
                       <h3>Set up your experience</h3>
@@ -824,74 +1015,78 @@ export function App() {
             )}
             {(page === "Settings" || last.settings) && (
               <div hidden={page !== "Settings"}>
-                <Sources
-                  models={
-                    <section className="stack">
-                      <div className="spread">
-                        <h2>Models &amp; limits</h2>
-                        <button
-                          disabled={anyPending}
-                          onClick={() =>
-                            execute("Opening settings", async () =>
-                              setSetup(
-                                await api<ConnectionInfo>("/connection"),
-                              ),
-                            )
-                          }
-                        >
-                          Model connection
-                        </button>
-                      </div>
-                      <div className="columns">
-                        {(["fast", "deep"] as const).map((slot) => {
-                          const thinking = connection[`llm_${slot}_thinking`];
-                          return (
-                            <div key={slot} className="card">
-                              <p>
-                                {slot === "fast" ? "Fast model" : "Deep model"}
-                              </p>
-                              <h3>{connection[`llm_${slot}_model`]}</h3>
-                              <small>
-                                Thinking ·{" "}
-                                {thinking && thinking !== "default"
-                                  ? thinking
-                                  : "Provider default"}
-                              </small>
-                            </div>
-                          );
-                        })}
-                      </div>
-                      <Upgrade />
-                      {page === "Settings" && (
-                        <ExperienceReset
-                          disabled={anyPending || !!building}
-                          remove={(confirmation) =>
-                            execute("Deleting experience", async () => {
-                              const profile = await api<Data["profile"]>(
-                                "/experience/reset",
-                                { confirmation },
-                              );
-                              patch({ profile, docs: [], claims: [] });
-                              setExperienceReady(false);
-                              setExperienceReset((n) => n + 1);
-                              setFailures((old) => ({
-                                ...old,
-                                Experience: "",
-                              }));
-                              navigate("/experience/import");
-                            })
-                          }
-                        />
-                      )}
-                    </section>
-                  }
-                  run={run}
-                  active={page === "Settings" && !setup}
-                  panelId={
-                    page === "Settings" ? panel : last.settings?.split("/")[2]
-                  }
-                  navigate={navigate}
-                />
+                <Suspense fallback={loading}>
+                  <Sources
+                    models={
+                      <section className="stack">
+                        <div className="spread">
+                          <h2>Models &amp; limits</h2>
+                          <button
+                            disabled={anyPending}
+                            onClick={() =>
+                              execute("Opening settings", async () =>
+                                setSetup(
+                                  await api<ConnectionInfo>("/connection"),
+                                ),
+                              )
+                            }
+                          >
+                            Model connection
+                          </button>
+                        </div>
+                        <div className="columns">
+                          {(["fast", "deep"] as const).map((slot) => {
+                            const thinking = connection[`llm_${slot}_thinking`];
+                            return (
+                              <div key={slot} className="card">
+                                <p>
+                                  {slot === "fast"
+                                    ? "Fast model"
+                                    : "Deep model"}
+                                </p>
+                                <h3>{connection[`llm_${slot}_model`]}</h3>
+                                <small>
+                                  Thinking ·{" "}
+                                  {thinking && thinking !== "default"
+                                    ? thinking
+                                    : "Provider default"}
+                                </small>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <Upgrade />
+                        {page === "Settings" && (
+                          <ExperienceReset
+                            disabled={anyPending || !!building}
+                            remove={(confirmation) =>
+                              execute("Deleting experience", async () => {
+                                const profile = await api<Data["profile"]>(
+                                  "/experience/reset",
+                                  { confirmation },
+                                );
+                                patch({ profile, docs: [], claims: [] });
+                                setExperienceReady(false);
+                                setExperienceReset((n) => n + 1);
+                                setFailures((old) => ({
+                                  ...old,
+                                  Experience: "",
+                                }));
+                                navigate("/experience/import");
+                              })
+                            }
+                          />
+                        )}
+                      </section>
+                    }
+                    run={run}
+                    active={page === "Settings" && !setup}
+                    panelId={
+                      page === "Settings" ? panel : last.settings?.split("/")[2]
+                    }
+                    navigate={navigate}
+                  />
+                </Suspense>
               </div>
             )}
             {view === "Usage" && (
@@ -972,35 +1167,41 @@ export function App() {
                   <DiscoveryRuns run={run} />
                   <DeliveryHistory />
                   <h3>Recent model runs</h3>
-                  {!usage.recent_runs.length && (
+                  {usageFailed && (
+                    <ErrorNotice message="Couldn’t load usage. Select Refresh to try again." />
+                  )}
+                  {!hasHistory && !usageFailed && loading}
+                  {hasHistory && !usage?.recent_runs.length && (
                     <p>No provider requests yet.</p>
                   )}
-                  {usage.recent_runs.map((r) => (
-                    <article className="card spread" key={r.id}>
-                      <div>
-                        <strong>{runLabel(r)}</strong> ·{" "}
-                        {r.slot && (r.slot === "deep" ? "Deep · " : "Fast · ")}
-                        {r.model_id}
-                        <p>
-                          {date(r.created_at)} · {r.status} {r.error_code}
-                        </p>
-                      </div>
-                      <div>
-                        {r.opencode_go
-                          ? "OpenCode Go · Plan"
-                          : r.codex_device
-                            ? "Codex · ChatGPT plan"
-                            : r.chatgpt
-                              ? "ChatGPT plan"
-                              : cost(r.cost_usd)}
-                        <p>
-                          {r.input_tokens} in / {r.output_tokens} out ·{" "}
-                          {r.latency_ms ?? "—"} ms
-                        </p>
-                      </div>
-                      <RunDetails run={r} />
-                    </article>
-                  ))}
+                  {hasHistory &&
+                    usage?.recent_runs.map((r) => (
+                      <article className="card spread" key={r.id}>
+                        <div>
+                          <strong>{runLabel(r)}</strong> ·{" "}
+                          {r.slot &&
+                            (r.slot === "deep" ? "Deep · " : "Fast · ")}
+                          {r.model_id}
+                          <p>
+                            {date(r.created_at)} · {r.status} {r.error_code}
+                          </p>
+                        </div>
+                        <div>
+                          {r.opencode_go
+                            ? "OpenCode Go · Plan"
+                            : r.codex_device
+                              ? "Codex · ChatGPT plan"
+                              : r.chatgpt
+                                ? "ChatGPT plan"
+                                : cost(r.cost_usd)}
+                          <p>
+                            {r.input_tokens} in / {r.output_tokens} out ·{" "}
+                            {r.latency_ms ?? "—"} ms
+                          </p>
+                        </div>
+                        <RunDetails run={r} />
+                      </article>
+                    ))}
                 </section>
               </section>
             )}
@@ -1024,11 +1225,30 @@ function runLabel(run: Usage["recent_runs"][number]) {
 
 export function RunDetails({ run }: { run: Usage["recent_runs"][number] }) {
   const d = run.diagnostics;
+  const [template, setTemplate] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  const [pending, setPending] = useState(false);
+  async function loadTemplate() {
+    if (run.prompt_template || template || pending) return;
+    setPending(true);
+    setFailed(false);
+    try {
+      const result = await api<{ template: string }>(
+        "/ops/llm-usage/" + encodeURIComponent(run.id) + "/prompt",
+      );
+      setTemplate(result.template);
+    } catch {
+      setFailed(true);
+    } finally {
+      setPending(false);
+    }
+  }
   if (!d && !run.prompt_version) return null;
   return (
     <div className="run-details">
       {d && (
         <>
+          {d.usage_estimated && <p>Estimated usage</p>}
           <p>
             Thinking requested ·{" "}
             {d.thinking === "default" ? "Provider default" : d.thinking} ·{" "}
@@ -1060,14 +1280,28 @@ export function RunDetails({ run }: { run: Usage["recent_runs"][number] }) {
           )}
         </>
       )}
-      {run.prompt_template ? (
-        <details>
+      {run.prompt_template || run.prompt_available ? (
+        <details
+          onToggle={(e) => {
+            if (e.currentTarget.open) void loadTemplate();
+          }}
+        >
           <summary>View prompt · {run.prompt_version}</summary>
           <p>
             Base template only. Personal data, provider responses and repair
             messages are omitted.
           </p>
-          <pre>{run.prompt_template}</pre>
+          {pending && loading}
+          {failed && (
+            <ErrorNotice message="Couldn’t load prompt.">
+              <button className="secondary" onClick={loadTemplate}>
+                Try again
+              </button>
+            </ErrorNotice>
+          )}
+          {(run.prompt_template || template) && (
+            <pre>{run.prompt_template ?? template}</pre>
+          )}
         </details>
       ) : (
         run.prompt_version && (

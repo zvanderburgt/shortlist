@@ -5,6 +5,7 @@ import ipaddress
 import json
 import re
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -329,6 +330,13 @@ async def check_host(host):
         raise BoardError("unsafe_address")
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    headers: dict[str, str]
+    seen_at: datetime
+    count: int
+
+
 class Boards:
     """One instance per serial worker. Keep limits and robots rules across runs."""
 
@@ -433,7 +441,8 @@ class Boards:
 
         url = board.url if isinstance(board, Feed) else endpoint_for(board)
         key = (owner, board.url, board.name)
-        body, tags = await self.request(client, url, self.validators.get(key))
+        cached = self.validators.get(key)
+        body, tags = await self.request(client, url, cached.headers if cached else None)
         if body is None:
             return None, 0, tags
         jobs, skipped = (

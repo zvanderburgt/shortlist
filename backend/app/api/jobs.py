@@ -4,10 +4,11 @@ import asyncio
 import json
 import uuid
 from datetime import UTC, datetime
+from typing import Literal, get_args
 
 from cryptography.fernet import Fernet, InvalidToken
-from fastapi import APIRouter, Depends, HTTPException, Response
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
@@ -21,6 +22,7 @@ from app.db.models import (
     Job,
     JobScore,
     Listing,
+    ResumeVariant,
     SkillEvidence,
     User,
 )
@@ -35,8 +37,10 @@ from app.jobs.schemas import (
     ExtractedJob,
     Facts,
     JobDetail,
+    JobPage,
     JobView,
     ManualSubmission,
+    Milestone,
     OutcomeUpdate,
     ScoringWarning,
 )
@@ -61,10 +65,17 @@ def owned(user_id: uuid.UUID):
 
 
 def summary(job: Job, score: JobScore, package_built: bool = False) -> JobView:
+    submitted = job.submitted_resume or {}
     return JobView(
         id=job.id,
         application_state=job.application_state,
         outcomes=job.outcomes or {},
+        submitted_variant_id=submitted.get("id"),
+        submitted_version=submitted.get("version"),
+        external_resume=submitted.get("external", False),
+        next_action=job.next_action,
+        tracking_revision=job.tracking_revision,
+        activity_at=job.activity_at or score.scored_at,
         dismissal=job.dismissal,
         package_built=package_built,
         title=job.title,
@@ -84,14 +95,17 @@ def detail(job: Job, score: JobScore, package_built: bool = False) -> JobDetail:
     )
 
 
-@router.get("")
-async def ranked_jobs(
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
-) -> list[JobView]:
-    stmt = (
-        owned(user.id)
+def _ranked(user_id: uuid.UUID, sort: str = "original"):
+    priority = []
+    if sort == "recent":
+        priority.append(func.coalesce(Job.activity_at, JobScore.scored_at).desc())
+    elif sort == "due":
+        priority.append(Job.next_action["due"].as_string().asc().nulls_last())
+    return (
+        owned(user_id)
         .options(defer(Job.description_plain), defer(Job.extracted_json))
         .order_by(
+            *priority,
             JobScore.passed_hard_rules.desc(),
             JobScore.final_score.desc().nulls_last(),
             JobScore.breakdown_json["preferred"]["ratio"].as_float().desc().nulls_last(),
@@ -100,6 +114,63 @@ async def ranked_jobs(
             Job.company,
             Job.id,
         )
+    )
+
+
+@router.get("")
+async def ranked_jobs(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> list[JobView]:
+    stmt = _ranked(user.id)
+    return [summary(*row) for row in await db.execute(stmt)]
+
+
+@router.get("/page")
+async def job_page(
+    view: Literal["in_progress", "archive"],
+    search: str = Query("", max_length=300),
+    status: Literal["all", "unapplied", "applied", "awaiting"] = "all",
+    sort: Literal["original", "recent", "due"] = "original",
+    offset: int = Query(0, ge=0, le=2147483647),
+    limit: int = Query(20, ge=0, le=100),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> JobPage:
+    """Return ranked applications, or just tab counts when limit is zero."""
+    active = Job.application_state == "in_progress"
+    matched = active if view == "in_progress" else ~active
+    if phrase := search.strip():
+        matched &= Job.title.icontains(phrase, autoescape=True) | Job.company.icontains(
+            phrase, autoescape=True
+        )
+    applied = Job.outcomes["applied"].as_string().is_not(None)
+    if status != "all":
+        matched &= ~applied if status == "unapplied" else applied
+    if status == "awaiting":
+        for milestone in get_args(Milestone):
+            if milestone != "applied":
+                matched &= Job.outcomes[milestone].as_string().is_(None)
+    counts = (
+        select(func.count().filter(matched), func.count().filter(active))
+        .select_from(Job)
+        .join(JobScore, feedback.intake_score(user.id))
+        .where(Job.user_id == user.id)
+    )
+    size, in_progress = (await db.execute(counts)).one()
+    items = []
+    if limit and offset < size:
+        stmt = _ranked(user.id, sort).where(matched).offset(offset).limit(limit)
+        items = [summary(*row) for row in await db.execute(stmt)]
+    return JobPage(items=items, total=size, in_progress=in_progress)
+
+
+@router.get("/agenda")
+async def action_agenda(
+    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> list[JobView]:
+    """In-app reminders stay separate from the immutable digest and its email payload."""
+    stmt = _ranked(user.id).where(
+        Job.application_state == "in_progress", Job.next_action["due"].as_string().is_not(None)
     )
     return [summary(*row) for row in await db.execute(stmt)]
 
@@ -135,13 +206,39 @@ async def update_outcomes(
         raise HTTPException(404, "Job not found.")
     job = row[0]
     update = body.model_dump(mode="json")
-    if (job.outcomes or {}) != update["original"]:
+    if (job.outcomes or {}) != update["original"] or (
+        body.tracking_revision is not None and body.tracking_revision != job.tracking_revision
+    ):
         raise HTTPException(
             409,
             "Application history changed elsewhere. Copy your edits, reload the page, "
             "then review the latest dates and reapply your changes.",
         )
+    # Date-only clients preserve the next action and any existing attachment.
+    if body.submitted_variant_id:
+        version = await db.scalar(
+            select(ResumeVariant.version_num).where(
+                ResumeVariant.id == body.submitted_variant_id,
+                ResumeVariant.job_id == job_id,
+                ResumeVariant.user_id == user.id,
+                ResumeVariant.tailoring_plan_json["kind"].as_string() == "export",
+            )
+        )
+        if version is None:
+            raise HTTPException(404, "That saved résumé is unavailable for this application.")
+        job.submitted_resume = {"id": str(body.submitted_variant_id), "version": version}
+    elif body.external_resume:
+        job.submitted_resume = {"external": True}
+    elif "applied" not in body.outcomes or body.model_fields_set & {
+        "submitted_variant_id",
+        "external_resume",
+    }:
+        job.submitted_resume = None
+    if "next_action" in body.model_fields_set:
+        job.next_action = update["next_action"]
     job.outcomes = update["outcomes"] or None
+    job.tracking_revision += 1
+    job.activity_at = datetime.now(UTC)
     result = summary(*row)
     await db.commit()
     return result
@@ -161,6 +258,7 @@ async def update_application(
         raise HTTPException(404, "Job not found.")
     job = row[0]
     job.application_state = body.state
+    job.activity_at = datetime.now(UTC)
     job.dismissal = (
         body.dismissal.model_dump() if body.state == "dismissed" and body.dismissal else None
     )

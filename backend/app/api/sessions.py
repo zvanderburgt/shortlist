@@ -9,9 +9,10 @@ from typing import Literal
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import Field, StrictBool
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import defer
 
 from app.api.deps import get_db_session_factory, get_llm_client
 from app.auth.deps import get_current_user
@@ -28,7 +29,7 @@ from app.llm.vault import cipher
 from app.prompts.loader import load_prompt
 from app.resume import authoring, documents
 from app.resume.assembly import eligible
-from app.resume.constraints import banned_facts, separate_notes
+from app.resume.constraints import document_restrictions, separate_notes
 from app.resume.experience import ancestry, exclusion, limits
 from app.resume.master import deep_revision, invalidate
 from app.resume.pii import sha256_text
@@ -101,7 +102,9 @@ async def context(db, uid, doc_id, target_id, base, *, lock=False):
     docs = {
         str(d.id): d
         for d in await db.scalars(
-            query(SourceDocument).order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
+            query(SourceDocument)
+            .options(defer(SourceDocument.raw_text))
+            .order_by(SourceDocument.uploaded_at.desc(), SourceDocument.id)
         )
     }
     names = {
@@ -114,7 +117,7 @@ async def context(db, uid, doc_id, target_id, base, *, lock=False):
         raise HTTPException(404, "Source document unavailable. Select it again.")
     if doc and selection is not None and str(doc.id) not in selection:
         raise HTTPException(409, "This document is excluded. Check your résumé source selection.")
-    bans = await banned_facts(db, uid)
+    bans = document_restrictions(docs.values())
     if doc:
         if sha256_text(doc.redacted_text) != doc.redacted_sha256:
             raise HTTPException(409, STALE)
@@ -585,30 +588,35 @@ async def run(factory, uid, key, ticket, base):
             return
 
 
-async def sweep(db, uid=None):
-    now = datetime.now(UTC)
-    query = update(Run)
-    if uid is not None:
-        query = query.where(Run.user_id == uid)
-    await db.execute(
-        query.where(Run.expires_at <= now, Run.state.in_(["running", "failed", "pending"])).values(
-            state="expired", ticket=None, payload={}, error=None
-        )
+HISTORY_LIMIT = 30
+
+
+def cleanup_rules(now):
+    yield (
+        (Run.expires_at <= now) & Run.state.in_(["running", "failed", "pending"]),
+        dict(state="expired", ticket=None, payload={}, error=None),
     )
     # Abandoned queued work has no billing risk. A lost in-flight call requires
     # an explicit decision, even if the owner reconnects just after a restart.
     for in_flight, age in [(True, timedelta(minutes=20)), (False, timedelta(minutes=1))]:
-        await db.execute(
-            query.where(
-                Run.state == "running",
-                Run.ticket.startswith("call-") == in_flight,
-                Run.updated_at < now - age,
-            ).values(
+        yield (
+            (Run.state == "running")
+            & (Run.ticket.startswith("call-") == in_flight)
+            & (Run.updated_at < now - age),
+            dict(
                 state="failed",
                 ticket=None,
                 error=UNCERTAIN if in_flight else "Resume the interrupted draft.",
-            )
+            ),
         )
+
+
+async def sweep(db, uid=None):
+    query = update(Run)
+    if uid is not None:
+        query = query.where(Run.user_id == uid)
+    for condition, changes in cleanup_rules(datetime.now(UTC)):
+        await db.execute(query.where(condition).values(**changes))
 
 
 async def cleanup_sessions(ctx):
@@ -618,20 +626,38 @@ async def cleanup_sessions(ctx):
 
 @router.get("/sessions")
 async def sessions(user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    await sweep(db, user.id)
-    rows = (
-        await db.scalars(
-            select(Run).where(Run.user_id == user.id).order_by(Run.created_at.desc(), Run.id)
+    owner = Run.user_id == user.id
+    order = (Run.created_at.desc(), Run.id)
+    recent = select(Run.id).where(owner).order_by(*order).limit(HISTORY_LIMIT)
+    resumable = Run.state.in_(["failed", "pending"]) & (Run.payload != {})
+    stale = or_(*(condition for condition, _ in cleanup_rules(datetime.now(UTC))))
+    query = (
+        select(
+            Run.id,
+            Run.state,
+            Run.stage,
+            Run.error,
+            Run.created_at,
+            resumable.label("can_resume"),
+            stale.label("needs_cleanup"),
         )
-    ).all()
-    await db.commit()
+        .where(owner, or_(Run.id.in_(recent), Run.state.in_(["running", "pending"]), resumable))
+        .order_by(*order)
+    )
+    rows = (await db.execute(query)).all()
+    # Recover interrupted drafts even when the background sweeper is offline.
+    # Keep ordinary polling read-only and recheck all conditions at UPDATE time.
+    if any(row.needs_cleanup for row in rows):
+        await sweep(db, user.id)
+        rows = (await db.execute(query)).all()
+        await db.commit()
     return [
         dict(
             **result(row),
             stage=row.stage,
             error=row.error,
             created_at=row.created_at,
-            can_resume=row.state in ("failed", "pending") and bool(row.payload),
+            can_resume=row.can_resume,
         )
         for row in rows
     ]

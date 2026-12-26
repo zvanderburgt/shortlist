@@ -6,7 +6,14 @@ import time
 from app.llm.catalog import obj
 
 
-def counters(body: dict, output: int, first_text_ms: int | None) -> dict:
+class IncompleteStream(Exception):
+    """Preserve any reported counters even when the stream cannot be used."""
+
+    def __init__(self, usage=None):
+        self.usage = usage
+
+
+def counters(body: dict, output: int | None, first_text_ms: int | None) -> dict:
     usage = obj(body.get("usage"))
     details = obj(usage.get("completion_tokens_details") or usage.get("output_tokens_details"))
     reasoning = details.get("reasoning_tokens", usage.get("reasoning_tokens"))
@@ -16,7 +23,7 @@ def counters(body: dict, output: int, first_text_ms: int | None) -> dict:
     result = {}
     if finish in ("stop", "length", "max_tokens", "content_filter", "tool_calls", "completed"):
         result["finish_reason"] = finish
-    if type(reasoning) is int and 0 <= reasoning <= output:
+    if output is not None and type(reasoning) is int and 0 <= reasoning <= output:
         result.update(reasoning_tokens=reasoning, visible_tokens=output - reasoning)
     if first_text_ms is not None:
         result["first_text_ms"] = first_text_ms
@@ -60,7 +67,7 @@ async def read_completion(response, started):
             for k in ("prompt_tokens", "completion_tokens")
         )
     ):
-        raise ValueError
+        raise IncompleteStream(usage)
     return {
         "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish}],
         "usage": usage,

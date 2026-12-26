@@ -32,7 +32,6 @@ from app.llm.plan import PlanError
 from app.resume import authoring, documents, master, publication
 from app.resume.experience import ancestry, limits
 from app.resume.export import section
-from app.resume.library import library
 from app.resume.tailoring import ClaimId, Contract
 
 router = APIRouter(prefix="/api/experience", tags=["experience"])
@@ -160,11 +159,11 @@ async def ask(
 
 async def suggest(db, user, cfg, client, body, *, renew=None):
     uid, provider = user.id, user.provider_ciphertext
-    view = await documents.workspace(db, uid, save=False)
+    state = await documents.snapshot(db, uid)
+    view = await documents.project(db, uid, state)
     if view["revision"] != body.revision:
         raise master.changed()
-    memory = {}
-    rows, _, _, names, banned, *_ = await library(db, uid, memory=memory)
+    memory, rows, names, banned = state.items, state.rows, state.names, state.banned
     ids = list(dict.fromkeys(body.ids))
     selected = inputs(rows, ids)
     rules = banned + [r for k in ids for a in ancestry(memory[k], memory) for r in limits(a)]

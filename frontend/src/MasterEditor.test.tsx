@@ -10,7 +10,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MasterEditor } from "./MasterEditor";
-import { type Profile, type Run } from "./api";
+import { type Profile, type Run, usageEvent } from "./api";
 import { type Entry, type Workspace } from "./masterEditorModel";
 
 afterEach(() => {
@@ -112,7 +112,7 @@ const select = (name: string) =>
   block(name).getByRole("checkbox", { name: /Select for approval/ });
 
 it("groups nested projects with their role in parent-first order, preserving private siblings and skipping changes in use", async () => {
-  const { user, calls, props } = setup([
+  const { user, calls, props, view } = setup([
     entry("Built maps", { parent_id: "Maps", ai: true }),
     entry("Private scale", { parent_id: "Maps", use: "private", ai: true }),
     entry("Maps", {
@@ -150,6 +150,12 @@ it("groups nested projects with their role in parent-first order, preserving pri
     })),
   });
   await waitFor(() => expect(props.patch).toHaveBeenCalledWith({ claims: [] }));
+  const data = { ...props.data, ...props.patch.mock.calls[0][0] };
+  const loads = () => calls.filter((call) => call.path === "workspace");
+  view.rerender(<MasterEditor {...props} data={data} />);
+  expect(loads()).toHaveLength(1);
+  view.rerender(<MasterEditor {...props} data={{ ...data, claims: [] }} />);
+  await waitFor(() => expect(loads()).toHaveLength(2));
 });
 
 it("previews only verbatim résumé text and keeps unresolved or agent-supplied facts out of shortcuts", async () => {
@@ -438,6 +444,39 @@ it("pauses hidden sessions, resumes only on request, polls through completion an
   expect(calls.length).toBe(after);
 });
 
+it("refreshes once if an older running draft finishes outside the history window", async () => {
+  vi.useFakeTimers();
+  let complete = false;
+  const changed = vi.fn();
+  window.addEventListener(usageEvent, changed);
+  try {
+    const { calls } = setup([], {
+      responses: {
+        sessions: () =>
+          complete
+            ? []
+            : [
+                {
+                  id: "old",
+                  state: "running",
+                  stage: "write",
+                  created_at: "2026-10-11",
+                },
+              ],
+        workspace: () => workspace(complete ? [entry("Published")] : []),
+      },
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    complete = true;
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(block("Published")).toBeTruthy();
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(calls.filter((c) => c.path === "workspace")).toHaveLength(2);
+  } finally {
+    window.removeEventListener(usageEvent, changed);
+  }
+});
+
 it("recovers independently from load errors and cancels the selected session", async () => {
   let fail = true,
     cancelled = false;
@@ -592,7 +631,9 @@ it("renders approved Markdown separately and edits a line with the keyboard shor
   await user.click(
     await screen.findByRole("button", { name: "Preview approved résumé" }),
   );
-  expect((await screen.findByRole("listitem")).textContent).toBe("Wrote docs");
+  // The Markdown renderer loads on demand on the first preview.
+  const item = await screen.findByRole("listitem", {}, { timeout: 5000 });
+  expect(item.textContent).toBe("Wrote docs");
   expect(screen.queryByText("New draft")).toBeNull();
   expect(screen.queryByRole("img")).toBeNull();
   await user.click(button("Back to editing"));

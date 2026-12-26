@@ -21,6 +21,7 @@ KEY_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,160}")
 class WorkdayState:
     pending: int = 0
     fetched: int = 0
+    complete: bool = False
 
 
 def parse_board_url(url: str) -> tuple[str, str, str, str]:
@@ -152,6 +153,7 @@ async def fetch_board(reader, client, board, *, known=None, state: WorkdayState 
     offset = 0
     ordered: dict[str, tuple[str, dict]] = {}
     skipped = 0
+    stable_total = True
 
     for _ in range(MAX_PAGES):
         body, _ = await reader.request(
@@ -177,8 +179,8 @@ async def fetch_board(reader, client, board, *, known=None, state: WorkdayState 
             if raw_total > MAX_TOTAL:
                 raise BoardError("board_too_large")
             total = raw_total
-            if total == 0:
-                return {}, 0
+        elif "total" in data and data["total"] != total:
+            stable_total = False
         rows = data["jobPostings"]
         if not rows:
             if offset < total and not ordered:
@@ -203,6 +205,13 @@ async def fetch_board(reader, client, board, *, known=None, state: WorkdayState 
             break
         if offset >= total:
             break
+
+    # An empty or repeated page can end a scan early. Its valid sightings are useful,
+    # but only the advertised number of distinct IDs proves a complete snapshot.
+    if state is not None:
+        state.complete = stable_total and len(ordered) == total
+        if not state.complete:
+            skipped = max(skipped, total - len(ordered), 1)
 
     # shortcut: known Workday jobs skip detail re-fetch; refresh if edits matter.
     known_ids = known or set()

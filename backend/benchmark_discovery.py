@@ -200,7 +200,7 @@ async def run(factory, args, reader):
         if job.status != "completed":
             raise SystemExit("Incomplete snapshot. See the per-source errors above.")
         unit = args.boards * args.postings // 4
-        assert counts == {"match": unit, "watch": unit, "reject": unit * 2}
+        assert counts == {"match": unit, "watch": unit * 2, "reject": unit}
         assert gaps == unit * 6
         assert job.report["new"] == (0 if iteration else unit * 4)
         assert job.report["seen"] == unit * 4

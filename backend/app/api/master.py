@@ -122,8 +122,9 @@ async def build(
 async def refresh_suggestions(db, user, cfg, client):
     """Process one bounded group of changed originals under the owner's opt-in."""
     uid = user.id
-    view = await documents.workspace(db, uid, save=False)
-    rows, *_ = await library(db, uid)
+    state = await documents.snapshot(db, uid)
+    view = await documents.project(db, uid, state)
+    rows = state.rows
     record = await master.locked(db, uid)
     if not record.automatic or not suggestions(record) or not master.expired(record):
         await db.commit()

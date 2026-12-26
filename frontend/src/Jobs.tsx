@@ -2,7 +2,13 @@ import { BuildDisclosure } from "./ResumeBuild";
 import { useUnsaved } from "./hooks/useUnsaved";
 import { DismissJob, FeedbackNote } from "./DismissJob";
 import type { Navigate } from "./hooks/useNavigation";
-import { FeedbackReport, HistoryEditor, latestMilestone } from "./Outcomes";
+import { JobReadiness } from "./JobReadiness";
+import {
+  FeedbackReport,
+  HistoryEditor,
+  latestMilestone,
+  type ApplicationDraft,
+} from "./Outcomes";
 import { JobDescription } from "./JobDescription";
 import { Evidence, Rating } from "./Assessment";
 import { Inbox } from "./Inbox";
@@ -16,6 +22,9 @@ import {
 } from "lucide-react";
 import { api, Data, Feedback, Job, JobDetail, readable, Run } from "./api";
 
+const pageSize = 20;
+type JobPage = { items: Job[]; total: number; in_progress: number };
+
 type Warning = {
   warnings: string[];
   confirmation: string;
@@ -24,6 +33,7 @@ type Warning = {
 
 export function Jobs({
   active,
+  local = false,
   path,
   discovery,
   navigate,
@@ -32,8 +42,9 @@ export function Jobs({
   run,
   buildResume,
 }: {
-  data: Data;
+  data: Partial<Data> & Pick<Data, "jobs">;
   active?: boolean;
+  local?: boolean;
   path: string;
   discovery: string;
   navigate: Navigate;
@@ -41,10 +52,12 @@ export function Jobs({
   run: Run;
   buildResume: (id: string) => Promise<void>;
 }) {
-  const section = path.split("#")[0].split("/")[2] || "discovered";
+  const route = path.split("#")[0].split("/")[2] || "discovered";
+  const section = local && route === "add" ? "in_progress" : route;
   const adding = section === "add";
   const [dirty, markDirty] = useState(false);
-  useUnsaved(dirty);
+  const [drafts, keepDrafts] = useState<Record<string, ApplicationDraft>>({});
+  useUnsaved(dirty || Object.keys(drafts).length > 0);
   const inbox = section === "discovered";
   const [detail, show] = useState<JobDetail>();
   const job = detail?.id === section ? detail : undefined;
@@ -74,14 +87,57 @@ export function Jobs({
       });
     return () => controller.abort();
   }, [section, active, job, isDetail, known]);
-  const visible = data.jobs.filter(
-    (j) =>
-      ((j.application_state ?? "in_progress") === "in_progress") ===
-      (section === "in_progress"),
-  );
-  const count = data.jobs.filter(
-    (j) => (j.application_state ?? "in_progress") === "in_progress",
-  ).length;
+  const [query, search] = useState("");
+  const [status, filter] = useState("all");
+  const [sort, order] = useState("original");
+  const filtering = !!query || status !== "all" || sort !== "original";
+  const list = section === "in_progress" || section === "archive";
+  const [position, setPosition] = useState({ section, offset: 0 });
+  const offset = section === position.section ? position.offset : 0;
+  function page(offset: number) {
+    setPosition({ section, offset });
+  }
+  const [result, setResult] = useState<JobPage>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [count, setCount] = useState<number>();
+  useEffect(() => {
+    if (!active || isDetail) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    setLoadFailed(false);
+    setResult(undefined);
+    const params = new URLSearchParams({
+      view: section === "archive" ? "archive" : "in_progress",
+      offset: String(offset),
+      limit: String(list ? pageSize : 0),
+    });
+    if (list) {
+      if (query.trim()) params.set("search", query.trim());
+      if (status !== "all") params.set("status", status);
+      if (sort !== "original") params.set("sort", sort);
+    }
+    function load() {
+      void api<JobPage>("/jobs/page?" + params, undefined, "GET", signal)
+        .then((value) => {
+          if (signal.aborted) return;
+          setCount(value.in_progress);
+          if (offset > 0 && offset >= value.total) {
+            page(Math.max(0, Math.ceil(value.total / pageSize) - 1) * pageSize);
+          } else setResult(value);
+        })
+        .catch(() => {
+          if (!signal.aborted) setLoadFailed(true);
+        });
+    }
+    const timer = list && query ? window.setTimeout(load, 200) : undefined;
+    if (timer === undefined) load();
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [section, active, isDetail, list, offset, query, sort, status, retry]);
+  const visible = result?.items ?? [];
   function changeState(
     id: string,
     state: Job["application_state"],
@@ -172,8 +228,12 @@ export function Jobs({
       else navigate("/shortlist/" + result.id);
     });
   }
-  const prefs = data.profile.preferences;
+  const prefs = data.profile?.preferences;
   const b = job?.score.breakdown_json;
+  const packageBuilt =
+    job &&
+    (job.package_built ||
+      data.jobs.find((item) => item.id === job.id)?.package_built);
   return (
     <>
       {isDetail && !job && (
@@ -205,41 +265,47 @@ export function Jobs({
               <ArrowLeft size={16} />
               {archive ? "Archive" : "In progress"}
             </button>
-            {archive ? (
-              <button onClick={() => changeState(job.id, "in_progress")}>
-                Reopen application
+            <div className="row">
+              <button
+                className="secondary"
+                onClick={() => navigate("/shortlist/" + job.id + "/tailor")}
+              >
+                Resume history
               </button>
-            ) : (
-              <div className="row">
-                <DismissJob
-                  title={job.title}
-                  active={!!active}
-                  dismiss={(feedback, finish) =>
-                    changeState(job.id, "dismissed", feedback, finish)
-                  }
-                />
-                <button
-                  className="secondary"
-                  onClick={() => changeState(job.id, "completed")}
-                >
-                  Mark complete
+              {archive ? (
+                <button onClick={() => changeState(job.id, "in_progress")}>
+                  Reopen application
                 </button>
-                <button
-                  className="secondary"
-                  onClick={() => navigate("/shortlist/" + job.id + "/tailor")}
-                >
-                  Resume history
-                </button>
-                <button
-                  onClick={() =>
-                    run("Building resume", () => buildResume(job.id))
-                  }
-                >
-                  Build resume <ArrowRight size={16} />
-                </button>
-                <BuildDisclosure />
-              </div>
-            )}
+              ) : (
+                <>
+                  <DismissJob
+                    title={job.title}
+                    active={!!active}
+                    dismiss={(feedback, finish) =>
+                      changeState(job.id, "dismissed", feedback, finish)
+                    }
+                  />
+                  <button
+                    className="secondary"
+                    onClick={() => changeState(job.id, "completed")}
+                  >
+                    Archive application
+                  </button>
+                  {!local && (
+                    <>
+                      <button
+                        onClick={() =>
+                          run("Building resume", () => buildResume(job.id))
+                        }
+                      >
+                        Build resume <ArrowRight size={16} />
+                      </button>
+                      <BuildDisclosure />
+                    </>
+                  )}
+                </>
+              )}
+            </div>
           </div>
           <section className="card stack">
             <div className="spread">
@@ -253,10 +319,16 @@ export function Jobs({
               </div>
               <Rating assessment={b} fit={job.score.final_score} />
             </div>
-            {(job.package_built ||
-              data.jobs.find((item) => item.id === job.id)?.package_built) && (
-              <span className="tag">Package built</span>
+            {job.source_url && /^https?:\/\//i.test(job.source_url) && (
+              <a
+                href={job.source_url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open original posting ↗
+              </a>
             )}
+            {packageBuilt && <span className="tag">Package built</span>}
             {archive && (
               <>
                 <strong className="capitalize">{job.application_state}</strong>
@@ -265,15 +337,38 @@ export function Jobs({
             )}
             <HistoryEditor
               key={job.id}
-              job={job}
+              job={{ ...job, package_built: packageBuilt }}
               run={run}
+              navigate={navigate}
+              fragment={active ? path.split("#")[1] : undefined}
+              draft={drafts[job.id]}
+              retain={(draft) =>
+                keepDrafts((previous) => {
+                  const next = { ...previous };
+                  if (draft) next[job.id] = draft;
+                  else delete next[job.id];
+                  return next;
+                })
+              }
               saved={(saved) => {
                 patch({
                   jobs: data.jobs.map((j) => (j.id === job.id ? saved : j)),
                 });
-                show({ ...job, ...saved });
+                show((current) =>
+                  current?.id === job.id ? { ...current, ...saved } : current,
+                );
               }}
             />
+            {data.profile && (
+              <JobReadiness
+                job={job}
+                local={local}
+                navigate={navigate}
+                claims={data.claims ?? []}
+                active={!!active}
+                profileVersion={data.profile.version}
+              />
+            )}
             <p>Profile v{job.score.profile_version} · Saved at intake</p>
             {b.preflight?.outcome === "overridden" && (
               <p className="warning">
@@ -290,7 +385,7 @@ export function Jobs({
               <>
                 <Evidence
                   assessment={b}
-                  claims={data.claims}
+                  claims={data.claims ?? []}
                   navigate={navigate}
                 />
                 {b.qualification === undefined &&
@@ -393,19 +488,21 @@ export function Jobs({
               ),
             )}
           </div>
-          <button
-            className="secondary"
-            onClick={() => navigate(adding ? discovery : "/shortlist/add")}
-          >
-            {adding ? (
-              "Back to list"
-            ) : (
-              <>
-                <Plus size={16} />
-                Add job
-              </>
-            )}
-          </button>
+          {!local && (
+            <button
+              className="secondary"
+              onClick={() => navigate(adding ? discovery : "/shortlist/add")}
+            >
+              {adding ? (
+                "Back to list"
+              ) : (
+                <>
+                  <Plus size={16} />
+                  Add job
+                </>
+              )}
+            </button>
+          )}
         </div>
         {pending && (
           <dialog
@@ -449,16 +546,20 @@ export function Jobs({
         )}
         <div hidden={!inbox}>
           <Inbox
-            claims={data.claims}
+            claims={data.claims ?? []}
             navigate={navigate}
             active={!!active && inbox}
             query={discovery.split("#")[1] ?? ""}
             updateQuery={(query) =>
               navigate("/shortlist" + (query ? "#" + query : ""), true)
             }
-            build={(posting) => score(posting, undefined, undefined, "build")}
+            build={
+              local
+                ? undefined
+                : (posting) => score(posting, undefined, undefined, "build")
+            }
             openRanked={(id) => navigate("/shortlist/" + id)}
-            score={(posting) => score(posting)}
+            score={local ? undefined : (posting) => score(posting)}
           />
         </div>
         <div className="stack" hidden={inbox && !adding}>
@@ -470,7 +571,68 @@ export function Jobs({
                 : "Applications in progress"}
           </h2>
           {!adding && !inbox && !isDetail && (
-            <FeedbackReport run={run} navigate={navigate} />
+            <>
+              {(filtering || !!result?.total) && (
+                <div className="row">
+                  <label className="grow">
+                    Search applications
+                    <input
+                      type="search"
+                      maxLength={300}
+                      value={query}
+                      placeholder="Job title or company"
+                      onChange={(event) => {
+                        page(0);
+                        search(event.target.value);
+                      }}
+                    />
+                  </label>
+                  <label>
+                    Application status
+                    <select
+                      value={status}
+                      onChange={(event) => {
+                        page(0);
+                        filter(event.target.value);
+                      }}
+                    >
+                      <option value="all">All stages</option>
+                      <option value="unapplied">No application date</option>
+                      <option value="applied">Applied</option>
+                      <option value="awaiting">Awaiting reply</option>
+                    </select>
+                  </label>
+                  <label>
+                    Sort applications
+                    <select
+                      value={sort}
+                      onChange={(event) => {
+                        page(0);
+                        order(event.target.value);
+                      }}
+                    >
+                      <option value="original">Original order</option>
+                      <option value="recent">Recent activity</option>
+                      <option value="due">Due date</option>
+                    </select>
+                  </label>
+                  {filtering && (
+                    <button
+                      className="ghost"
+                      onClick={() => {
+                        page(0);
+                        search("");
+                        filter("all");
+                        order("original");
+                      }}
+                    >
+                      Clear filters
+                    </button>
+                  )}
+                </div>
+              )}
+              <FeedbackReport run={run} navigate={navigate} />
+            </>
           )}
           <form
             hidden={!adding}
@@ -516,7 +678,7 @@ export function Jobs({
               />
               <small>Stored as a reference. Shortlist never fetches it.</small>
             </label>
-            {prefs.hometown && prefs.commute_radius && (
+            {prefs?.hometown && prefs.commute_radius && (
               <label>
                 One-way commute override ({prefs.commute_unit})
                 <input
@@ -554,11 +716,27 @@ export function Jobs({
               </button>
             </div>
           </form>
-          {!adding && !inbox && !isDetail && !visible.length && (
+          {list && loadFailed && (
+            <div role="alert" className="card spread">
+              Couldn’t load applications.
+              <button
+                className="secondary"
+                onClick={() => setRetry((n) => n + 1)}
+              >
+                Try again
+              </button>
+            </div>
+          )}
+          {list && !loadFailed && !result && (
+            <p role="status">Loading applications…</p>
+          )}
+          {list && result && !visible.length && (
             <div className="card empty-state">
-              {section === "archive"
-                ? "Completed and dismissed applications will appear here."
-                : "Choose a discovered job or add a posting to start an application."}
+              {filtering
+                ? "No applications match these filters."
+                : section === "archive"
+                  ? "Completed and dismissed applications will appear here."
+                  : "Choose a discovered job or add a posting to start an application."}
             </div>
           )}
           {!adding &&
@@ -581,6 +759,14 @@ export function Jobs({
                   {latestMilestone(item) && (
                     <span className="tag">{latestMilestone(item)}</span>
                   )}
+                  {drafts[item.id] && (
+                    <span className="tag">Unsaved changes</span>
+                  )}
+                  {item.next_action && (
+                    <small>
+                      {item.next_action.title} · {item.next_action.due}
+                    </small>
+                  )}
                   {item.package_built && (
                     <span className="tag">Package built</span>
                   )}
@@ -597,6 +783,28 @@ export function Jobs({
                 <ArrowRight size={17} aria-hidden="true" />
               </button>
             ))}
+          {list && result && result.total > pageSize && (
+            <div className="row">
+              <button
+                className="secondary"
+                disabled={!offset}
+                onClick={() => page(offset - pageSize)}
+              >
+                Previous
+              </button>
+              <span role="status">
+                Page {offset / pageSize + 1} of{" "}
+                {Math.ceil(result.total / pageSize)}
+              </span>
+              <button
+                className="secondary"
+                disabled={offset + pageSize >= result.total}
+                onClick={() => page(offset + pageSize)}
+              >
+                Next
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </>

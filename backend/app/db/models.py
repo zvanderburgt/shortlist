@@ -237,6 +237,11 @@ class Job(Base):
     __tablename__ = "jobs"
     application_state: Mapped[str] = mapped_column(String(16), server_default="in_progress")
     outcomes: Mapped[dict[str, str] | None] = mapped_column(JSONBType)
+    # Snapshot the submitted export identity, never its contents or a mutable "latest" link.
+    submitted_resume: Mapped[dict | None] = mapped_column(JSONBType)
+    next_action: Mapped[dict | None] = mapped_column(JSONBType)
+    activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    tracking_revision: Mapped[int] = mapped_column(Integer, server_default="0")
     dismissal: Mapped[dict | None] = mapped_column(JSONBType)
     __table_args__ = (
         CheckConstraint(
@@ -668,3 +673,44 @@ class ExperienceDocument(Base):
     blocks: Mapped[list] = mapped_column(JSONBType)
     current: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LearningGoal(Base):
+    """A personal reminder. Never treated as experience or a matching signal."""
+
+    __tablename__ = "learning_goals"
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    skill_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+
+
+class ResumeBuild(Base):
+    """Persist progress and the result reference, never prompts or private inputs."""
+
+    __tablename__ = "resume_builds"
+    __table_args__ = (
+        Index("ix_resume_builds_job", "user_id", "job_id", "created_at"),
+        Index(
+            "uq_resume_builds_active",
+            "user_id",
+            "job_id",
+            unique=True,
+            postgresql_where=text("status = 'running'"),
+            sqlite_where=text("status = 'running'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    instance: Mapped[uuid.UUID] = mapped_column(Uuid)
+    status: Mapped[str] = mapped_column(String(16))
+    stage: Mapped[str] = mapped_column(String(16))
+    error: Mapped[str | None] = mapped_column(String(512))
+    variant_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("resume_variants.id", ondelete="SET NULL")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

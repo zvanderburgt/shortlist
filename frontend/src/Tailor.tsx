@@ -1,5 +1,8 @@
 import { BuildDisclosure, isFullDraft } from "./ResumeBuild";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { Navigate } from "./hooks/useNavigation";
+import { ResumeComparison, SelectionPreview } from "./ResumeComparison";
+import { ScreeningAnswer } from "./ScreeningAnswer";
 import { GenerationDetails, wordingEvent } from "./GenerationDetails";
 import { answered, EvidenceQuestion } from "./EvidenceQuestion";
 import { useUnsaved } from "./hooks/useUnsaved";
@@ -31,7 +34,13 @@ const omissionReasons: Record<string, string> = {
   selection: "Outside the saved selection",
 };
 
-function Coverage({ report }: { report: Variant["validation_report_json"] }) {
+function Coverage({
+  report,
+  review,
+}: {
+  report: Variant["validation_report_json"];
+  review?: (id: string) => void;
+}) {
   const coverage = report.responsibilities;
   if (coverage?.version !== 1) return null;
   const records = new Map(report.choices?.map((row) => [row.id, row]));
@@ -80,10 +89,17 @@ function Coverage({ report }: { report: Variant["validation_report_json"] }) {
               const source = records.get(id)?.originals[0];
               return (
                 source && (
-                  <p key={id}>
-                    <strong>{source.employer_or_context}</strong> ·{" "}
-                    {source.claim_text}
-                  </p>
+                  <div key={id} className="spread">
+                    <p>
+                      <strong>{source.employer_or_context}</strong> ·{" "}
+                      {source.claim_text}
+                    </p>
+                    {review && omitted.includes(item) && (
+                      <button className="secondary" onClick={() => review(id)}>
+                        Review this example
+                      </button>
+                    )}
+                  </div>
                 )
               );
             })}
@@ -163,7 +179,15 @@ export function Tailor({
   building,
   built,
   consume,
+  navigate,
+  variantId,
+  local,
+  buildControls,
 }: {
+  navigate?: Navigate;
+  variantId?: string;
+  local?: boolean;
+  buildControls?: ReactNode;
   updateClaims: (claims: Claim[]) => void;
   buildResume: (id: string) => Promise<void>;
   building: boolean;
@@ -187,6 +211,12 @@ export function Tailor({
   const [ids, select] = useState<string[]>([]),
     [contact, setContact] = useState("");
   const [approved, approve] = useState<number[]>([]);
+  const [screening, setScreening] = useState(false);
+  const application = data.jobs.find((item) => item.id === job);
+  const submitted = application?.submitted_variant_id;
+  const selection = useRef<HTMLDetailsElement>(null);
+  const inputs = useRef(new Map<string, HTMLInputElement>());
+  const edits = useRef(new Map<number, HTMLInputElement>());
   const report = variant?.validation_report_json;
   const generation = report?.generation;
   const suggestions = report?.suggestions ?? [];
@@ -234,6 +264,21 @@ export function Tailor({
     )
       ? source
       : null;
+  function review(id: string) {
+    if (!selection.current) return;
+    selection.current.open = true;
+    // When shortening removed the demonstration, the original is already
+    // selected. Reverting the wording can recover it without dropping the fact.
+    const edit = applicable.find((i) =>
+      suggestions[i].kind === "bullet"
+        ? suggestions[i].source_ids.includes(id)
+        : id === moved,
+    );
+    const input =
+      edit === undefined ? inputs.current.get(id) : edits.current.get(edit);
+    input?.focus({ preventScroll: true });
+    input?.scrollIntoView?.({ block: "center" });
+  }
   const [answers, setAnswers] = useState<Record<string, string>>({});
   const saved = variant?.tailoring_plan_json?.selected_claim_ids ?? [];
   const contacts = data.docs.filter((d) => d.has_contact);
@@ -300,12 +345,16 @@ export function Tailor({
     );
     select(swapped.flatMap((id) => combined.get(id) ?? [id]));
   }
-  useUnsaved(dirty || pending);
-  useEffect(
-    () => retainDraft(job, dirty || pending),
-    [retainDraft, job, dirty, pending],
-  );
+  const revision = {
+    selected_claim_ids: ids,
+    ...(suggestions.length && { approved_suggestions: applicable }),
+    contact_source_doc_id: activeContact || null,
+  };
+  const hasDraft = dirty || pending || screening;
+  useUnsaved(hasDraft);
+  useEffect(() => retainDraft(job, hasDraft), [retainDraft, job, hasDraft]);
   function open(v?: Variant) {
+    if (v?.id !== variant?.id) setScreening(false);
     setNotice("");
     approve(savedEdits(v?.validation_report_json));
     setVariant(v);
@@ -325,9 +374,14 @@ export function Tailor({
     )
       .then(async (list) => {
         if (!controller.signal.aborted) {
-          if (!built && !variant && list.length) {
+          const target = variantId
+            ? list.find((v) => v.id === variantId)
+            : !variant
+              ? list[0]
+              : undefined;
+          if (!built && target && target.id !== variant?.id && !hasDraft) {
             const latest = await api<Variant>(
-              "/variants/" + list[0].id,
+              "/variants/" + target.id,
               undefined,
               "GET",
               controller.signal,
@@ -347,7 +401,7 @@ export function Tailor({
         if (!controller.signal.aborted) setHistoryState("failed");
       });
     return () => controller.abort();
-  }, [active, job, attempt, building]);
+  }, [active, job, attempt, building, variantId]);
   useEffect(() => {
     if (built) {
       setAnswers({});
@@ -357,13 +411,14 @@ export function Tailor({
   }, [built]);
   function canReplace() {
     if (
-      pending &&
-      !window.confirm("Discard unsaved evidence answers and selection changes?")
+      (pending || screening) &&
+      !window.confirm("Discard unsaved answers and selection changes?")
     )
       return false;
     setAnswers({});
     return (
       pending ||
+      screening ||
       !dirty ||
       window.confirm("Discard the current export selections?")
     );
@@ -375,6 +430,8 @@ export function Tailor({
       historyEntry(v),
       ...list.filter((x) => x.id !== v.id),
     ]);
+    if (variantId && variantId !== v.id)
+      navigate?.("/shortlist/" + job + "/tailor", true);
     if (window.location.pathname === `/shortlist/${job}/tailor`)
       window.scrollTo(0, 0);
   }
@@ -397,15 +454,17 @@ export function Tailor({
         </strong>
       </div>
       <section className="card stack">
+        {buildControls}
         {job && (
           <>
-            <BuildDisclosure />
-            {!verified && (
+            {!local && <BuildDisclosure />}
+            {!local && !verified && (
               <p>
                 Confirm an experience bullet in Experience to build a resume.
               </p>
             )}
-            {verified &&
+            {!local &&
+              verified &&
               !contacts.length &&
               data.profile.preferences.resume_contact !== "" && (
                 <p className="warning">
@@ -414,7 +473,8 @@ export function Tailor({
                   Experience.
                 </p>
               )}
-            {data.claims.some((c) => c.category === "education") &&
+            {!local &&
+              data.claims.some((c) => c.category === "education") &&
               !data.claims.some(
                 (c) => c.category === "education" && c.verified_by_user,
               ) && (
@@ -424,28 +484,37 @@ export function Tailor({
                 </p>
               )}
             <div className="spread">
-              <button
-                disabled={!verified || historyState === "loading"}
-                onClick={() => run("Building resume", () => buildResume(job))}
-              >
-                Build resume <ArrowRight size={16} />
-              </button>
+              {!local && (
+                <button
+                  disabled={building || !verified || historyState === "loading"}
+                  onClick={() => run("Building resume", () => buildResume(job))}
+                >
+                  Build resume <ArrowRight size={16} />
+                </button>
+              )}
               <label>
                 Variant history
                 <select
-                  disabled={historyState === "loading"}
+                  disabled={building || historyState === "loading"}
                   value={variant?.id || ""}
                   onChange={(e) => {
                     if (!canReplace()) return;
                     const id = e.target.value;
-                    if (!id) open();
-                    else
-                      run("Opening variant", async () =>
-                        open(await api<Variant>("/variants/" + id)),
-                      );
+                    if (!id) return open();
+                    run("Opening variant", async () => {
+                      const selected = await api<Variant>("/variants/" + id);
+                      open(selected);
+                      // Update the deep link only after loading succeeds. A
+                      // refresh must reopen the copy the user actually chose.
+                      if (variantId)
+                        navigate?.(
+                          "/shortlist/" + job + "/tailor#variant=" + id,
+                          true,
+                        );
+                    });
                   }}
                 >
-                  <option value="">
+                  <option value="" disabled={!!variantId}>
                     {historyState === "loading"
                       ? "Loading versions…"
                       : historyState === "failed"
@@ -459,11 +528,21 @@ export function Tailor({
                       v{v.version_num} ·{" "}
                       {isFullDraft(v.prompt_version) ? "Full draft" : v.kind} ·{" "}
                       {date(v.created_at)}
+                      {v.id === submitted && " · Submitted"}
                     </option>
                   ))}
                 </select>
               </label>
             </div>
+            {historyState === "ready" &&
+              variantId &&
+              variantId !== variant?.id && (
+                <p className="warning" role="status">
+                  {history.some((v) => v.id === variantId)
+                    ? "You have unsaved changes. Choose the linked version in Variant history to switch."
+                    : "This version is unavailable for this application. Choose a saved version above."}
+                </p>
+              )}
             {historyState === "failed" && (
               <div className="warning spread" role="status">
                 Couldn’t load version history.
@@ -484,6 +563,23 @@ export function Tailor({
             {variant.kind === "draft" ? "Review suggestions" : "ATS export"} · v
             {variant.version_num}
           </h2>
+          {variant.kind === "export" && (
+            <div className="row">
+              {submitted === variant.id && (
+                <span className="tag">Submitted résumé</span>
+              )}
+              {navigate && !application?.outcomes?.applied && (
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    navigate("/shortlist/" + job + "#record=" + variant.id)
+                  }
+                >
+                  Record application
+                </button>
+              )}
+            </div>
+          )}
           <p>
             {isFullDraft(variant.tailoring_plan_json?.prompt_version) &&
               "Full draft · "}
@@ -592,7 +688,23 @@ export function Tailor({
               <GenerationDetails generation={generation} />
             </details>
           )}
-          {report && <Coverage report={report} />}
+          {variant.kind === "export" && (
+            <ResumeComparison
+              key={variant.id}
+              variant={variant}
+              history={history}
+              submitted={submitted}
+              active={active}
+            />
+          )}
+          {report && (
+            <Coverage
+              report={report}
+              review={
+                variant.kind === "export" && report.choices ? review : undefined
+              }
+            />
+          )}
           {!!report?.editorial?.length && (
             <details className="warning">
               <summary>
@@ -694,6 +806,7 @@ export function Tailor({
                     </details>
                   )}
                   <details
+                    ref={selection}
                     className="card"
                     key={variant.id}
                     open={
@@ -760,6 +873,10 @@ export function Tailor({
                                 <input
                                   type="checkbox"
                                   checked={applicable.includes(i)}
+                                  ref={(el) => {
+                                    if (el) edits.current.set(i, el);
+                                    else edits.current.delete(i);
+                                  }}
                                   disabled={
                                     needsContext(s) ||
                                     !s.source_ids.every((id) =>
@@ -845,6 +962,10 @@ export function Tailor({
                                 <input
                                   type="checkbox"
                                   checked={checked}
+                                  ref={(el) => {
+                                    if (el) inputs.current.set(id, el);
+                                    else inputs.current.delete(id);
+                                  }}
                                   disabled={stack && !supported.has(group)}
                                   onChange={(e) => toggle(id, e.target.checked)}
                                 />
@@ -924,6 +1045,15 @@ export function Tailor({
                       {ids.length > 50 && (
                         <p role="status">Choose up to 50 entries.</p>
                       )}
+                      {(dirty || contactRemoved) &&
+                        !!supported.size &&
+                        ids.length <= 50 && (
+                          <SelectionPreview
+                            key={JSON.stringify(revision)}
+                            variant={variant}
+                            revision={revision}
+                          />
+                        )}
                       <div className="row">
                         <button
                           disabled={
@@ -931,23 +1061,23 @@ export function Tailor({
                             !supported.size ||
                             ids.length > 50
                           }
-                          onClick={() =>
+                          onClick={() => {
+                            if (
+                              screening &&
+                              !window.confirm(
+                                "Discard the private screening draft and save this résumé revision?",
+                              )
+                            )
+                              return;
                             run("Checking evidence", async () =>
                               store(
                                 await api<Variant>(
                                   "/variants/" + variant.id + "/render",
-                                  {
-                                    selected_claim_ids: ids,
-                                    ...(suggestions.length && {
-                                      approved_suggestions: applicable,
-                                    }),
-                                    contact_source_doc_id:
-                                      activeContact || null,
-                                  },
+                                  revision,
                                 ),
                               ),
-                            )
-                          }
+                            );
+                          }}
                         >
                           Save new version
                         </button>
@@ -970,6 +1100,14 @@ export function Tailor({
                 </p>
               )}
               <Export key={variant.id} variant={variant} />
+              {variant.evidence_status === "current" && (
+                <ScreeningAnswer
+                  key={"screening:" + variant.id}
+                  variant={variant}
+                  active={active}
+                  changed={setScreening}
+                />
+              )}
             </>
           )}
         </>

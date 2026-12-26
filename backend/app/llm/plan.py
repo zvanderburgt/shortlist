@@ -154,6 +154,7 @@ async def stream(client, token, payload, started=None):
         if response.status_code != 200:
             raise failure(413 if await oversized(response) else response.status_code)
         chunks = []
+        usage = None
         try:
             async for event in events(response):
                 kind = event.get("type")
@@ -167,6 +168,7 @@ async def stream(client, token, payload, started=None):
                         502, result.get("error") or event.get("error") or event, result.get("usage")
                     )
                 elif kind == "response.completed":
+                    usage = obj(result.get("usage"))
                     if result.get("status", "completed") != "completed":
                         break
                     text = "".join(chunks)
@@ -177,7 +179,6 @@ async def stream(client, token, payload, started=None):
                             for part in obj(item).get("content", [])
                             if obj(part).get("type") == "output_text"
                         )
-                    usage = obj(result.get("usage"))
                     if not text:
                         raise PlanError(502, "ChatGPT returned no text. Check model access.", usage)
                     if all(
@@ -194,4 +195,4 @@ async def stream(client, token, payload, started=None):
                     break
         except (TypeError, KeyError, ValueError, RecursionError):
             pass
-        raise PlanError(502, "ChatGPT stream ended without a complete result and usage.")
+        raise PlanError(502, "ChatGPT stream ended without a complete result and usage.", usage)

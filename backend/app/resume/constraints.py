@@ -74,10 +74,15 @@ async def banned_facts(db, user_id) -> list[str]:
             SourceDocument.confirmed_at,
         ).where(SourceDocument.user_id == user_id)
     )
+    return document_restrictions(rows)
+
+
+def document_restrictions(documents) -> list[str]:
     facts = []
-    for stored, text, confirmed in rows:
+    for doc in documents:
+        stored = doc.constraints_json
         # Older extractions missed qualified constraint headings.
-        current = separate_notes(text)[1] if confirmed else {}
+        current = separate_notes(doc.redacted_text)[1] if doc.confirmed_at else {}
         # Existing imports treated questions as restrictions. Don't silently
         # loosen that decision on upgrade or on a repeat extraction.
         for limits in (stored or {}, current):

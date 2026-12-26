@@ -471,7 +471,7 @@ The workspace opens on **Digest**. Select a total to browse found jobs in **Shor
    the upgrade. Choose **Build resume** for a finished preview or **Resume history**
    for saved versions. **Review selection** lets you check sources, change the
    contact header and adjust the selection locally. Download Markdown or print
-   to PDF. Return to the application to **Mark complete**
+   to PDF. Return to the application to **Archive application**
    or **Dismiss** it. Both move it into **Archive**, where you can reopen it.
 5. **Settings → Boards & feeds** lists employer platforms, feeds and followed
    companies. Follow from the catalog or add a supported board URL. Under
@@ -483,6 +483,14 @@ The workspace opens on **Digest**. Select a total to browse found jobs in **Shor
    rates can show zero estimated spend. Reconnect to review their prices. Use request and token limits as well.
 
 ### Morning digest
+
+**Upcoming actions** shows overdue reminders, today’s actions and the next six
+days in your local calendar. Open the job to update a reminder. These details
+stay out of emails and model requests.
+
+Select a recommendation title in a new report to open the current listing
+group or application. If the listing was removed, the original snapshot stays
+intact. Earlier reports retain their external links.
 
 **Digest** opens by default once models are connected. It shows the latest
 scheduled report, a rolling 24-hour preview and experience details
@@ -718,16 +726,37 @@ priority and desirability use the Balanced preset for preview.
 
 ### Dismissal feedback and application results
 
+During model setup, **Open applications without a provider** lets you review
+jobs, update application history and retrieve saved résumés. Evidence checks
+still apply. Search by title or company, filter by application status or
+**Awaiting reply**, and sort by recent activity or next due date.
+
+Choose **Record application** on a job or saved résumé. Enter the date and
+select the exact version you sent, an external résumé or an unknown version.
+You can correct either detail later. Open the submitted version directly from
+**Archive** even if you have since created a newer one. Unsaved history edits
+remain in memory as you switch jobs. Save or discard them before locking the
+app or reloading the page.
+
+Schedule one next action with a due date and optional private note per job.
+Reschedule it, mark it done or clear it from the job. Saving a completed or
+cleared reminder removes its note. Record any actual interview or other
+milestone separately. Archiving hides reminders until you reopen the job.
+
 Choose an optional reason when dismissing a job. In **In progress** or
 **Archive**, open a job's **Application history** to enter or correct milestone
 dates. Clear a date to remove it. Only an explicit application date counts as
 a submission. Archiving and reopening leave milestones intact. Shortlist checks
-future dates against your browser’s time zone. If another tab saved different
-dates, copy your edits before reloading, then reapply them to the latest history.
+future dates against your browser’s time zone. If another tab saved changes,
+compare your draft with the latest details. Choose **Discard** to use the
+saved version or **Keep my draft for review** to edit it before saving.
+Saving the draft replaces the latest details.
 
 API clients updating `PUT /api/jobs/{job_id}/outcomes` must send `original`
 (the `outcomes` object last read, or `{}` for an empty history) alongside the
-replacement `outcomes`. A stale `original` returns HTTP 409. The optional
+replacement `outcomes`. Send the latest `tracking_revision` when changing
+`next_action`, `submitted_variant_id` or `external_resume`. A stale history or
+revision returns HTTP 409. The optional
 `timezone` is an IANA name such as `America/Toronto` and defaults to UTC.
 
 Open **Application results and dismissal patterns** in either list. Shortlist
@@ -735,6 +764,9 @@ suggests reviewing a preference after three related dismissals. Comparisons
 by work arrangement or intake qualification require at least five known
 results per group. Pending and withdrawn applications are excluded from
 comparisons. These suggestions stay local and never change your settings.
+
+In **Inbox**, choose **Save selected** to move up to a page of listings to
+**Saved** without scoring them. **Undo** restores the batch.
 
 In **Inbox** or **Saved**, check individual jobs or choose **Select all on this page**,
 then **Dismiss selected**. The reason, note and ranking preference apply to every
@@ -1102,7 +1134,10 @@ boards count once per group and skill. Expiry leaves the observation intact.
 
 Open **Jobs → Discovery → Skill gap history**. Both dates include
 the entire UTC day and filter by the first observation of each gap. Expand
-a skill for up to three examples. **Still missing** checks current verified
+a skill for up to three examples. **Find evidence** searches your existing
+work. **Add to learning goals** keeps a personal reminder even after discovery
+history is cleared. Goals never count as verified experience.
+**Still missing** checks current verified
 evidence against each original pattern. The normalized skill name identifies
 a skill across edits. Renaming it to a different name starts a new history.
 The in-app digest lists the five most frequent new gaps in its window.
@@ -1193,6 +1228,13 @@ would have been short. Choose limits your model supports. For Go DeepSeek V4.1
 Flash, provider-default probes and job extraction request thinking off.
 Explicit thinking choices remain available. Ranking is local.
 
+If a provider omits a token count or reports an invalid count, Shortlist keeps
+the reservation for that count. Interrupted generations and other failures
+that may have incurred charges also keep their estimates. **Usage** marks
+these runs as estimated. Explicit zero counts are honored. Connection setup
+failures and explicit rejections count toward the request cap only. Plan
+routes still count tokens with zero metered cost.
+
 **Usage → Recent model runs → View prompt** displays the matching versioned template
 only when its hash matches. Diagnostics keep counters and allowlisted finish
 reasons. No rendered prompts, provider text or reasoning are stored in Usage.
@@ -1234,7 +1276,8 @@ batches use `extract_support/v1`. Each batch gets a writing pass with
 `build_master/v3` and an independent check with `verify_master/v1`.
 Proposed wording and links still require your review. Shortlist saves
 checkpoints for up to 24 hours. Completed batches remain available in the
-editor. Cancellation, expiration or completion clears temporary session
+editor. Draft history lists the 30 most recent sessions, plus any older
+running or resumable drafts. Cancellation, expiration or completion clears temporary session
 contents. Retained proposals and citation excerpts stay with the workspace.
 An interrupted request may have been billed. Check **Usage** before resuming.
 
@@ -1316,22 +1359,27 @@ curl -sS -X PATCH "http://127.0.0.1:8000/api/claims/<CLAIM_ID>" \
   -H "Content-Type: application/json" \
   -d '{"verified_by_user": true}' | jq .
 
-# Update search preferences
-curl -sS -X PUT http://127.0.0.1:8000/api/profile \
-  -H "Content-Type: application/json" \
-  -d '{
-    "preferences": {
+# Keep the current version and other saved preferences when changing search targets
+curl -fsS http://127.0.0.1:8000/api/profile |
+  jq '{version, preferences, expanded_roles, skill_aliases} | .preferences += {
       "target_roles": ["Backend Software Engineer", "Full-Stack Developer"],
       "target_locations": ["Toronto, ON", "Remote Canada"],
       "canada_remote_ok": true,
       "work_modes": ["remote", "hybrid"],
       "min_salary_cad": 115000
-    }
-  }' | jq .
+  }' |
+  curl -sS -X PUT http://127.0.0.1:8000/api/profile \
+    -H "Content-Type: application/json" --data-binary @- | jq .
 
-# Check daily/monthly usage vs fail-closed caps
-curl -sS http://127.0.0.1:8000/api/ops/llm-usage | jq .
+# Check daily and monthly totals without retrieving recent runs
+curl -sS 'http://127.0.0.1:8000/api/ops/llm-usage?limit=0' | jq .
 ```
+
+For recent runs without prompt text, use `GET /api/ops/llm-usage?templates=false`.
+When `prompt_available` is true, `GET /api/ops/llm-usage/{run_id}/prompt`
+returns the matching template. The Digest gets compact counts from
+`GET /api/me/summary`. Fetch application pages with
+`GET /api/jobs/page?view=archive&offset=0&limit=20` or use `view=in_progress`.
 
 ## Manual job ranking demo (Session 3)
 
@@ -1374,6 +1422,10 @@ curl -fsS "$api/jobs/$id" | jq '{description_plain, extracted_json, score}'
   limit appear last with null scores and saved reasons. Missing facts pass.
   Use comma-separated locations such as `Toronto, ON`. Matching recognizes
   ON/Ontario and does not calculate commuting distances.
+- Include the top-level `version` from `GET /api/profile` with `PUT /api/profile`.
+  A stale version returns HTTP 409. Compare your draft with the latest
+  preferences before saving again. Legacy requests without a version must
+  omit both `preferences.resume_sources` and `preferences.resume_contact`.
 - In `PUT /api/profile`, set `preferences.min_seniority` and
   `preferences.max_seniority` using intern, junior, intermediate, senior, lead,
   principal or executive. Add top-level `"expanded_roles":{"adjacent":["Backend Developer"]}`
@@ -1469,6 +1521,25 @@ one-time approval. Editing only the header preserves text confirmation.
 
 ### Building a resume
 
+On a scored job, expand **Compare current fit with intake** to see what has
+changed since scoring. The comparison uses saved job data and current local
+evidence and preferences. It leaves the intake score and outcome reports
+unchanged. Check **Résumé evidence** for demonstrated duties, mentions and
+gaps. Choose a role or project to add a genuine missing example.
+
+The estimate assumes three Deep passes at their output limits. In Inbox,
+any Fast scoring is additional. Prices may be unavailable and retries can
+add cost. A build continues when you leave the
+page. Return to résumé history to see progress or cancel further steps.
+Requests already sent may still count toward usage. A server restart interrupts
+unfinished builds. Check Usage and start a new build explicitly if needed.
+
+The browser sends `Prefer: respond-async` to the tailor endpoint. HTTP 202
+returns a build ID. Read `GET /api/jobs/{id}/builds/latest` to reconnect or
+`POST /api/jobs/{id}/builds/{build_id}/cancel` to cancel. The API runs one
+worker and reuses an active background build for the same job and owner.
+Clients omitting this header receive the completed export as before.
+
 **Build resume** uses your approved experience to write a job-specific draft.
 Fast may score a job first
 in Inbox. Scoring alone, opening history, downloading and saving a manual
@@ -1505,7 +1576,7 @@ setting and enable suggestions to receive edits. Explicitly renewing the
 outline via the legacy API resumes paid outline updates. The legacy outline remains available through `/api/master`.
 
 Upgrade the API, worker and frontend together and apply migrations through
-`0028_experience_documents`. The first editor visit creates Markdown from
+`0031_resume_builds`. The first editor visit creates Markdown from
 current records without a model call or a change to permissions.
 
 #### Writing and cutting the page
@@ -1550,6 +1621,16 @@ compares untouched first downloads against a frozen Full Draft control on three 
 then against Hermes on at least ten separate postings.
 
 ### Reviewing the result
+
+Choose **Review this example** to jump to an omitted example in the selection.
+**Preview changes** checks duty coverage and page fit locally before you save
+a new revision. **Compare saved résumés** shows changes to wording, evidence
+and required duties, using the submitted version as a starting point when known.
+
+Use **Prepare a screening answer** to enter one question and select verified
+examples. Review and edit the answer before copying it. The question and draft
+stay in the browser. Citations stay out of the clipboard. Supply missing facts
+yourself and save your work elsewhere before leaving.
 
 **Generation report** explains the initial selection. In **Review selection**,
 compare edits with the approved sources. Each entry shows whether the
@@ -1654,6 +1735,11 @@ Run database migrations against a running PostgreSQL instance:
 cd backend
 uv run alembic upgrade head
 ```
+
+To include the PostgreSQL concurrency tests, set `SHORTLIST_TEST_POSTGRES_URL`
+to a migrated, disposable test database using the `postgresql+asyncpg://`
+scheme. The tests create synthetic users and exercise simultaneous profile
+saves and overlapping editor and worker transactions.
 
 ### Frontend
 

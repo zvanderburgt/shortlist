@@ -4,11 +4,12 @@ import uuid
 from time import monotonic
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.api.deps import get_llm_client
+from app.api import builds
+from app.api.deps import get_db_session_factory, get_llm_client
 from app.auth.deps import get_current_user
 from app.config import Settings
 from app.db.models import (
@@ -74,7 +75,7 @@ async def owned_job(db: AsyncSession, uid: uuid.UUID, job_id: uuid.UUID) -> Job:
     return job
 
 
-async def append_variant(db: AsyncSession, variant: ResumeVariant) -> ResumeVariant:
+async def append_variant(db: AsyncSession, variant: ResumeVariant, build_id=None) -> ResumeVariant:
     # Serialize the sequence per job, after releasing the provider connection.
     await db.execute(
         select(Job.id)
@@ -88,6 +89,13 @@ async def append_variant(db: AsyncSession, variant: ResumeVariant) -> ResumeVari
     )
     variant.version_num = (latest or 0) + 1
     db.add(variant)
+    if build_id:
+        # Cancellation and publication race on the same row. The result and its
+        # pointer must commit together or the export is rolled back.
+        await db.flush()
+        await builds.advance(
+            db, variant.user_id, build_id, status="completed", stage="saved", variant_id=variant.id
+        )
     await db.commit()
     return variant
 
@@ -145,6 +153,8 @@ async def save_export(
     summary_source=None,
     question_focus=None,
     started=None,
+    preview=False,
+    build_id=None,
 ):
     memory = {}
     current, contacts, default, names, banned, version, skipped, aliases = await library(
@@ -327,6 +337,10 @@ async def save_export(
         )
         diagnostics["restricted"] = sum(c.kind != "heading" for c in memory.values()) - len(current)
         generation.finish(diagnostics, current, selected, display, moved, header, summary, started)
+    coverage = responsibilities.report(plan, current, output, summary)
+    overflow = print_height(output, header, summary) > PRINT_LIMIT
+    if preview:
+        return {"responsibilities": coverage, "check_print_fit": overflow}
     gaps = gap_flags(job.extracted_json or {}, aliases, current, output, summary)
     markdown, html = render(output, header, summary)
     questions = {}
@@ -361,7 +375,7 @@ async def save_export(
             validation_report_json={
                 "summary_source": summary_source,
                 "contact_revision": revisions.fingerprint(contacts.get(contact)),
-                "responsibilities": responsibilities.report(plan, current, output, summary),
+                "responsibilities": coverage,
                 "choices": list(current.values()),
                 "suggestions": wording,
                 "assertions": assertions,
@@ -376,7 +390,7 @@ async def save_export(
                 "approved_suggestions": [] if initial else accepted,
                 "follow_ups": prompts,
                 "question_focus": focused,
-                "check_print_fit": print_height(output, header, summary) > PRINT_LIMIT,
+                "check_print_fit": overflow,
                 "contact_source_doc_id": contact,
                 "skipped": skipped,
             },
@@ -384,6 +398,7 @@ async def save_export(
             rendered_html=html,
             rendered_markdown=markdown,
         ),
+        build_id,
     )
 
 
@@ -403,10 +418,13 @@ def build_error(exc, step):
     )
 
 
-@router.post("/jobs/{job_id}/tailor", status_code=201, response_model=VariantView)
+@router.post("/jobs/{job_id}/tailor", status_code=201, response_model=VariantView | builds.Progress)
 async def tailor(
     request: Request,
+    response: Response,
+    background: BackgroundTasks,
     job_id: uuid.UUID,
+    factory: async_sessionmaker[AsyncSession] = Depends(get_db_session_factory),
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(configured),
@@ -451,140 +469,159 @@ async def tailor(
     provider_revision = user.provider_ciphertext
     model = settings.llm_deep_model
 
-    async def still_allowed():
-        if await request.is_disconnected():
-            return False
-        fresh = {}
-        (
-            current,
-            headers,
-            preferred,
-            current_names,
-            current_banned,
-            version,
-            _,
-            skills_now,
-        ) = await library(db, uid, memory=fresh)
-        latest = await db.scalar(
-            select(Job)
-            .where(Job.id == job_id, Job.user_id == uid)
-            .execution_options(populate_existing=True)
-        )
-        valid = (
-            latest is not None
-            and preferred == default
-            and model == settings.llm_deep_model
-            and provider_revision
-            == await db.scalar(select(User.provider_ciphertext).where(User.id == uid))
-            and authorization(current, fresh, current_names, current_banned) == permissions
-            and generation.inputs(
-                posting(latest, current_names, current_banned),
-                latest.extracted_json or {},
-                current,
-                skills_now,
-                version,
-                headers.get(preferred),
-                await documents.guidance(db, uid, current),
-            )
-            == frozen
-            and all(current[k]["originals"] == rows[k]["originals"] for k in rows)
-        )
-        await db.commit()
-        return valid
+    async def generate(db, build_id):
+        async def stopped():
+            if build_id is None:
+                return await request.is_disconnected()
+            return not await db.scalar(select(builds.Build.id).where(*builds.active(uid, build_id)))
 
-    client.attempt_ids = []
-    if not await still_allowed():
-        raise HTTPException(409, "Job or evidence changed. Build the resume again.")
-    prompt = load_prompt("tailor_resume", WRITER_VERSION)
-    messages = prompt.render_messages(
-        job=job_json, master=master, budget=drafting.budget(rows, header)
-    )
-    try:
-        result = await client.complete_structured(
-            user_id=uid,
-            slot="deep",
-            task_type=prompt.task_type,
-            messages=messages,
-            response_schema=drafting.Draft,
-            still_allowed=still_allowed,
-            model=model,
-            prompt_version=prompt.version,
-            prompt_hash=prompt.prompt_hash,
+        async def stage(name):
+            if build_id:
+                await builds.advance(db, uid, build_id, stage=name)
+                await db.commit()
+
+        async def still_allowed():
+            if await stopped():
+                return False
+            fresh = {}
+            (
+                current,
+                headers,
+                preferred,
+                current_names,
+                current_banned,
+                version,
+                _,
+                skills_now,
+            ) = await library(db, uid, memory=fresh)
+            latest = await db.scalar(
+                select(Job)
+                .where(Job.id == job_id, Job.user_id == uid)
+                .execution_options(populate_existing=True)
+            )
+            valid = (
+                latest is not None
+                and preferred == default
+                and model == settings.llm_deep_model
+                and provider_revision
+                == await db.scalar(select(User.provider_ciphertext).where(User.id == uid))
+                and authorization(current, fresh, current_names, current_banned) == permissions
+                and generation.inputs(
+                    posting(latest, current_names, current_banned),
+                    latest.extracted_json or {},
+                    current,
+                    skills_now,
+                    version,
+                    headers.get(preferred),
+                    await documents.guidance(db, uid, current),
+                )
+                == frozen
+                and all(current[k]["originals"] == rows[k]["originals"] for k in rows)
+            )
+            await db.commit()
+            return valid
+
+        client.attempt_ids = []
+        if not await still_allowed():
+            raise HTTPException(409, "Job or evidence changed. Build the resume again.")
+        prompt = load_prompt("tailor_resume", WRITER_VERSION)
+        messages = prompt.render_messages(
+            job=job_json, master=master, budget=drafting.budget(rows, header)
         )
-    except (LLMError, PlanError) as exc:
-        raise build_error(exc, "write the resume") from exc
-    audit = {
-        "inputs": frozen,
-        "passes": {"writer": generation.usage(result, prompt)},
-        "mode": "draft",
-        "master_chars": len(master),
-        # Job builds read the local snapshot and never start a master refresh.
-        "master_reused": True,
-        "unclassified": 0,
-        "job_chars": len(job_data["description_plain"]),
-        # Older clients compare these counts to show how much text was sent.
-        "brief_chars": len(job_data["description_plain"]),
-    }
-    try:
-        ids, page, edits = drafting.prepare(
-            result.parsed,
+        try:
+            result = await client.complete_structured(
+                user_id=uid,
+                slot="deep",
+                task_type=prompt.task_type,
+                messages=messages,
+                response_schema=drafting.Draft,
+                still_allowed=still_allowed,
+                model=model,
+                prompt_version=prompt.version,
+                prompt_hash=prompt.prompt_hash,
+            )
+        except (LLMError, PlanError) as exc:
+            raise build_error(exc, "write the resume") from exc
+        audit = {
+            "inputs": frozen,
+            "passes": {"writer": generation.usage(result, prompt)},
+            "mode": "draft",
+            "master_chars": len(master),
+            # Job builds read the local snapshot and never start a master refresh.
+            "master_reused": True,
+            "unclassified": 0,
+            "job_chars": len(job_data["description_plain"]),
+            # Older clients compare these counts to show how much text was sent.
+            "brief_chars": len(job_data["description_plain"]),
+        }
+        try:
+            ids, page, edits = drafting.prepare(
+                result.parsed,
+                rows,
+                sent_ids,
+                header,
+                lambda item: editor.visible(item, memory, names, banned),
+                audit,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        try:
+            await stage("reviewer")
+            reviewed = await drafting.verify(
+                client=client,
+                uid=uid,
+                model=model,
+                still_allowed=still_allowed,
+                job_json=job_json,
+                page=page,
+                edits=edits,
+                rows=rows,
+                audit=audit,
+            )
+            await stage("fit")
+            ids, reviewed = await draft_layout.choose(
+                ids,
+                rows,
+                reviewed,
+                header,
+                client=client,
+                uid=uid,
+                model=model,
+                still_allowed=still_allowed,
+                job_json=job_json,
+                audit=audit,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except (LLMError, PlanError) as exc:
+            raise build_error(exc, "choose page cuts") from exc
+        if await stopped():
+            raise HTTPException(409, "Build cancelled.")
+        audit["totals"] = await generation.totals(db, uid, client.attempt_ids)
+        return await save_export(
+            db,
+            uid,
+            job_id,
             rows,
-            sent_ids,
-            header,
-            lambda item: editor.visible(item, memory, names, banned),
-            audit,
-        )
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    try:
-        reviewed = await drafting.verify(
-            client=client,
-            uid=uid,
-            model=model,
-            still_allowed=still_allowed,
-            job_json=job_json,
-            page=page,
-            edits=edits,
-            rows=rows,
-            audit=audit,
-        )
-        ids, reviewed = await draft_layout.choose(
             ids,
-            rows,
-            reviewed,
-            header,
-            client=client,
-            uid=uid,
-            model=model,
-            still_allowed=still_allowed,
-            job_json=job_json,
+            default,
+            prompt.prompt_hash,
+            prompt_version=prompt.version,
+            sent_ids=sent_ids,
+            reviewed=reviewed,
             audit=audit,
+            plan=plan,
+            permissions=permissions,
+            provider_revision=provider_revision,
+            started=started,
+            build_id=build_id,
+            follow_ups=[q for q in result.parsed.follow_ups if q.source_id in ids],
         )
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    except (LLMError, PlanError) as exc:
-        raise build_error(exc, "choose page cuts") from exc
-    if await request.is_disconnected():
-        raise HTTPException(409, "Build cancelled.")
-    audit["totals"] = await generation.totals(db, uid, client.attempt_ids)
-    return await save_export(
-        db,
-        uid,
-        job_id,
-        rows,
-        ids,
-        default,
-        prompt.prompt_hash,
-        prompt_version=prompt.version,
-        sent_ids=sent_ids,
-        reviewed=reviewed,
-        audit=audit,
-        plan=plan,
-        permissions=permissions,
-        provider_revision=provider_revision,
-        started=started,
-        follow_ups=[q for q in result.parsed.follow_ups if q.source_id in ids],
-    )
+
+    if request.headers.get("prefer") == "respond-async":
+        response.status_code = 202
+        return await builds.start(db, uid, job_id, factory, background, generate)
+    return await generate(db, None)
 
 
 @router.get("/jobs/{job_id}/variants", response_model=list[HistoryEntry])
@@ -650,6 +687,20 @@ async def export_variant(
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    return await revise(db, user, previous, body, preview=False)
+
+
+@router.post("/variants/{variant_id}/preview")
+async def preview_variant(
+    body: Revision,
+    previous: ResumeVariant = Depends(owned_variant),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await revise(db, user, previous, body, preview=True)
+
+
+async def revise(db, user, previous, body, *, preview):
     version = previous.tailoring_plan_json.get("prompt_version")
     if version not in EDITABLE_VERSIONS:
         raise HTTPException(409, "Build a new resume to edit this selection.")
@@ -675,6 +726,7 @@ async def export_variant(
         previous.prompt_hash,
         str(previous.id),
         version,
+        preview=preview,
         suggestions=suggestions,
         follow_ups=[
             FollowUp.model_validate(q)

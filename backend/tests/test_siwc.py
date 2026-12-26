@@ -38,13 +38,13 @@ def tokens():
     return dict(scope=siwc.SCOPES, access_token=ACCESS, refresh_token=REFRESH, expires_in=3600)
 
 
-def sse(content='{"ok":true}', end="response.completed"):
+def sse(content='{"ok":true}', end="response.completed", usage=None):
     events = [
         {"type": "response.output_text.delta", "delta": part} for part in (content[:3], content[3:])
     ]
     if end:
         events.append(
-            {"type": end, "response": {"usage": {"input_tokens": 50, "output_tokens": 12}}}
+            {"type": end, "response": {"usage": usage or {"input_tokens": 50, "output_tokens": 12}}}
         )
     return httpx.Response(
         200,
@@ -559,3 +559,34 @@ async def test_existing_browser_registration_follows_assignments_without_login(w
                 call.request.headers["Authorization"] == "Bearer " + secret for call in route.calls
             )
         assert not siwc.Grant(cfg, user.id, "deep").path.exists()
+
+
+async def test_plan_partial_usage_preserves_tokens_at_zero_cost(workspace, test_env):
+    _, cfg = workspace
+    factory, user, _, _ = test_env
+    grant = siwc.Grant(cfg, user.id, "deep")
+    grant.save(
+        tokens()
+        | dict(
+            client_id=CLIENT, expires=time.time() + 3600, earliest=0, renew_until=time.time() + 9000
+        )
+    )
+    settings = candidate(cfg, Connection.model_validate(SPLIT))
+    ledger = LlmBudgetLedger(factory, settings)
+    client = OpenAICompatClient(settings, ledger)
+    with respx.mock() as router:
+        router.post(RESPONSES).mock(return_value=sse(usage={"input_tokens": 50}))
+        with pytest.raises(plan.PlanError):
+            await client.complete_structured(
+                user_id=user.id,
+                slot="deep",
+                task_type="extract_jd",
+                response_schema=Probe,
+                messages=[{"role": "user", "content": "test"}],
+            )
+    snapshot = await ledger.get_usage_snapshot(user.id)
+    (run,) = snapshot.recent_runs
+    assert run.input_tokens == 50 and run.output_tokens == settings.output_limit("extract_jd")
+    assert run.diagnostics["usage_estimated"]
+    assert snapshot.daily_tokens == run.input_tokens + run.output_tokens
+    assert snapshot.daily_cost_usd == 0

@@ -117,3 +117,32 @@ async def test_counts_are_not_limited_by_examples_or_result_limit(test_env):
         assert len(items) == 1 and items[0]["skill"] == "AWS"
         assert items[0]["count"] == 5
         assert len(items[0]["examples"]) == 3
+
+
+async def test_learning_goals_are_private_and_do_not_change_evidence(test_env):
+    factory, owner, other, settings = test_env
+    board = CATALOG[0]
+    job = ManualJob(title="Developer", company="Lake", description="AWS", url=board.url + "/jobs/1")
+    async with factory.begin() as db:
+        await store_board(db, owner.id, board, {"1": job})
+    async with (
+        _make_client_for_user(factory, owner, settings) as client,
+        _make_client_for_user(factory, other, settings) as stranger,
+    ):
+        await client.put("/api/profile", json={"preferences": {"criteria": SOFTWARE.model_dump()}})
+        await rank(factory, owner.id)
+        goal = {"skill": "aws", "enabled": True}
+        path = API + "/goal"
+        assert (await stranger.put(path, json=goal)).status_code == 404
+        expected = [{"skill": "AWS", "key": "aws"}]
+        for _ in range(2):
+            assert (await client.put(path, json=goal)).json() == expected
+        assert (await stranger.get(API)).json()["goals"] == []
+        assert (await client.get("/api/claims")).json() == []
+        data = (await client.get(API, params={"still_missing": True})).json()
+        assert data["items"][0]["skill"] == "AWS" and data["goals"] == expected
+        assert "goals" not in (await client.get("/api/digests")).text
+        assert (await client.delete("/api/sources/listings?confirm=all")).is_success
+        assert (await client.get(API)).json() == {"goals": expected, "items": []}
+        assert (await client.put(path, json={**goal, "enabled": False})).json() == []
+        assert (await client.get(API)).json()["goals"] == []
