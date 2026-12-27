@@ -64,7 +64,9 @@ case "$*" in
         "services":{"postgres":{"volumes":[
           {"source":"shortlist_pgdata","target":"/var/lib/postgresql/data"}
         ]}}}' ;;
-  'compose up --build --detach --wait') test "$COMPOSE_PROJECT_NAME" = hermes ;;
+  'compose up --build --detach --wait')
+    umask > "$LOG.build-umask"
+    test "$COMPOSE_PROJECT_NAME" = hermes ;;
   'compose exec -T api alembic current') echo head ;;
   *) exit 42 ;;
 esac
@@ -85,6 +87,8 @@ esac
             ["sh", str(self.source / "upgrade.sh")],
             cwd=self.checkout,
             env=self.env | options,
+            umask=0o077,  # Inherited from the in-app updater.
+            check=False,
             text=True,
             capture_output=True,
         )
@@ -99,16 +103,33 @@ esac
         dockerfile = (ROOT / "codex/Dockerfile").read_text()
         self.assertIn("COPY --chmod=0644 broker.py policy.toml /opt/", dockerfile)
 
+    def test_images_handle_files_from_previous_private_upgrades(self):
+        backend = (ROOT / "backend/Dockerfile").read_text()
+        permissions = backend.index("RUN chmod -R a+rX app alembic alembic.ini")
+        self.assertLess(backend.index("COPY alembic ./alembic"), permissions)
+        self.assertLess(permissions, backend.index("USER shortlist"))
+        web = (ROOT / "frontend/Dockerfile").read_text()
+        self.assertLess(
+            web.index("COPY --from=builder /app/dist /srv"),
+            web.index("RUN chmod -R a+rX /etc/caddy/Caddyfile /srv"),
+        )
+
     def test_fresh_start(self):
         result = subprocess.run(
             ["./start.sh"],
             cwd=self.source,
             env=self.env | {"COMPOSE_PROJECT_NAME": "hermes"},
+            umask=0o002,  # Generated secrets must be private even with a permissive caller.
+            check=False,
             text=True,
             capture_output=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_default_codex(self.source)
+        self.assertEqual(int((self.root / "log.build-umask").read_text(), 8), 0o022)
+        self.assertEqual((self.source / ".env").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.source / ".upgrade").stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.source / ".upgrade/socket").stat().st_mode & 0o777, 0o711)
         env = (self.source / ".env").read_text()
         self.assertNotIn("COMPOSE_PROFILES", env)
         self.assertIn("LLM_API_KEY=\n", env)
@@ -128,7 +149,22 @@ esac
         self.assertEqual((backup / ".env").read_text(), "KEEP=unchanged\n")
         self.assertTrue((backup / "db.dump").stat().st_size)
         self.assertEqual(backup.stat().st_mode & 0o777, 0o700)
+        for path in backup.iterdir():
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
         self.assertIn("Already at", self.upgrade().stdout)
+
+    def test_upgrade_checks_out_readable_source_under_private_umask(self):
+        module = Path("backend/app/resume/publication.py")
+        (self.source / module).parent.mkdir(parents=True)
+        (self.source / module).write_text("# new module\n")
+        self.git("add", str(module))
+        self.git("commit", "-m", "add resume module")
+        result = self.upgrade()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for path in (module, Path("docker-compose.yml")):
+            self.assertEqual((self.checkout / path).stat().st_mode & 0o777, 0o644, path)
+        for directory in ("backend", "backend/app", "backend/app/resume"):
+            self.assertEqual((self.checkout / directory).stat().st_mode & 0o777, 0o755, directory)
 
     def test_legacy_codex_profile(self):
         env = self.checkout / ".env"

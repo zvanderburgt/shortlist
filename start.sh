@@ -2,6 +2,7 @@
 # Run from a private Shortlist checkout on the intended Docker host.
 set -eu
 cd "$(dirname "$0")"
+# Keep generated credentials and the updater directory private from creation.
 umask 077
 if [ ! -e .env ]; then
     password=$(openssl rand -hex 24)
@@ -15,4 +16,5 @@ fi
 mkdir -p .upgrade/socket
 chmod 700 .upgrade
 chmod 711 .upgrade/socket
+umask 022
 docker compose up --build --detach --wait

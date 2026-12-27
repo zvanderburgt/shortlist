@@ -1,7 +1,8 @@
 #!/bin/sh
 # Run from the root of the running Shortlist checkout. No reset, stash or down.
 set -eu
-umask 077
+# Override the updater's private umask so Git creates readable build inputs.
+umask 022
 fail() { echo "Upgrade stopped: $*" >&2; exit 1; }
 [ -f .env ] && [ -f docker-compose.yml ] || fail 'Run in your existing Shortlist directory with its .env.'
 [ "$(git branch --show-current)" = main ] || fail 'Expected main.'
@@ -23,6 +24,7 @@ workdir=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.
 volume=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$pg")
 [ "$volume" = "${project}_shortlist_pgdata" ] || fail 'Unexpected data volume. Review the deployment manually.'
 export COMPOSE_PROJECT_NAME="$project"
+umask 077
 backup_root=${SHORTLIST_BACKUPS:-"$HOME/.local/share/shortlist-backups"}
 mkdir -p "$backup_root"
 backup=$(mktemp -d "$backup_root/$project-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")
@@ -43,6 +45,7 @@ if printf '%s\n' "$volumes" | grep -qx shortlist_keys; then
         [ "$saved" = 0 ] || fail 'Saved providers exist but server key is missing.'
     fi
 fi
+umask 022
 git merge --ff-only --no-overwrite-ignore "$target"
 cmp -s .env "$backup/.env" || fail 'Settings changed during backup. Check .env before restarting.'
 docker compose config --quiet

@@ -15,5 +15,6 @@ FROM caddy:2-alpine
 
 COPY Caddyfile /etc/caddy/Caddyfile
 COPY --from=builder /app/dist /srv
+RUN chmod -R a+rX /etc/caddy/Caddyfile /srv
 
 EXPOSE 80

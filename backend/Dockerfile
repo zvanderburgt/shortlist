@@ -15,6 +15,9 @@ COPY app ./app
 COPY alembic.ini ./
 COPY alembic ./alembic
 
+# Older upgrades can leave root-only files and directories in the build context.
+RUN chmod -R a+rX app alembic alembic.ini
+
 RUN addgroup --system shortlist \
     && adduser --system --ingroup shortlist --no-create-home shortlist \
     && install -d -m 0700 -o shortlist -g shortlist /var/lib/shortlist
