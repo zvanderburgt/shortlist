@@ -165,6 +165,55 @@ async def test_joint_publication_exports_and_withdrawal(test_env, owners):
     assert REWRITE not in (await view(client))["markdown"]
 
 
+async def test_approve_all_keeps_private_facts_and_skips_unsupported_overview(test_env, owners):
+    client, _ = owners
+    await draft(test_env, overview=True)
+    ws = await view(client)
+    overview = next(b for b in ws["blocks"] if b["kind"] == "summary")
+    actions = [approval(b, use=b["use"]) for b in ws["blocks"]]
+    await decide(client, ws, *actions, status=422)
+    assert await view(client) == ws
+    body = dict(revision=ws["revision"], decisions=actions, approve_all=True)
+    saved = (await client.post(API + "/decisions", json=body)).raise_for_status().json()
+    assert set(saved.pop("skipped")) == {overview["id"]}
+    assert saved["pending"] == 1 and not saved["markdown"]
+    assert [b["status"] for b in saved["blocks"]].count("private") == 3
+    assert await view(client) == saved
+    assert (await client.post(API + "/decisions", json=body)).status_code == 409
+
+
+async def test_approve_all_skips_invalid_project_and_children(test_env, owners):
+    client, _ = owners
+    await draft(test_env)
+    async with test_env[0].begin() as db:
+        for record in await db.scalars(select(EditorialBlock)):
+            if record.content["category"] == "project" and record.content["kind"] == "heading":
+                record.content = {**record.content, "dates": "2010 – 2012"}
+    ws = await view(client)
+    _, project, detail = ws["blocks"]
+    actions = [approval(b, use=b["use"]) for b in ws["blocks"]]
+    body = dict(revision=ws["revision"], decisions=actions, approve_all=True)
+    saved = (await client.post(API + "/decisions", json=body)).raise_for_status().json()
+    assert set(saved.pop("skipped")) == {project["id"], detail["id"]}
+    assert saved["pending"] == 2 and saved["blocks"][0]["status"] == "private"
+    assert await view(client) == saved
+
+
+async def test_approve_all_uses_current_permissions_and_publishes_clean_entries(owners):
+    client, _ = owners
+    _, ws = await local_import(client, "# Transit\n- Built routing.", "project", approve=False)
+    actions = [approval(b) for b in ws["blocks"]]
+    body = dict(revision=ws["revision"], decisions=actions, approve_all=True)
+    actions[0]["use"] = "private"
+    assert (await client.post(API + "/decisions", json=body)).status_code == 422
+    actions[0]["use"] = "resume"
+    saved = (await client.post(API + "/decisions", json=body)).raise_for_status().json()
+    assert saved.pop("skipped") == {}
+    assert saved["approved"] == 2 and saved["pending"] == 0
+    assert "Built routing." in saved["markdown"]
+    assert await view(client) == saved
+
+
 async def test_approve_each_parent_individually_then_correct_and_dispute(test_env, owners):
     client, _ = owners
     await draft(test_env)

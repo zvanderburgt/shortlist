@@ -12,6 +12,7 @@ import {
 import {
   Eye,
   Check,
+  CheckCheck,
   X,
   Pencil,
   MessageSquareText,
@@ -34,6 +35,7 @@ import {
 import { Usage } from "./EvidenceQuestion";
 import { useUnsaved } from "./hooks/useUnsaved";
 import {
+  approvals,
   blockedUse,
   canAsk,
   canGroup,
@@ -44,6 +46,7 @@ import {
   needsReview,
   outline,
   permission,
+  readyForApproval,
   unchanged,
   type Decision,
   type Entry,
@@ -352,15 +355,7 @@ function ReviewGroup({
             </button>
             <button
               disabled={!!missing}
-              onClick={() =>
-                save(
-                  picked.map((e) => ({
-                    id: e.id,
-                    action: "approve",
-                    use: e.use,
-                  })),
-                )
-              }
+              onClick={() => save(approvals(picked))}
             >
               Approve selected ({picked.length})
             </button>
@@ -1393,6 +1388,7 @@ export function MasterEditor({
     permissions?.revision === revision ? permissions.values : {};
   const selected = selection?.revision === revision ? selection.ids : [];
   const pending = blocks.filter(needsReview);
+  const ready = readyForApproval(byId, overrides, workspace?.skipped);
   const canRequest = !localOnly && blocks.some(canAsk);
   function onAdd(targetId?: string) {
     if (
@@ -1429,25 +1425,31 @@ export function MasterEditor({
       }
     });
   }
-  function save(decisions: Decision[]) {
+  function save(decisions: Decision[], approveAll = false) {
     perform("Saving decisions", async () => {
       const result = await api<Workspace>("/experience/decisions", {
         revision,
         decisions,
+        ...(approveAll && { approve_all: true }),
       });
       request.current?.abort();
       setLoading(false);
       setWorkspace(result);
       setSelection(undefined);
       if (decisions.some((d) => d.action === "edit")) setDraft(undefined);
-      setNote("Saved. " + result.pending + " left to review.");
+      const saved = decisions.length - Object.keys(result.skipped ?? {}).length;
+      setNote(
+        (approveAll ? `Approved ${saved}. ` : "Saved. ") +
+          result.pending +
+          " left to review.",
+      );
       const originals = new Set(
         decisions.map(({ id }) => byId.get(id)?.claim_id ?? id),
       );
       const target =
         result.blocks.find((e) => originals.has(e.id)) ??
         result.blocks.find(needsReview);
-      setDestination(target ? "block-" + target.id : "feedback");
+      setDestination(!approveAll && target ? "block-" + target.id : "feedback");
       const claims = await api<Data["claims"]>("/claims");
       savedPatch.current = {
         claims,
@@ -1694,9 +1696,23 @@ export function MasterEditor({
               />
               <div className="master-paper">
                 {!!pending.length && (
-                  <div className="master-key">
-                    <span>Needs review</span>
-                    <span>Conflict</span> Select underlined text to review.
+                  <div className="master-review-bar">
+                    <div className="master-key">
+                      <span>Needs review</span>
+                      <span>Conflict</span>
+                      <div>Select underlined text to review.</div>
+                    </div>
+                    {!!ready.length && (
+                      <button
+                        className="secondary"
+                        disabled={loading || !!draft}
+                        title="Approve eligible entries in all sections with their current permissions"
+                        onClick={() => save(approvals(ready), true)}
+                      >
+                        <CheckCheck size={16} aria-hidden />
+                        Approve all ({ready.length})
+                      </button>
+                    )}
                   </div>
                 )}
                 {sections.map(({ id, name, entries }, i) => {
@@ -1776,6 +1792,11 @@ export function MasterEditor({
                               byId.get(entry.parent_id)?.category === "project"
                             }
                           >
+                            {workspace.skipped?.[entry.id] && (
+                              <p className="warning">
+                                {workspace.skipped[entry.id]}
+                              </p>
+                            )}
                             {draft?.entry.id === entry.id ? (
                               correction(entry)
                             ) : (

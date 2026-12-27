@@ -111,6 +111,77 @@ const details = (name: string) =>
 const select = (name: string) =>
   block(name).getByRole("checkbox", { name: /Select for approval/ });
 
+it("approves eligible entries across sections with their current permissions", async () => {
+  const conflict = entry("Dates", { status: "conflict", kind: "heading" });
+  const skipped = entry("Check source", { category: "skill" });
+  const { user, calls } = setup(
+    [
+      entry("Detail", { parent_id: "Engineer", ai: true }),
+      entry("Engineer", { kind: "heading" }),
+      entry("Private note", { use: "private" }),
+      skipped,
+      conflict,
+      entry("Project", { parent_id: "Dates", kind: "heading" }),
+      entry("Nested", { parent_id: "Project" }),
+      entry("Orphan", { parent_id: "Missing" }),
+      entry("Report", { agent_report: true }),
+      entry("Removal", { action: "remove" }),
+      entry("Restricted", { derived: true, use: "private" }),
+      entry("Option A", { claim_id: "Original", action: "replace" }),
+      entry("Option B", { claim_id: "Original", action: "replace" }),
+      approved("Original"),
+    ],
+    {
+      responses: {
+        decisions: () => ({
+          ...workspace([conflict, skipped], "saved"),
+          skipped: { [skipped.id]: "Check supporting evidence." },
+        }),
+      },
+    },
+  );
+  await user.click(
+    await screen.findByRole("button", { name: "Approve all (4)" }),
+  );
+  expect(
+    calls.filter((c) => c.path === "decisions").map((c) => c.body),
+  ).toEqual([
+    {
+      revision: "base",
+      approve_all: true,
+      decisions: [
+        { id: "Engineer", action: "approve", use: "resume" },
+        { id: "Detail", action: "approve", use: "resume" },
+        { id: "Private note", action: "approve", use: "private" },
+        { id: skipped.id, action: "approve", use: "resume" },
+      ],
+    },
+  ]);
+  expect(await screen.findByText("Approved 3. 2 left to review.")).toBeTruthy();
+  expect(
+    block(skipped.id).getByText("Check supporting evidence."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
+});
+
+it("protects unsaved edits and skips a heading with changed permissions and its details", async () => {
+  const { user, calls } = setup([
+    entry("Role", { kind: "heading" }),
+    entry("Detail", { parent_id: "Role" }),
+    entry("Skill", { category: "skill" }),
+  ]);
+  await screen.findByRole("button", { name: "Approve all (3)" });
+  await user.click(block("Skill").getByRole("button", { name: "Edit" }));
+  expect(button(/Approve all/).disabled).toBe(true);
+  await user.click(button("Cancel edit"));
+  await user.click(details("Role"));
+  await user.selectOptions(block("Role").getByRole("combobox"), "private");
+  await user.click(button("Approve all (1)"));
+  expect(calls.find((c) => c.path === "decisions")?.body).toMatchObject({
+    decisions: [{ id: "Skill", action: "approve", use: "resume" }],
+  });
+});
+
 it("groups nested projects with their role in parent-first order, preserving private siblings and skipping changes in use", async () => {
   const { user, calls, props, view } = setup([
     entry("Built maps", { parent_id: "Maps", ai: true }),

@@ -30,6 +30,7 @@ export type Workspace = {
   approved: number;
   pending: number;
   markdown: string;
+  skipped?: Record<string, string>;
 };
 export type Decision = {
   id: string;
@@ -70,6 +71,51 @@ export const canGroup = (entry: Entry) =>
   !entry.agent_report &&
   !blockedUse(entry) &&
   entry.action !== "remove";
+
+export function approvals(entries: Entry[]): Decision[] {
+  return entries.map(({ id, use }) => ({ id, action: "approve", use }));
+}
+
+export function readyForApproval(
+  byId: Map<string, Entry>,
+  overrides: Record<string, EvidenceUse>,
+  skipped: Record<string, string> = {},
+) {
+  const targets = new Set<string>();
+  const alternatives = new Set<string>();
+  for (const entry of byId.values()) {
+    if (!needsReview(entry)) continue;
+    const target = entry.claim_id ?? entry.id;
+    if (targets.has(target)) alternatives.add(target);
+    targets.add(target);
+  }
+
+  // The outline visits parents first. A skipped heading also blocks its subtree.
+  const ready = new Set<string>();
+  return [...byId.values()].filter((entry) => {
+    const { id, parent_id, use } = entry;
+    if (
+      !canGroup(entry) ||
+      skipped[id] ||
+      alternatives.has(entry.claim_id ?? id) ||
+      (overrides[id] && overrides[id] !== use)
+    )
+      return false;
+    if (parent_id) {
+      const parent = byId.get(parent_id);
+      if (
+        !parent ||
+        (needsReview(parent) && !ready.has(parent_id)) ||
+        (use === "resume" &&
+          (parent.use !== "resume" || parent.status === "excluded"))
+      )
+        return false;
+    }
+    ready.add(id);
+    return true;
+  });
+}
+
 export const unchanged = (entry: Entry) =>
   canGroup(entry) &&
   !entry.ai &&

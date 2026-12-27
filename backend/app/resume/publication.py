@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import HTTPException
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from app.api.claims import invalidate_approvals, set_verified
 from app.api.support import classify
@@ -34,7 +34,17 @@ class Decision(Contract):
 
 class Review(Contract):
     revision: str
-    decisions: list[Decision] = Field(min_length=1, max_length=500)
+    decisions: list[Decision] = Field(min_length=1, max_length=5000)
+    approve_all: StrictBool = False
+
+    @model_validator(mode="after")
+    def check_batch(self):
+        if self.approve_all:
+            if any(d.action != "approve" or d.attest for d in self.decisions):
+                raise ValueError("Review edits and confirmations individually.")
+        elif len(self.decisions) > 500:
+            raise ValueError("Select up to 500 decisions at a time.")
+        return self
 
 
 def reject(rec):
@@ -198,12 +208,6 @@ async def decide(db, uid, review):
     view = await doc.project(db, uid, before)
     if view["revision"] != review.revision:
         raise HTTPException(409, "Experience changed. Reload and compare before saving.")
-    items = before.items
-    old = await doc.receipts(db, uid, ["pending", "approved"])
-    pending = {r.id: r for r in old if r.state == "pending"}
-    narratives = {
-        r.claim_id or r.id: r for r in old if r.state == "approved" and r.content.get("narrative")
-    }
     entries = {e["id"]: e for e in view["blocks"]}
     selected = {d.id: d for d in review.decisions}
     if len(selected) != len(review.decisions) or not selected.keys() <= entries.keys():
@@ -213,11 +217,48 @@ async def decide(db, uid, review):
         raise HTTPException(
             409, "Choose one change per fact and review the alternatives separately."
         )
+    if not review.approve_all:
+        return await _apply(db, uid, before, entries, selected)
+
+    for d in selected.values():
+        entry = entries[d.id]
+        if (
+            d.use != entry["use"]
+            or entry["status"] != "pending"
+            or entry["agent_report"]
+            or entry["action"] == "remove"
+        ):
+            raise HTTPException(422, "Review this change individually.")
+
+    # Some checks require the resulting library, including newly approved parents.
+    # Roll back each failed attempt and revalidate the remainder under the same lock.
+    skipped = {}
+    while selected:
+        async with db.begin_nested() as attempt:
+            invalid = {}
+            result = await _apply(db, uid, before, entries, selected, invalid)
+            if not invalid:
+                return {**result, "skipped": skipped}
+            await attempt.rollback()
+        skipped.update(invalid)
+        for key in invalid:
+            del selected[key]
+        before = await doc.snapshot(db, uid, lock=True)
+    return {**view, "skipped": skipped}
+
+
+async def _apply(db, uid, before, entries, selected, invalid=None):
+    items = before.items
+    old = await doc.receipts(db, uid, ["pending", "approved"])
+    pending = {r.id: r for r in old if r.state == "pending"}
+    narratives = {
+        r.claim_id or r.id: r for r in old if r.state == "approved" and r.content.get("narrative")
+    }
     now = datetime.now(UTC)
-    changed = set()
+    changed = {}
     corrected = {
         d.id
-        for d in review.decisions
+        for d in selected.values()
         if d.action == "edit" and (d.edit_fact or entries[d.id].get("original") is None)
     }
     promoted = {}
@@ -233,13 +274,13 @@ async def decide(db, uid, review):
             bool(e["parent_id"]),
         )
 
-    for d in sorted(review.decisions, key=order):
+    async def apply_one(d):
         r = pending.get(d.id)
         if entries[d.id].get("removed") and d.action == "approve":
             # Undoing an approved removal is distinct from rejecting a proposal.
             prior = narratives[d.id]
             prior.state, prior.content, prior.decided_at = "superseded", {}, now
-            continue
+            return
         if d.id in narratives and (
             not narratives[d.id].claim_id
             or (
@@ -249,7 +290,7 @@ async def decide(db, uid, review):
             prior = narratives[d.id]
             if d.action == "dispute":
                 reject(prior)
-                continue
+                return
             if d.action != "edit" or not d.attest or not d.text:
                 raise HTTPException(422, "Confirm the corrected narrative.")
             if d.use != "resume":
@@ -267,7 +308,7 @@ async def decide(db, uid, review):
             prior.content = {}
         if r and d.action == "reject":
             reject(r)
-            continue
+            return
         if r:
             b = r.content.copy()
             if {b["parent"], *b["refs"]} & corrected:
@@ -309,7 +350,7 @@ async def decide(db, uid, review):
                 items[c.id] = c
                 db.add(c)
                 await db.flush()
-                changed.add(c.id)
+                changed[c.id] = d.id
                 promoted[r.id] = r.claim_id = c.id
                 if d.action == "edit":
                     b.update(text=c.claim_text, fact=c.claim_text, source="owner_correction")
@@ -356,7 +397,7 @@ async def decide(db, uid, review):
                 set_verified(c, True)
                 validate(c, items)
             c.updated_at = now
-            changed.add(c.id)
+            changed[c.id] = d.id
         if r and r.claim_id:
             for previous in old:
                 if (
@@ -370,6 +411,19 @@ async def decide(db, uid, review):
                     previous.state = "superseded"
                     previous.decided_at = now
                     previous.content = {}
+
+    def fail(key, error):
+        if invalid is None or error.status_code not in (409, 422):
+            raise error
+        invalid[key] = error.detail
+
+    for d in sorted(selected.values(), key=order):
+        try:
+            await apply_one(d)
+        except HTTPException as error:
+            fail(d.id, error)
+    if invalid:
+        return
     await db.flush()
     after = await doc.snapshot(db, uid, lock=True)
     reasons, rows, items = after.reasons, after.rows, after.items
@@ -384,19 +438,27 @@ async def decide(db, uid, review):
             "context",
             "education",
         }:
-            raise HTTPException(422, reasons.get(k, "Review the source and approval settings."))
+            fail(
+                changed[k],
+                HTTPException(422, reasons.get(k, "Review the source and approval settings.")),
+            )
     for r in decisions:
         b = r.content
         if not doc.safe(b["text"], names, banned + [PhraseDigest(*x) for x in b["rules"]]):
-            raise HTTPException(422, "Check personal details and restricted wording.")
-        if (
+            fail(r.id, HTTPException(422, "Check personal details and restricted wording."))
+        elif (
             b["narrative"]
             and b["approved_use"] == "resume"
             and not doc.allowed_wording(r, rows, items, names, banned)
         ):
-            raise HTTPException(
-                422, "The proposed wording requires all supporting facts and permissions."
+            fail(
+                r.id,
+                HTTPException(
+                    422, "The proposed wording requires all supporting facts and permissions."
+                ),
             )
+    if invalid:
+        return
     # Rebind a pending child to a just-approved parent. Preserve its original scope.
     removed = {k for k, r in pending.items() if r.state == "rejected"}
     for r in pending.values():

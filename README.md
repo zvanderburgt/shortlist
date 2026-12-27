@@ -1555,9 +1555,14 @@ Upgrade the UI, API and worker together.
 #### Master résumé editor
 
 Open **Experience & Skills** to review the master. Approve unchanged text
-by section or select individual proposals. Check the cited facts and where
-they will be used. A supporting fact starts private. A change to a shared
-detail applies to its project, role and master together. **Ask Deep** sends
+by section or select individual proposals. **Approve all** saves eligible
+entries across all sections with their current permissions. Conflicts,
+removals, competing suggestions and entries that need your confirmation
+stay pending. If a check fails, the editor shows the reason beside the entry.
+
+Check the cited facts and where they will be used. A supporting fact starts
+private. A change to a shared detail applies to its project, role and master
+together. **Ask Deep** sends
 selected approved facts and a screened instruction for editing and
 verification. Rejecting an edit leaves your approved wording in place.
 Corrections and disputes can invalidate dependent suggestions.
