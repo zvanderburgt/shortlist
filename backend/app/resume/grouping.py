@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 
 from app.db.models import SourceDocument
+from app.resume import CLAIM_CONTEXT_LIMIT
 from app.resume.schemas import ClaimResponse, ExtractedClaimItem
 
 
@@ -413,7 +414,7 @@ class ResumeIndex:
                     self.add(line[6:], Evidence(context, line))
 
     def add(self, text, evidence):
-        if key(text) and len(evidence.context) <= 255:
+        if key(text) and len(evidence.context) <= CLAIM_CONTEXT_LIMIT:
             self.lines[key(text)].add(evidence)
 
     def match(self, claim):

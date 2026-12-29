@@ -17,6 +17,7 @@ import {
   api,
   ApiError,
   Claim,
+  claimContextLimit,
   DocumentInfo,
   Data,
   docName,
@@ -1052,6 +1053,7 @@ function Claims({
             <input
               required
               name="employer_or_context"
+              maxLength={claimContextLimit}
               defaultValue={editing.employer_or_context}
               readOnly={!!editing.parent_id}
             />
@@ -1517,7 +1519,7 @@ function Claims({
                     name="employer_or_context"
                     defaultValue={split < 0 ? context : employer}
                     required
-                    maxLength={255}
+                    maxLength={claimContextLimit}
                   />
                 </label>
                 <label>

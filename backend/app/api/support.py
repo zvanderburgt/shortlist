@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, User
 from app.db.session import get_db
+from app.resume import CLAIM_CONTEXT_LIMIT
 from app.resume.constraints import separate_notes
 from app.resume.experience import Use, ancestry, evidence, has_support
 from app.resume.grouping import claim_reviews, clean, key
@@ -223,7 +224,7 @@ def project_scope(scope, rows, project):
         scope.kind != "heading"
         or scope.category != "role"
         or scope.parent_id
-        or len(context) > 255
+        or len(context) > CLAIM_CONTEXT_LIMIT
         or not reviewed(project.title)
         or (project.date_range and not reviewed(project.date_range))
     ):

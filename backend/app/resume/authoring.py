@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.prompts.loader import load_prompt
-from app.resume import grounding, grouping, support
+from app.resume import CLAIM_CONTEXT_LIMIT, grounding, grouping, support
 from app.resume.dossier import safe_json
 from app.resume.pii import scrub_resume_pii
 from app.resume.revisions import fingerprint
@@ -31,7 +31,7 @@ class Evidence(Contract):
     category: Category
     kind: Kind
     text: Line
-    context: str = Field(default="", max_length=200)
+    context: str = Field(default="", max_length=CLAIM_CONTEXT_LIMIT)
     dates: str | None = Field(default=None, max_length=100)
     source: str
     quote: str = Field(min_length=1)

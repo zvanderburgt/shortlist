@@ -425,6 +425,61 @@ async def local_import(client, text, destination="multiple", target_id=None, *, 
     )
 
 
+@pytest.mark.parametrize(
+    "project_name, ownership",
+    [
+        ("Maps", ("Shared responsibility for dispatch and routing. " * 6).strip()),
+        ("Regional maps " * 19 + "routing", "Shared responsibility"),
+    ],
+)
+async def test_long_project_context_survives_approval_and_correction(
+    owners, project_name, ownership
+):
+    client, _ = owners
+    text = (
+        "## Experience\n### Engineer — Transit\nRemote · 2021–2024\n"
+        f"#### {project_name} · 2022–2023 · {ownership}\n- Built routing."
+    )
+    _, ws = await local_import(client, text, approve=False)
+    context = f"Transit · {project_name} · {ownership}"
+    assert len(context) > 255
+    role, project, detail = ws["blocks"]
+    assert project["context"] == detail["context"] == context
+    saved = await decide(client, ws, approval(role), approval(project))
+    detail = saved["blocks"][-1]
+    saved = await decide(
+        client,
+        saved,
+        approval(
+            detail,
+            action="edit",
+            text="Built route planning.",
+            attest=True,
+            context=detail["context"],
+            dates=detail["dates"],
+        ),
+    )
+    assert saved["approved"] == 3
+    assert ownership in saved["markdown"]
+    assert "Built route planning." in saved["markdown"]
+    assert all(b["context"] == context for b in saved["blocks"][1:])
+    assert await view(client) == saved
+
+
+async def test_context_limit_preserves_the_entire_value_or_rejects_the_edit(owners):
+    client, _ = owners
+    _, ws = await local_import(client, "# Maps", "project", approve=False)
+    heading = ws["blocks"][0]
+    context = "Transit " * 499 + "Delivery"
+    assert len(context) == 4000
+    edit = approval(heading, action="edit", text="Maps", attest=True, context=context)
+    await decide(client, ws, {**edit, "context": context + "!"}, status=422)
+    assert await view(client) == ws
+    saved = await decide(client, ws, edit)
+    assert saved["blocks"][0]["context"] == context
+    assert await view(client) == saved
+
+
 async def test_reset_experience_allows_clean_reimport(owners, test_env):
     client, other = owners
     factory, owner, *_ = test_env

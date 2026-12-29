@@ -11,6 +11,7 @@ from typing import Any, Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 from app.jobs.criteria import Criteria
+from app.resume import CLAIM_CONTEXT_LIMIT
 
 ClaimCategory = Literal["role", "project", "skill", "education", "metric"]
 
@@ -151,7 +152,7 @@ class ExtractedClaimItem(BaseModel):
     evidence: str | None = Field(default=None, min_length=1, max_length=4000)
 
     category: ClaimCategory
-    employer_or_context: str = Field(min_length=1, max_length=255)
+    employer_or_context: str = Field(min_length=1, max_length=CLAIM_CONTEXT_LIMIT)
     date_range: str | None = Field(default=None, max_length=100)
     claim_text: str = Field(min_length=1, max_length=4000)
 
@@ -203,7 +204,7 @@ class ClaimCreateRequest(ClaimMetadata):
     """Manual claim creation request for POST /api/claims."""
 
     category: ClaimCategory
-    employer_or_context: str = Field(min_length=1, max_length=255)
+    employer_or_context: str = Field(min_length=1, max_length=CLAIM_CONTEXT_LIMIT)
     date_range: str | None = Field(default=None, max_length=100)
     claim_text: str = Field(min_length=1, max_length=4000)
     source_doc_id: uuid.UUID | None = None
@@ -222,7 +223,9 @@ class ClaimUpdateRequest(ClaimMetadata):
     """Partial update request for PATCH /api/claims/{claim_id}."""
 
     category: ClaimCategory | None = None
-    employer_or_context: str | None = Field(default=None, min_length=1, max_length=255)
+    employer_or_context: str | None = Field(
+        default=None, min_length=1, max_length=CLAIM_CONTEXT_LIMIT
+    )
     date_range: str | None = Field(default=None, max_length=100)
     claim_text: str | None = Field(default=None, min_length=1, max_length=4000)
     verified_by_user: bool | None = None
@@ -248,8 +251,6 @@ class ExperienceEntry(BaseModel):
     def validate_entry(self):
         if self.kind == "job" and not self.employer:
             raise ValueError("Enter an employer for this job.")
-        if len(self.context) > 255:
-            raise ValueError("Keep the combined employer and title under 256 characters.")
         if any(
             len(value.splitlines()) > 1
             for value in (self.title, self.employer, self.date_range or "")
@@ -276,7 +277,7 @@ class ExperienceHeader(ClaimSelection):
     model_config = ConfigDict(str_strip_whitespace=True)
     heading_id: str | None = None
     title: str | None = Field(default=None, min_length=1, max_length=4000)
-    employer_or_context: str = Field(min_length=1, max_length=255)
+    employer_or_context: str = Field(min_length=1, max_length=CLAIM_CONTEXT_LIMIT)
     date_range: str | None = Field(default=None, max_length=100)
 
 

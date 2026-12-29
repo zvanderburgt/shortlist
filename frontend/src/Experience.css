@@ -288,9 +288,9 @@
 form:has(.preference-actions) :is(input, button, textarea, select, summary) {
   scroll-margin-bottom: 6rem;
 }
-@media (max-width: 820px) {
+@media (width < 768px) {
   .workspace .preference-actions {
-    bottom: calc(76px + env(safe-area-inset-bottom));
+    bottom: calc(var(--bottom-nav) + 4px);
   }
 }
 @media (max-height: 500px) {

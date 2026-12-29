@@ -29,7 +29,7 @@ from app.llm.connection import configured
 from app.llm.errors import LLMError
 from app.llm.openai_compat import OpenAICompatClient
 from app.llm.plan import PlanError
-from app.resume import authoring, documents, master, publication
+from app.resume import CLAIM_CONTEXT_LIMIT, authoring, documents, master, publication
 from app.resume.experience import ancestry, limits
 from app.resume.export import section
 from app.resume.tailoring import ClaimId, Contract
@@ -109,7 +109,7 @@ def editable(c):
         0 < len(text) <= 450
         and "\n" not in text
         and "\r" not in text
-        and len(c["employer_or_context"]) <= 200
+        and len(c["employer_or_context"]) <= CLAIM_CONTEXT_LIMIT
         and len(c["date_range"] or "") <= 100
     )
 

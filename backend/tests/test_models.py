@@ -93,13 +93,14 @@ def test_alembic_revision_graph() -> None:
     script = ScriptDirectory.from_config(alembic_cfg)
 
     heads = script.get_heads()
-    assert heads == ["0031_resume_builds"]
+    assert heads == ["0032_claim_context"]
     chain = [
         "0027_master_build_revision",
         "0028_experience_documents",
         "0029_application_tracking",
         "0030_learning_goals",
         "0031_resume_builds",
+        "0032_claim_context",
     ]
     for previous, revision in zip(chain, chain[1:], strict=False):
         assert script.get_revision(revision).down_revision == previous

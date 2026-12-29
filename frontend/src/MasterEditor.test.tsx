@@ -311,6 +311,39 @@ it("edits a disputed agent statement locally and requires confirmation of the ex
   });
 });
 
+it("preserves the full inherited project context when saving a correction", async () => {
+  const context =
+    "Transit · Maps · " + "Shared routing work. ".repeat(20).trim();
+  const { user, calls } = setup([
+    approved("Maps", { kind: "heading", category: "project", context }),
+    entry("Detail", { parent_id: "Maps", category: "project", context }),
+  ]);
+  await screen.findByRole("article", { name: "Detail" });
+  await user.click(block("Detail").getByRole("button", { name: "Edit" }));
+  await user.click(button("Save as my correction"));
+  expect(calls.find((c) => c.path === "decisions")?.body).toMatchObject({
+    decisions: [{ id: "Detail", context }],
+  });
+});
+
+it("reveals an oversized context and lets the owner correct it before saving", async () => {
+  const { user, calls } = setup([entry("Maps", { context: "x".repeat(4001) })]);
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  expect(screen.getByRole("alert").textContent).toContain("4000 characters");
+  const field = screen.getByLabelText("Employer or context");
+  expect(field.closest("details")?.open).toBe(true);
+  expect(button("Save as my correction").disabled).toBe(true);
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  await user.clear(field);
+  await user.type(field, "Transit");
+  expect(field.closest("details")?.open).toBe(true);
+  await user.click(button("Save as my correction"));
+  expect(calls.find((c) => c.path === "decisions")?.body).toMatchObject({
+    decisions: [{ context: "Transit", text: "Maps" }],
+  });
+});
+
 it("keeps corrections across a stale revision and shows the latest changes before retrying", async () => {
   let old = true;
   const { user, calls } = setup([], {

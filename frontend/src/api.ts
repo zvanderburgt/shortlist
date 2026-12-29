@@ -17,6 +17,7 @@ export type SupportPreview = {
   restrictions: string[];
   questions: number;
 };
+export const claimContextLimit = 4000;
 export interface Claim {
   experience?: {
     anchor?: string;

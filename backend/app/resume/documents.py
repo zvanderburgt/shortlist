@@ -10,7 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 
 from app.db.models import EditorialBlock, ExperienceDocument, ProfileClaim, SourceDocument, User
-from app.resume import dossier
+from app.resume import CLAIM_CONTEXT_LIMIT, dossier
 from app.resume.assembly import scrub
 from app.resume.experience import ancestry, limits
 from app.resume.export import chronology, markdown
@@ -19,6 +19,16 @@ from app.resume.library import LibraryRows, explain_rows, library
 from app.resume.revisions import fingerprint
 from app.resume.support import fact_key
 from app.resume.validator import PhraseDigest, prohibited
+
+
+def project_context(employer: str, heading: str) -> str:
+    context = f"{employer} · {heading}"
+    if len(context) > CLAIM_CONTEXT_LIMIT:
+        raise HTTPException(
+            422,
+            f"Keep the employer and project heading within {CLAIM_CONTEXT_LIMIT:,} characters.",
+        )
+    return context
 
 
 async def owner_lock(db, uid):
@@ -255,7 +265,7 @@ async def stage(
         if scope and not editing:
             pc, pd, pt = scope
             if b.kind == "heading":
-                context = f"{pc} · {b.text}"
+                context = project_context(pc, b.text)
             else:
                 context, dates = pc, pd
                 category = pt if b.category != "metric" else b.category

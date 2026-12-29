@@ -25,6 +25,7 @@ import {
 import {
   api,
   ApiError,
+  claimContextLimit,
   usageChanged,
   date,
   readable,
@@ -413,11 +414,14 @@ function Correction({
   const fixed = !draft.editFact && narrative(entry);
   const report = entry.agent_report || current?.agent_report;
   const inherited = !!entry.parent_id && entry.kind !== "heading";
+  const contextTooLong =
+    !fixed && Array.from(context.trim()).length > claimContextLimit;
   const blocked =
     !current ||
     stale ||
     missing ||
     !text.trim() ||
+    contextTooLong ||
     (report && !attested) ||
     blockedUse(current);
   function update(patch: Partial<Draft>) {
@@ -525,7 +529,14 @@ function Correction({
           Wording only · {permission[use]}. Fact permissions stay the same.
         </small>
       ) : (
-        <details open={!context || draft.editFact || report}>
+        <details
+          open={
+            !entry.context ||
+            entry.context.length > claimContextLimit ||
+            draft.editFact ||
+            report
+          }
+        >
           <summary>Context, dates and permissions · {permission[use]}</summary>
           <div className="columns">
             <label>
@@ -533,7 +544,8 @@ function Correction({
               <input
                 required
                 readOnly={inherited}
-                maxLength={255}
+                maxLength={claimContextLimit}
+                aria-invalid={contextTooLong}
                 value={context}
                 onChange={(e) => update({ context: e.target.value })}
               />
@@ -548,7 +560,14 @@ function Correction({
               />
             </label>
           </div>
-          {inherited && (
+          {contextTooLong && (
+            <p className="warning" role="alert">
+              {inherited
+                ? "Shorten the context on the parent heading first."
+                : `Shorten the employer or context to ${claimContextLimit} characters or fewer.`}
+            </p>
+          )}
+          {inherited && !contextTooLong && (
             <small>
               Edit the parent heading to change the context or dates.
             </small>

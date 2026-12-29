@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import Field, ValidationError
 
 from app.api.support import SENSITIVE
+from app.resume import CLAIM_CONTEXT_LIMIT
 from app.resume.assembly import scrub
 from app.resume.authoring import Block
 from app.resume.constraints import separate_notes
@@ -257,9 +258,10 @@ def batches(passages):
 def _local(
     source, index, quote, text, category, context="", kind="bullet", dates=None, parent=None
 ):
-    if len(text) > 450 or len(context) > 200 or len(dates or "") > 100:
+    if len(text) > 450 or len(context) > CLAIM_CONTEXT_LIMIT or len(dates or "") > 100:
         raise HTTPException(
-            422, "Split long details (450 characters), headings (200) or dates (100)."
+            422,
+            f"Split long details (450), contexts ({CLAIM_CONTEXT_LIMIT:,}) or dates (100).",
         )
     return Block(
         id=f"local-{source}-{index}-{category}",

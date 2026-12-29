@@ -10,8 +10,8 @@ from pydantic import Field, StrictBool, model_validator
 from app.api.claims import invalidate_approvals, set_verified
 from app.api.support import classify
 from app.db.models import EditorialBlock, ProfileClaim, new_claim_id
+from app.resume import CLAIM_CONTEXT_LIMIT, master
 from app.resume import documents as doc
-from app.resume import master
 from app.resume.assembly import project_dates_fit
 from app.resume.experience import Use, ancestry
 from app.resume.grouping import clean, valid_parent
@@ -28,7 +28,7 @@ class Decision(Contract):
     attest: StrictBool = False
     edit_fact: StrictBool = False
     text: str | None = Field(default=None, min_length=1, max_length=4000)
-    context: str | None = Field(default=None, min_length=1, max_length=255)
+    context: str | None = Field(default=None, min_length=1, max_length=CLAIM_CONTEXT_LIMIT)
     dates: str | None = Field(default=None, max_length=100)
 
 
@@ -64,8 +64,6 @@ def apply_edit(c, d):
         and c.employer_or_context == c.claim_text
         and d.context in (None, c.claim_text)
     ):
-        if len(d.text) > 255:
-            raise HTTPException(422, "Shorten the project heading.")
         c.employer_or_context = d.text
     else:
         c.employer_or_context = d.context or c.employer_or_context
@@ -83,6 +81,10 @@ def apply_edit(c, d):
 
 def validate(c, items):
     parent = items.get(c.parent_id)
+    if len(c.employer_or_context) > CLAIM_CONTEXT_LIMIT:
+        raise HTTPException(
+            422, f"Shorten the employer or project context to {CLAIM_CONTEXT_LIMIT:,} characters."
+        )
     if c.kind == "heading" and c.category not in ("role", "project"):
         raise HTTPException(422, "Only a job or a project can have a heading.")
     if c.parent_id and (not parent or not valid_parent(c, parent) or not parent.verified_by_user):
@@ -98,12 +100,10 @@ def revise_heading(c, items, now, renamed=False):
         if child.parent_id != c.id:
             continue
         if child.kind == "heading":
-            ctx = f"{c.employer_or_context} · {child.claim_text}"
+            ctx = doc.project_context(c.employer_or_context, child.claim_text)
             dates = child.date_range
         else:
             ctx, dates = c.employer_or_context, c.date_range
-        if len(ctx) > 255:
-            raise HTTPException(422, "Shorten the employer or project heading.")
         if (
             renamed
             or (ctx, dates) != (child.employer_or_context, child.date_range)
@@ -483,7 +483,7 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
         # corrected scope before asking the owner to confirm the assignment.
         if r.content["parent"] in corrected and (parent := items.get(b["parent"])):
             if b["kind"] == "heading":
-                b["context"] = f"{parent.employer_or_context} · {b['fact']}"
+                b["context"] = doc.project_context(parent.employer_or_context, b["fact"])
             else:
                 b.update(context=parent.employer_or_context, dates=parent.date_range)
         if {r.content["parent"], *r.content["refs"]} & corrected:

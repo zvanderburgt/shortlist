@@ -1581,7 +1581,8 @@ setting and enable suggestions to receive edits. Explicitly renewing the
 outline via the legacy API resumes paid outline updates. The legacy outline remains available through `/api/master`.
 
 Upgrade the API, worker and frontend together and apply migrations through
-`0031_resume_builds`. The first editor visit creates Markdown from
+`0032_claim_context`. This increases the employer or context limit from 255 to
+4,000 characters. The first editor visit creates Markdown from
 current records without a model call or a change to permissions.
 
 #### Writing and cutting the page

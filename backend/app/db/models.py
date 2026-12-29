@@ -29,6 +29,8 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from app.resume import CLAIM_CONTEXT_LIMIT
+
 NAMING_CONVENTION: dict[str, str] = {
     "ix": "ix_%(column_0_label)s",
     "uq": "uq_%(table_name)s_%(column_0_name)s",
@@ -214,7 +216,7 @@ class ProfileClaim(Base):
         nullable=True,
     )
     category: Mapped[str] = mapped_column(String(32), nullable=False)
-    employer_or_context: Mapped[str] = mapped_column(String(255), nullable=False)
+    employer_or_context: Mapped[str] = mapped_column(String(CLAIM_CONTEXT_LIMIT), nullable=False)
     date_range: Mapped[str | None] = mapped_column(String(100), nullable=True)
     claim_text: Mapped[str] = mapped_column(Text, nullable=False)
     verified_by_user: Mapped[bool] = mapped_column(

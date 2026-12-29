@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.deps import get_current_user
 from app.db.models import ProfileClaim, SourceDocument, User, new_claim_id
 from app.db.session import get_db
+from app.resume import CLAIM_CONTEXT_LIMIT
 from app.resume.assembly import project_dates_fit
 from app.resume.experience import (
     Answer,
@@ -215,7 +216,7 @@ async def add_experience(
     )
     if not facts or len(facts) > 200 or any(len(line) > 4000 for line in facts):
         raise HTTPException(422, "Enter 1–200 facts, each up to 4,000 characters.")
-    if not context or len(context) > 255 or len(dates or "") > 100:
+    if not context or len(context) > CLAIM_CONTEXT_LIMIT or len(dates or "") > 100:
         raise HTTPException(422, "Please shorten the title, employer or dates.")
     previous = select(ProfileClaim.claim_text).where(
         ProfileClaim.user_id == user.id,
@@ -367,7 +368,7 @@ async def edit_experience_header(
     changed = []
     for c in claims:
         context = body.employer_or_context + c.employer_or_context[len(old) :]
-        if len(context) > 255:
+        if len(context) > CLAIM_CONTEXT_LIMIT:
             raise HTTPException(422, "Shorten the employer or project name.")
         dates = (body.date_range or None) if c.employer_or_context == old else c.date_range
         title = body.title if c == heading else c.claim_text
