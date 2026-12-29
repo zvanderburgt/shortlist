@@ -31,6 +31,7 @@ export type Workspace = {
   pending: number;
   markdown: string;
   skipped?: Record<string, string>;
+  merged?: Record<string, string>;
 };
 export type Decision = {
   id: string;

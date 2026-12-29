@@ -164,6 +164,33 @@ it("approves eligible entries across sections with their current permissions", a
   expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
 });
 
+it("reports duplicates separately from new approvals and shows one surviving section", async () => {
+  const heading = approved("Maps", { kind: "heading" });
+  const copy = entry("copy", { kind: "heading", text: "Maps" });
+  const detail = entry("Built routing", { parent_id: copy.id });
+  const { user } = setup([heading, copy, detail], {
+    responses: {
+      decisions: () => ({
+        ...workspace(
+          [heading, approved(detail.id, { parent_id: heading.id })],
+          "saved",
+        ),
+        merged: { [copy.id]: heading.id },
+      }),
+    },
+  });
+  await user.click(
+    await screen.findByRole("button", { name: "Approve all (2)" }),
+  );
+  expect(
+    await screen.findByText(
+      /Approved 1\. Merged 1 duplicate\. Kept existing wording and permissions\./,
+    ),
+  ).toBeTruthy();
+  expect(screen.getAllByRole("article", { name: "Maps" })).toHaveLength(1);
+  expect(screen.getByRole("article", { name: "Built routing" })).toBeTruthy();
+});
+
 it("protects unsaved edits and skips a heading with changed permissions and its details", async () => {
   const { user, calls } = setup([
     entry("Role", { kind: "heading" }),

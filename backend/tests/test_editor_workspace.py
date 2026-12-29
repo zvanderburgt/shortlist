@@ -425,6 +425,142 @@ async def local_import(client, text, destination="multiple", target_id=None, *, 
     )
 
 
+@pytest.mark.parametrize("bulk", [False, True])
+async def test_approval_merges_a_late_matching_role_project_and_bullet(owners, test_env, bulk):
+    client, _ = owners
+    text = (
+        "## Experience\n### Engineer — Transit\nRemote · 2021–2024\n"
+        "#### Maps · 2022–2023\n- Built routing.\n- Tested routing."
+    )
+    _, draft_ws = await local_import(client, text, approve=False)
+    # The same section was saved through another workflow after this draft was staged.
+    factory, owner, *_ = test_env
+    async with factory.begin() as db:
+        for block in draft_ws["blocks"]:
+            if block["text"] == "Tested routing.":
+                continue
+            db.add(
+                ProfileClaim(
+                    user_id=owner.id,
+                    id="saved-" + block["id"],
+                    parent_id="saved-" + block["parent_id"] if block["parent_id"] else None,
+                    category=block["category"],
+                    kind=block["kind"],
+                    claim_text=block["text"],
+                    employer_or_context=block["context"].replace("Transit", "TRANSIT"),
+                    date_range=block["dates"],
+                    provenance="owner",
+                    verified_by_user=True,
+                )
+            )
+    ws = await view(client)
+    actions = [approval(b) for b in reversed(ws["blocks"]) if b["status"] == "pending"]
+    if bulk:
+        body = dict(revision=ws["revision"], decisions=actions, approve_all=True)
+        saved = (await client.post(API + "/decisions", json=body)).raise_for_status().json()
+        assert saved.pop("skipped") == {}
+    else:
+        saved = await decide(client, ws, *actions)
+    assert saved.pop("merged") == {
+        b["id"]: "saved-" + b["id"] for b in draft_ws["blocks"] if b["text"] != "Tested routing."
+    }
+    assert saved["approved"] == 4 and saved["pending"] == 0
+    project = next(b for b in saved["blocks"] if b["text"] == "Maps")
+    for detail in [b for b in saved["blocks"] if b["kind"] == "bullet"]:
+        assert detail["parent_id"] == project["id"]
+        assert detail["context"] == "TRANSIT · Maps"
+        assert saved["markdown"].count(detail["text"]) == 1
+    _, repeated = await local_import(client, text, approve=False)
+    assert repeated == saved
+
+
+async def test_merging_a_detail_relinks_a_pending_overview(owners, test_env):
+    client, _ = owners
+    await draft(test_env, overview=True)
+    ws = await view(client)
+    ws = await decide(client, ws, *(approval(b) for b in ws["blocks"] if b["kind"] == "heading"))
+    project = next(b for b in ws["blocks"] if b["text"] == "Dispatch")
+    detail = next(b for b in ws["blocks"] if b["kind"] == "bullet")
+    _, ws = await local_import(client, "Built routing.", "detail", project["id"], approve=False)
+    existing = next(b for b in ws["blocks"] if b["text"] == "Built routing.")
+    ws = await decide(client, ws, approval(existing))
+    existing = next(b for b in ws["blocks"] if b["text"] == "Built routing.")
+    saved = await decide(
+        client, ws, approval(detail, action="edit", text=existing["text"], attest=True)
+    )
+    assert saved.pop("merged") == {detail["id"]: existing["id"]}
+    overview = next(b for b in saved["blocks"] if b["kind"] == "summary")
+    assert overview["facts"] == [existing["text"]] and overview["status"] == "conflict"
+    assert saved == await view(client)
+
+
+async def test_repeated_pending_heading_uses_one_context_for_both_imports(owners):
+    client, _ = owners
+    await local_import(client, "# Maps\n- Built routing.", "project", approve=False)
+    _, ws = await local_import(client, "# MAPS\n- BUILT ROUTING\n- Tested routing.", "project")
+    assert ws["approved"] == 3 and not ws["pending"]
+    assert all(b["context"] == "Maps" for b in ws["blocks"])
+    assert ws["markdown"].count("Built routing.") == 1
+    assert "Tested routing." in ws["markdown"]
+
+
+async def test_similar_details_keep_their_scope_and_conflicting_measurements(owners):
+    client, _ = owners
+    await local_import(client, "# Maps\n- Processed 5 MB.", "project")
+    _, ws = await local_import(client, "# Routing\n- Processed 5 MB.", "project")
+    assert ws["approved"] == 4
+    _, ws = await local_import(client, "# Maps\n- Processed 5 Mb.", "project", approve=False)
+    incoming = next(b for b in ws["blocks"] if b["status"] == "pending")
+    error = await decide(client, ws, approval(incoming), status=409)
+    assert "Conflicting measurement" in error["detail"]
+    assert await view(client) == ws
+
+
+async def test_duplicate_cannot_publish_a_private_original_or_revive_a_dispute(owners):
+    client, _ = owners
+    _, ws = await local_import(client, "# Maps", "project", approve=False)
+    saved = await decide(client, ws, approval(ws["blocks"][0], use="private"))
+    original = saved["blocks"][0]
+    _, ws = await local_import(client, "# Other", "project", approve=False)
+    incoming = next(b for b in ws["blocks"] if b["status"] == "pending")
+    result = await decide(client, ws, approval(incoming, action="edit", text="Maps", attest=True))
+    assert result.pop("merged") == {incoming["id"]: original["id"]}
+    assert result == saved and not result["markdown"]
+    await decide(client, saved, approval(original, action="dispute"))
+    _, ws = await local_import(client, "# Another", "project", approve=False)
+    incoming = next(b for b in ws["blocks"] if b["status"] == "pending")
+    await decide(
+        client, ws, approval(incoming, action="edit", text="Maps", attest=True), status=422
+    )
+    assert await view(client) == ws
+
+
+async def test_correcting_a_duplicate_section_merges_details_and_survives_reimport(owners):
+    client, _ = owners
+    _, base = await local_import(client, "# Maps\n- Built routing.", "project")
+    heading, original = base["blocks"]
+    text = "# Route maps\n- Built routing.\n- Tested routing."
+    _, ws = await local_import(client, text, "project", approve=False)
+    incoming = next(b for b in ws["blocks"] if b["text"] == "Route maps")
+    saved = await decide(
+        client,
+        ws,
+        approval(incoming, action="edit", text="Maps", context="Route maps", attest=True),
+    )
+    assert saved.pop("merged")[incoming["id"]] == heading["id"]
+    assert saved == await view(client)
+    assert saved["approved"] == 2 and saved["pending"] == 1
+    assert saved["markdown"] == base["markdown"]
+    new = next(b for b in saved["blocks"] if b["text"] == "Tested routing.")
+    assert new["parent_id"] == heading["id"] and new["context"] == "Maps"
+    saved = await decide(client, saved, approval(new, action="edit", text=new["text"], attest=True))
+    assert {b["id"] for b in saved["blocks"]} >= {heading["id"], original["id"]}
+    assert saved["markdown"].count("Built routing.") == 1
+    assert "Tested routing." in saved["markdown"]
+    _, repeated = await local_import(client, text, "project", approve=False)
+    assert repeated == saved
+
+
 @pytest.mark.parametrize(
     "project_name, ownership",
     [

@@ -162,8 +162,16 @@ async def guidance(db, uid, rows):
     )
 
 
+def context_key(context):
+    return " ".join(context.split()).casefold()
+
+
 def same_fact(category, kind, text, context, dates, parent):
-    return (category, kind, fact_key(text), context.casefold(), dates, parent)
+    return (category, kind, fact_key(text), context_key(context), dates, parent)
+
+
+def pending_key(b):
+    return same_fact(b["category"], b["kind"], b["fact"], b["context"], b["dates"], b["parent"])
 
 
 def claim_key(c):
@@ -199,8 +207,9 @@ async def stage(
         PhraseDigest.from_phrase(x) if isinstance(x, str) else PhraseDigest(*x)
         for x in restrictions or []
     ]
-    old = await receipts(db, uid, ["pending", "rejected", "approved"])
-    known = {r.digest: r for r in old}
+    old = await receipts(db, uid, ["pending", "rejected", "approved", "merged"])
+    # A merged import remembers its destination, but is never evidence for it.
+    known = {r.digest: r for r in old if r.state != "merged" or r.claim_id in items}
     # Superseding wording clears its content. The import identity still
     # identifies a corrected fact while its original source remains linked.
     previous = defaultdict(list)
@@ -215,10 +224,7 @@ async def stage(
     for r in staged_by_id.values():
         b = r.content
         if not b["refs"] and not b["reason"]:
-            key = same_fact(
-                b["category"], b["kind"], b["fact"], b["context"], b["dates"], b["parent"]
-            )
-            seen.setdefault(key, r.id)
+            seen.setdefault(pending_key(b), r.id)
     temps = {b.id: uuid.uuid4().hex for b in blocks}
     if len(temps) != len(blocks):
         raise HTTPException(422, "Duplicate draft identifiers.")
@@ -261,6 +267,9 @@ async def stage(
         scope = scopes.get(b.parent_id)
         if meta:
             scope = (meta.employer_or_context, meta.date_range, meta.category)
+        elif parent in staged_by_id:
+            heading = staged_by_id[parent].content
+            scope = (heading["context"], heading["dates"], heading["category"])
         context, dates, category = b.context or "Experience", b.dates, b.category
         if scope and not editing:
             pc, pd, pt = scope

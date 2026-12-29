@@ -1456,14 +1456,22 @@ export function MasterEditor({
       setWorkspace(result);
       setSelection(undefined);
       if (decisions.some((d) => d.action === "edit")) setDraft(undefined);
-      const saved = decisions.length - Object.keys(result.skipped ?? {}).length;
+      const merged = Object.keys(result.merged ?? {}).length;
+      const saved = decisions.filter(
+        ({ id }) => !result.skipped?.[id] && !result.merged?.[id],
+      ).length;
       setNote(
-        (approveAll ? `Approved ${saved}. ` : "Saved. ") +
+        (approveAll ? `Approved ${saved}. ` : merged ? "" : "Saved. ") +
+          (merged
+            ? `Merged ${merged} ${merged === 1 ? "duplicate" : "duplicates"}. Kept existing wording and permissions. `
+            : "") +
           result.pending +
           " left to review.",
       );
       const originals = new Set(
-        decisions.map(({ id }) => byId.get(id)?.claim_id ?? id),
+        decisions.map(
+          ({ id }) => result.merged?.[id] ?? byId.get(id)?.claim_id ?? id,
+        ),
       );
       const target =
         result.blocks.find((e) => originals.has(e.id)) ??

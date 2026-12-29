@@ -1560,6 +1560,12 @@ entries across all sections with their current permissions. Conflicts,
 removals, competing suggestions and entries that need your confirmation
 stay pending. If a check fails, the editor shows the reason beside the entry.
 
+If a heading or detail matches a confirmed entry during approval, the editor
+merges the duplicate and keeps the existing wording, source and permissions.
+New details move under the matching heading. They still need approval unless
+you selected them too. Matching checks the text, type, parent, employer or
+context, dates and measured units.
+
 Check the cited facts and where they will be used. A supporting fact starts
 private. A change to a shared detail applies to its project, role and master
 together. **Ask Deep** sends

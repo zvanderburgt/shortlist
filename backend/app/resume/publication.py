@@ -1,6 +1,7 @@
 """Publish only explicit decisions on the precise source and wording the owner reviewed."""
 
 import uuid
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -13,7 +14,7 @@ from app.db.models import EditorialBlock, ProfileClaim, new_claim_id
 from app.resume import CLAIM_CONTEXT_LIMIT, master
 from app.resume import documents as doc
 from app.resume.assembly import project_dates_fit
-from app.resume.experience import Use, ancestry
+from app.resume.experience import Use, ancestry, draft_issue, exclusion
 from app.resume.grouping import clean, valid_parent
 from app.resume.revisions import fingerprint
 from app.resume.support import correction_link, identity, relationship
@@ -130,7 +131,20 @@ def heading_in_excerpt(title, dates, excerpt):
     return True
 
 
-def fact(uid, b, d, items):
+def merge_target(matches, items, sources):
+    """Only reuse an unambiguous, confirmed original, even for a private import."""
+    if len(matches) != 1:
+        return None
+    original = matches[0]
+    if exclusion(original, items, "private"):
+        return None
+    for parent in ancestry(original, items):
+        if draft_issue(parent, sources.get(str(parent.source_doc_id))):
+            return None
+    return original
+
+
+def fact(uid, b, d, items, sources):
     parent = items.get(b["parent"])
     if b["parent"] and not parent:
         raise HTTPException(409, "Select the parent heading too or approve it first.")
@@ -190,14 +204,20 @@ def fact(uid, b, d, items):
     if d.action == "edit":
         apply_edit(c, d)
     validate(c, items)
+    context = doc.context_key(c.employer_or_context)
     peers = [
         a
         for a in items.values()
-        if (a.parent_id, a.kind, a.category, a.employer_or_context)
-        == (c.parent_id, c.kind, c.category, c.employer_or_context)
+        if (a.parent_id, a.kind, a.category) == (c.parent_id, c.kind, c.category)
+        and doc.context_key(a.employer_or_context) == context
     ]
-    if doc.claim_key(c) in {doc.claim_key(x) for x in peers}:
-        raise HTTPException(409, "This detail already exists. Review or reject the duplicate.")
+    key = doc.claim_key(c)
+    matches = [a for a in peers if doc.claim_key(a) == key]
+    if matches:
+        original = merge_target(matches, items, sources)
+        if not original:
+            raise HTTPException(422, "Review the matching original and its source first.")
+        return original
     if classify(c.claim_text, peers, "")[0] == "conflict":
         raise HTTPException(409, "Conflicting measurement. Correct the existing detail first.")
     return c
@@ -262,7 +282,30 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
         if d.action == "edit" and (d.edit_fact or entries[d.id].get("original") is None)
     }
     promoted = {}
+    merged = {}
     decisions = []
+
+    def merge(record, existing):
+        # Preserve the original source, permissions, wording and review history.
+        # Only the import digest and its destination are needed on reimport.
+        promoted[record.id] = merged[record.id] = record.claim_id = existing.id
+        record.state, record.content, record.decided_at = "merged", {}, now
+
+    def rebind(b):
+        parent = promoted.get(b["parent"], b["parent"])
+        refs = list(dict.fromkeys(promoted.get(k, k) for k in b["refs"]))
+        bound = {**b, "parent": parent, "refs": refs}
+        # A linked detail inherits read-only fields. Use the surviving heading's
+        # exact spelling, including when both are approved in the same batch.
+        if (b["parent"] in merged or b["parent"] in corrected) and parent in items:
+            heading = items[parent]
+            if b["kind"] == "heading":
+                bound["context"] = doc.project_context(heading.employer_or_context, b["fact"])
+            elif b["parent"] in corrected:
+                bound.update(context=heading.employer_or_context, dates=heading.date_range)
+            elif doc.context_key(b["context"]) == doc.context_key(heading.employer_or_context):
+                bound["context"] = heading.employer_or_context
+        return bound
 
     # A section can be reviewed in any display order. Resolve headings and
     # original facts before proposals that cite them.
@@ -324,8 +367,7 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
                 if not src.confirmed_at:
                     # Approve only this block. Keep the rest of a local import unconfirmed.
                     b["local_source"] = True
-            b["parent"] = promoted.get(b["parent"], b["parent"])
-            b["refs"] = [promoted.get(k, k) for k in b["refs"]]
+            b = rebind(b)
             if b["reason"] and d.action != "edit":
                 raise HTTPException(422, "Resolve the conflicting evidence before approving.")
             if d.action not in ("approve", "edit"):
@@ -346,7 +388,10 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
                     )
                 b["narrative"] = True
             else:
-                c = fact(uid, b, d, items)
+                c = fact(uid, b, d, items, before.sources)
+                if c.id in items:
+                    merge(r, c)
+                    return
                 items[c.id] = c
                 db.add(c)
                 await db.flush()
@@ -459,33 +504,37 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
             )
     if invalid:
         return
-    # Rebind a pending child to a just-approved parent. Preserve its original scope.
+    # Fold repeated children parent-first, leaving new or uncertain details for review.
+    by_key = defaultdict(list)
+    if merged:
+        for c in items.values():
+            by_key[doc.claim_key(c)].append(c)
     removed = {k for k, r in pending.items() if r.state == "rejected"}
-    for r in pending.values():
-        if r.state != "pending":
-            continue
+    remaining = (r for r in pending.values() if r.state == "pending")
+    for r in sorted(remaining, key=order):
         b = r.content
         if not ({b["parent"], *b["refs"]} & (promoted.keys() | removed)) and not (
             b["parent"] in corrected and not b["refs"]
         ):
             continue
-        b = {
-            **b,
-            "parent": promoted.get(b["parent"], b["parent"]),
-            "refs": [promoted.get(k, k) for k in b["refs"]],
-        }
+        b = rebind(b)
         if removed.intersection(b["refs"]):
             reject(r)
             continue
         if b["parent"] in removed:
             b.update(reason="Related suggestion was rejected. Check the assignment.", parent=None)
-        # A pending detail inherits read-only fields in the editor. Show the
-        # corrected scope before asking the owner to confirm the assignment.
-        if r.content["parent"] in corrected and (parent := items.get(b["parent"])):
-            if b["kind"] == "heading":
-                b["context"] = doc.project_context(parent.employer_or_context, b["fact"])
-            else:
-                b.update(context=parent.employer_or_context, dates=parent.date_range)
+        if (
+            r.content["parent"] in merged
+            and not b["refs"]
+            and not b["reason"]
+            and not b["agent"]
+            and b["fact"] == b["text"]
+            and doc.current(b, items)
+        ):
+            original = merge_target(by_key[doc.pending_key(b)], items, after.sources)
+            if original:
+                merge(r, original)
+                continue
         if {r.content["parent"], *r.content["refs"]} & corrected:
             b.update(reason="A related fact was corrected. Check the wording and assignment.")
         b["dependencies"] = {
@@ -498,4 +547,7 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
     if changed:
         await master.invalidate(db, uid)
     await db.flush()
-    return await doc.project(db, uid, after)
+    result = await doc.project(db, uid, after)
+    if merged:
+        result["merged"] = merged
+    return result
