@@ -48,6 +48,21 @@ export type Posting = {
   salary_period?: string | null;
 };
 
+type PostingLink = { source: string; url: string };
+
+function sourceLabel(link: PostingLink, links: PostingLink[] = []) {
+  const peers = links.filter((other) => other.source === link.source);
+  if (peers.length < 2) return link.source;
+
+  const host = new URL(link.url).hostname;
+  const sameSite = peers.filter(
+    (other) => new URL(other.url).hostname === host,
+  );
+  const number =
+    sameSite.length > 1 ? ` · Link ${sameSite.indexOf(link) + 1}` : "";
+  return `${host} (via ${link.source})${number}`;
+}
+
 function salary(posting: Posting, expanded: boolean) {
   const low = posting.salary_min?.toLocaleString("en-CA");
   const high = posting.salary_max?.toLocaleString("en-CA");
@@ -119,7 +134,7 @@ type Page = {
     job_id?: string | null;
     evidence?: Record<string, Evidence>;
     source: string;
-    links?: { source: string; url: string }[];
+    links?: PostingLink[];
     last_seen: string;
     decision?: "match" | "watch" | "reject" | null;
     decision_detail?: {
@@ -1171,7 +1186,7 @@ export function Inbox({
                           target="_blank"
                           rel="noopener noreferrer"
                         >
-                          View on {link.source} ↗
+                          View on {sourceLabel(link, links)} ↗
                         </a>
                       ))}
                       <small>

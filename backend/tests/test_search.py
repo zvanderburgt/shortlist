@@ -185,6 +185,9 @@ async def test_jsearch_skips_robots_hashes_ids_and_uses_expiry(test_env, offline
         filtered = (await client.get("/api/sources/listings?source=Google+Jobs")).json()
         assert filtered["total"] == 1
         assert filtered["items"][0]["source"] == "Google Jobs"
+        assert filtered["items"][0]["links"] == [
+            {"source": "Google Jobs", "url": "https://job-boards.greenhouse.io/example/jobs/77"}
+        ]
 
 
 async def test_jsearch_auth_error_never_leaks_key(offline):

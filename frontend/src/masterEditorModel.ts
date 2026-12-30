@@ -19,6 +19,7 @@ export type Entry = {
   removed?: boolean;
   ai: boolean;
   reason: string | null;
+  can_clarify?: boolean;
   agent_report: boolean;
   action: "add" | "replace" | "remove" | "move";
   facts: string[];

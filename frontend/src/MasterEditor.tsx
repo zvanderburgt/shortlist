@@ -1,3 +1,9 @@
+import {
+  Clarification,
+  Question,
+  type DeepReply,
+  type Thread,
+} from "./Clarification";
 import { ErrorNotice } from "./ErrorNotice";
 import {
   lazy,
@@ -377,6 +383,7 @@ type Draft = {
   attested: boolean;
   editFact?: boolean;
   caret?: number;
+  thread?: Thread;
 };
 
 function Correction({
@@ -386,6 +393,7 @@ function Correction({
   revision,
   save,
   missing,
+  send,
 }: {
   draft: Draft;
   change: (next?: Draft) => void;
@@ -393,6 +401,7 @@ function Correction({
   revision: string;
   save: Save;
   missing: string;
+  send?: () => void;
 }) {
   const { text, context, dates, use, entry, attested } = draft;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -411,6 +420,7 @@ function Correction({
       field.current?.setSelectionRange(draft.caret, draft.caret);
   }, [draft.caret]);
   const stale = draft.revision !== revision;
+  const discuss = !stale && send && current?.can_clarify && current.reason;
   const fixed = !draft.editFact && narrative(entry);
   const report = entry.agent_report || current?.agent_report;
   const inherited = !!entry.parent_id && entry.kind !== "heading";
@@ -418,6 +428,7 @@ function Correction({
     !fixed && Array.from(context.trim()).length > claimContextLimit;
   const blocked =
     !current ||
+    draft.thread?.sending ||
     stale ||
     missing ||
     !text.trim() ||
@@ -429,11 +440,17 @@ function Correction({
   }
   function cancel() {
     if (
-      (text === (draft.editFact ? entry.original : entry.text) &&
+      (!draft.thread?.answer?.trim() &&
+        !draft.thread?.history?.length &&
+        text === (draft.editFact ? entry.original : entry.text) &&
         context === entry.context &&
         dates === (entry.dates ?? "") &&
         use === entry.use) ||
-      window.confirm("Discard your unsaved correction?")
+      window.confirm(
+        draft.thread?.answer || draft.thread?.history?.length
+          ? "Discard your correction and conversation with Deep?"
+          : "Discard your unsaved correction?",
+      )
     ) {
       change();
       focusAt("master-block-" + entry.id);
@@ -455,6 +472,13 @@ function Correction({
       onSubmit={(e) => {
         e.preventDefault();
         if (blocked) return;
+        if (
+          draft.thread?.answer?.trim() &&
+          !window.confirm(
+            "Save the wording above and discard your unsent reply?",
+          )
+        )
+          return;
         save([
           {
             id: entry.id,
@@ -472,14 +496,28 @@ function Correction({
         ref={field}
         className="master-writing"
         aria-label="Wording"
-        autoFocus
+        autoFocus={!draft.thread?.initiallyOpen}
         required
         rows={1}
         maxLength={4000}
         value={text}
         onChange={(e) => update({ text: e.target.value })}
       />
-      {current?.reason && <p className="warning">{current.reason}</p>}
+      {discuss ? (
+        <Clarification
+          reason={discuss}
+          thread={draft.thread ?? {}}
+          text={text}
+          change={(thread) => change({ ...draft, thread })}
+          send={send}
+          apply={(text) => {
+            update({ text });
+            field.current?.focus();
+          }}
+        />
+      ) : (
+        current?.reason && <p className="warning">{current.reason}</p>
+      )}
       {current?.quote && current.quote !== current.text && (
         <details>
           <summary>Source text</summary>
@@ -514,7 +552,12 @@ function Correction({
                   type="button"
                   className="secondary"
                   onClick={() =>
-                    update({ revision, entry: current, use: current.use })
+                    update({
+                      revision,
+                      entry: current,
+                      use: current.use,
+                      thread: { answer: draft.thread?.answer },
+                    })
                   }
                 >
                   Continue from latest version
@@ -638,6 +681,7 @@ const changes = {
 
 function Block({
   entry,
+  localOnly,
   byId,
   save,
   onAdd,
@@ -653,14 +697,14 @@ function Block({
   entry: Entry;
   byId: Map<string, Entry>;
   save: Save;
-  edit: (fact?: boolean, caret?: number) => void;
+  edit: (options?: Pick<Draft, "editFact" | "caret" | "thread">) => void;
   checked: boolean;
   toggle: () => void;
   editing: boolean;
   use: EvidenceUse;
   setUse: (use: EvidenceUse) => void;
   revision: string;
-} & Pick<EditorProps, "onAdd" | "onStrengthen">) {
+} & Pick<EditorProps, "onAdd" | "onStrengthen" | "localOnly">) {
   const {
     id,
     status,
@@ -747,7 +791,7 @@ function Block({
                 range.setEnd(selection.anchorNode, selection.anchorOffset);
                 caret = range.toString().length;
               }
-              edit(false, caret);
+              edit({ caret });
             }}
           >
             {pinpoint ? (
@@ -924,15 +968,24 @@ function Block({
                 {[old.context, old.dates].filter(Boolean).join(" · ") || "None"}
               </p>
             )}
-          {reason && (
-            <p
-              className={
-                status === "conflict" || status === "excluded" ? "warning" : ""
-              }
-            >
-              {reason}
-            </p>
-          )}
+          {reason &&
+            (!localOnly && editable && entry.can_clarify ? (
+              <Question
+                reason={reason}
+                disabled={editing}
+                respond={() => edit({ thread: { initiallyOpen: true } })}
+              />
+            ) : (
+              <p
+                className={
+                  status === "conflict" || status === "excluded"
+                    ? "warning"
+                    : ""
+                }
+              >
+                {reason}
+              </p>
+            ))}
           {status === "conflict" && !reason && (
             <p className="warning">
               Which details can you confirm? Check the source and save your
@@ -998,7 +1051,7 @@ function Block({
               <button
                 className="secondary"
                 disabled={editing}
-                onClick={() => edit(true)}
+                onClick={() => edit({ editFact: true })}
               >
                 Edit fact and permissions
               </button>
@@ -1509,6 +1562,34 @@ export function MasterEditor({
       );
     });
   }
+  function reply(draft: Draft) {
+    const answer = draft.thread?.answer?.trim();
+    if (!answer || draft.thread?.sending || draft.revision !== revision) return;
+    const history = draft.thread?.history ?? [];
+    const pending = { answer, history, sending: true };
+    function finish(thread: Thread) {
+      setDraft((current) =>
+        current?.thread === pending ? { ...current, thread } : current,
+      );
+    }
+    run("Waiting for Deep", async () => {
+      setDraft({ ...draft, thread: pending });
+      try {
+        const result = await api<DeepReply>("/experience/clarify", {
+          revision,
+          id: draft.entry.id,
+          wording: draft.text,
+          answer,
+          history: history.slice(-6),
+        });
+        finish({ history: [...history, { answer, ...result }] });
+      } catch (e) {
+        finish({ answer, history, error: message(e) });
+        if (e instanceof ApiError && e.status === 409) refresh();
+        if (e instanceof ApiError && [401, 428].includes(e.status)) throw e;
+      }
+    });
+  }
   function correction(entry?: Entry) {
     return (
       draft && (
@@ -1516,6 +1597,7 @@ export function MasterEditor({
           draft={draft}
           change={setDraft}
           current={entry}
+          send={localOnly ? undefined : () => reply(draft)}
           revision={revision}
           save={save}
           missing={entry ? missingParent([entry], byId) : ""}
@@ -1622,7 +1704,7 @@ export function MasterEditor({
             <p>
               {localOnly
                 ? "Connect a provider to ask Deep for changes."
-                : "Approve a detail or skill for résumés to ask Deep for changes."}
+                : "Approve a detail or skill for résumés to use Ask Deep across entries."}
             </p>
           )}
           {ask && !localOnly && (
@@ -1829,6 +1911,7 @@ export function MasterEditor({
                             ) : (
                               <Block
                                 entry={entry}
+                                localOnly={localOnly}
                                 byId={byId}
                                 revision={revision}
                                 save={save}
@@ -1853,7 +1936,11 @@ export function MasterEditor({
                                       : [...picked, entry.id],
                                   )
                                 }
-                                edit={(editFact = false, caret) => {
+                                edit={({
+                                  editFact = false,
+                                  caret,
+                                  thread,
+                                } = {}) => {
                                   choose(
                                     picked.filter((key) => key !== entry.id),
                                   );
@@ -1862,6 +1949,7 @@ export function MasterEditor({
                                     revision,
                                     editFact,
                                     caret,
+                                    thread,
                                     text: editFact
                                       ? (entry.original ?? entry.text)
                                       : entry.text,

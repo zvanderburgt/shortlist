@@ -849,3 +849,102 @@ it("tracks section navigation and returns to the focused line when escaping revi
   );
   expect(calls.some((c) => c.path === "decisions")).toBe(false);
 });
+
+const overview = entry("overview", {
+  text: "Professional software work began in March 2021.",
+  kind: "summary",
+  status: "conflict",
+  reason: "Does this exclude the 2019 student role?",
+  can_clarify: true,
+  use: "private",
+});
+
+it("opens a small chat from the warning, remembers replies and only saves the accepted wording on confirmation", async () => {
+  const first = { reply: "When did full-time work start?", wording: null };
+  const second = {
+    reply: "That distinguishes the two roles.",
+    wording: "Full-time work began in March 2021 after a 2019 student role.",
+  };
+  const { user, calls } = setup([overview], {
+    responses: {
+      clarify: vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(second),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Resolve" }));
+  const warning = screen.getByText(overview.reason!).closest(".warning")!;
+  expect(warning.contains(button("Respond"))).toBe(true);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(button("Respond"));
+  const reply = () =>
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply to Deep" });
+  expect(screen.getByRole("dialog", { name: "Chat with Deep" })).toBeTruthy();
+  expect(document.activeElement).toBe(reply());
+  expect(button("Send to Deep").disabled).toBe(true);
+  await user.type(reply(), "Yes");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(button("Respond"));
+  await user.click(button("Respond"));
+  expect(reply().value).toBe("Yes");
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  expect(await screen.findByText(first.reply)).toBeTruthy();
+  expect(screen.queryByText("Use this wording")).toBeNull();
+  await user.type(reply(), "March 2021");
+  await user.click(button("Send to Deep"));
+  await screen.findByText(second.wording);
+  const base = { id: overview.id, revision: "base", wording: overview.text };
+  expect(calls.filter((c) => c.path === "clarify").map((c) => c.body)).toEqual([
+    { ...base, answer: "Yes", history: [] },
+    { ...base, answer: "March 2021", history: [{ answer: "Yes", ...first }] },
+  ]);
+  const wording = screen.getByLabelText<HTMLTextAreaElement>("Wording");
+  expect(wording.value).toBe(overview.text);
+  await user.click(button("Use this wording"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(wording.value).toBe(second.wording);
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  await user.click(button("Save as my correction"));
+  expect(calls.find((c) => c.path === "decisions")?.body).toEqual({
+    revision: "base",
+    decisions: [
+      {
+        id: overview.id,
+        action: "edit",
+        use: "private",
+        text: second.wording,
+        attest: true,
+        dates: null,
+        context: "Lake",
+      },
+    ],
+  });
+});
+
+it("keeps the answer for retry when responding from review and closes the popup on outside clicks", async () => {
+  const { user } = setup([overview], {
+    responses: {
+      clarify: () =>
+        Response.json({ detail: "Try again later." }, { status: 429 }),
+    },
+  });
+  await user.click(await screen.findByRole("mark"));
+  await user.click(button("Respond"));
+  const field = screen.getByLabelText<HTMLTextAreaElement>("Reply to Deep");
+  await user.type(field, "Student work");
+  await user.click(button("Send to Deep"));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(field.value).toBe("Student work");
+  await user.click(screen.getByLabelText("Wording"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(button("Respond"));
+  expect(screen.getByText(/Model budget reached/)).toBeTruthy();
+  await user.click(button("Close chat"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps clarification local without a Deep connection", async () => {
+  const { user } = setup([overview], { localOnly: true });
+  await user.click(await screen.findByRole("button", { name: "Resolve" }));
+  expect(screen.getByText(overview.reason!)).toBeTruthy();
+  expect(screen.queryByText("Respond")).toBeNull();
+});

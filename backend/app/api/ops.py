@@ -35,6 +35,7 @@ def _matching_prompt(run: LlmRun) -> PromptTemplate | None:
             "extract_support",
             "verify_master",
             "edit_master",
+            "clarify_master",
             "extract_jd",
             "tailor_resume",
             "build_master",

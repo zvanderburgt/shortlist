@@ -8,11 +8,39 @@ from app.jobs.discovery import store_board
 from app.jobs.feeds import FEEDS
 from app.jobs.ranking import estimate, rank, terms
 from app.jobs.schemas import ManualJob
-from app.jobs.sources import CATALOG
+from app.jobs.sources import CATALOG, SavedSearch
 from app.resume.schemas import ProfilePreferencesSchema
 from tests.conftest import _make_client_for_user
 
 URL = "/api/sources/listings"
+
+
+async def test_overlapping_searches_show_each_posting_destination_once(test_env):
+    factory, owner, _, settings = test_env
+    url = "https://example.com/apply?id=42"
+    alternate = "https://other.example/jobs/123"
+    for query, link in [
+        ("Dispatcher", url),
+        ("Dispatcher Toronto", url),
+        ("Dispatcher Ontario", url + "&utm_source=google"),
+        ("Fleet", alternate),
+    ]:
+        job = ManualJob(
+            title="Dispatcher", company="Pine", description="Coordinate trucks", url=link
+        )
+        async with factory.begin() as db:
+            await store_board(db, owner.id, SavedSearch(query=query), {"a": job})
+
+    async with factory() as db:
+        first = await db.scalar(
+            select(Listing.id).where(Listing.board_url == SavedSearch(query="Dispatcher").url)
+        )
+    async with _make_client_for_user(factory, owner, settings) as client:
+        [item] = (await client.get(URL, params={"listing_id": first})).json()["items"]
+        assert item["links"] == [
+            {"source": "Google Jobs", "url": url},
+            {"source": "Google Jobs", "url": alternate},
+        ]
 
 
 async def test_clear_discovery_scoped_confirmed_and_idle(test_env):

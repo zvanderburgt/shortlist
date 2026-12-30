@@ -491,6 +491,7 @@ const modelActions = new Set([
   "/jobs/manual",
   "/master",
   "/experience/ask",
+  "/experience/clarify",
   "/support/review",
   "/support/batch/review",
 ]);

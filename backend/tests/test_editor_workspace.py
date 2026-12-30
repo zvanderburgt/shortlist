@@ -834,3 +834,113 @@ async def test_continue_with_deep_proposes_wording_once_for_saved_local_original
     ws = await decide(client, ws, approval(proposal))
     assert ws["approved"] == 1 and ws["markdown"].count(REWRITE) == 1
     assert ws["blocks"][0]["facts"] == [ORIGINAL]
+
+
+async def clarification_draft(test_env, client):
+    factory, user, *_ = test_env
+    block = Block(
+        id="summary",
+        category="role",
+        kind="summary",
+        text="Professional software work began in March 2021.",
+        reason="Does March 2021 intentionally exclude the 2019 student role?",
+        source="n0",
+        quote="Original source excerpt kept out of the chat.",
+    )
+    async with factory.begin() as db:
+        await documents.stage(
+            db,
+            user.id,
+            [block],
+            restrictions=["confidential tool"],
+            notes=[dict(kind="project_notes", filename="notes.md", source_hash="a" * 64)],
+        )
+    ws = await view(client)
+    entry = ws["blocks"][0]
+    assert entry["use"] == "private" and entry["status"] == "conflict"
+    return ws, dict(id=entry["id"], revision=ws["revision"], wording=entry["text"], answer="Yes.")
+
+
+async def test_clarify_is_a_conversation_until_the_owner_saves(test_env, owners):
+    client, _ = owners
+    ws, body = await clarification_draft(test_env, client)
+    entry = ws["blocks"][0]
+    first = dict(reply="What changed in March 2021?", wording=None)
+    second = dict(
+        reply="This distinguishes the student role from full-time work.",
+        wording="After a 2019 student role, I began full-time software work in March 2021.",
+    )
+    replies = iter([first, second])
+    requests = []
+
+    def handler(request):
+        data = json.loads(request.content)
+        assert data["model"] == test_env[-1].llm_deep_model
+        requests.append(json.loads(data["messages"][-1]["content"]))
+        return httpx.Response(
+            200,
+            json=dict(
+                choices=[dict(message=dict(content=json.dumps(next(replies))))],
+                usage=dict(prompt_tokens=100, completion_tokens=70),
+            ),
+        )
+
+    with respx.mock() as mock:
+        mock.post(test_env[-1].llm_base_url + "/chat/completions").mock(side_effect=handler)
+        response = await client.post(API + "/clarify", json=body)
+        assert response.raise_for_status().json() == first
+        assert await view(client) == ws
+        assert requests == [
+            dict(question=entry["reason"], wording=entry["text"], answer="Yes.", history=[])
+        ]
+        history = [dict(answer="Yes.", **first)]
+        body.update(history=history, answer="Full-time work started then.")
+        response = await client.post(API + "/clarify", json=body)
+        assert response.raise_for_status().json() == second
+        assert requests[-1]["history"] == history
+        assert await view(client) == ws
+        result = await decide(
+            client,
+            ws,
+            approval(
+                entry,
+                action="edit",
+                text=second["wording"],
+                context="Summary",
+                use="private",
+                attest=True,
+            ),
+        )
+        assert result["blocks"][0]["text"] == second["wording"]
+        assert result["blocks"][0]["status"] == "private"
+        assert not result["markdown"] and not result["pending"]
+        assert (await client.post(API + "/clarify", json=body)).status_code == 409
+        assert len(requests) == 2
+
+
+async def test_clarify_checks_owner_and_screens_the_whole_exchange(test_env, owners):
+    client, other = owners
+    _, body = await clarification_draft(test_env, client)
+    with respx.mock() as mock:
+        route = mock.post(test_env[-1].llm_base_url + "/chat/completions")
+        wrong_owner = dict(body, revision=(await view(other))["revision"])
+        assert (await other.post(API + "/clarify", json=wrong_owner)).status_code == 422
+        for change in [
+            dict(answer="   "),
+            dict(answer="me@example.com"),
+            dict(wording="confidential tool"),
+            dict(history=[dict(reply="Try this", answer="ok", wording="confidential tool")]),
+        ]:
+            response = await client.post(API + "/clarify", json=body | change)
+            assert response.status_code == 422
+        assert not route.called
+        out = dict(reply="Try this.", wording="Developed a confidential tool.")
+        route.respond(
+            200,
+            json=dict(
+                choices=[dict(message=dict(content=json.dumps(out)))],
+                usage=dict(prompt_tokens=100, completion_tokens=70),
+            ),
+        )
+        response = await client.post(API + "/clarify", json=body)
+        assert response.status_code == 422 and "restricted wording" in response.text

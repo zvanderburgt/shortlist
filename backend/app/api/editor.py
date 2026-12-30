@@ -33,6 +33,7 @@ from app.resume import CLAIM_CONTEXT_LIMIT, authoring, documents, master, public
 from app.resume.experience import ancestry, limits
 from app.resume.export import section
 from app.resume.tailoring import ClaimId, Contract
+from app.resume.validator import PhraseDigest
 
 router = APIRouter(prefix="/api/experience", tags=["experience"])
 
@@ -101,6 +102,90 @@ class RequestEdit(Contract):
     revision: str
     ids: list[ClaimId] = Field(min_length=1, max_length=250)
     instruction: str = Field(min_length=1, max_length=2000)
+
+
+class Turn(authoring.Clarification):
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class RequestClarification(Contract):
+    revision: str
+    id: ClaimId
+    wording: str = Field(min_length=1, max_length=4000)
+    history: list[Turn] = Field(default_factory=list, max_length=6)
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/clarify")
+async def clarify(
+    body: RequestClarification,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    cfg: Settings = Depends(configured),
+    client: OpenAICompatClient = Depends(get_llm_client),
+):
+    """One explicit send from the correction form. Only a later decision can save text."""
+    uid, provider = user.id, user.provider_ciphertext
+    state = await documents.snapshot(db, uid)
+    view = await documents.project(db, uid, state)
+    if view["revision"] != body.revision:
+        raise master.changed()
+    target = next((entry for entry in view["blocks"] if entry["id"] == body.id), None)
+    if not target or not target.get("can_clarify"):
+        raise HTTPException(422, "Choose a current question with editable wording.")
+    record = await db.scalar(
+        select(EditorialBlock).where(
+            EditorialBlock.user_id == uid,
+            EditorialBlock.id == body.id,
+            EditorialBlock.state == "pending",
+        )
+    )
+    if not record or not documents.current(record.content, state.items):
+        raise master.changed()
+    block = record.content
+    question = target["reason"]
+
+    rules = [*state.banned, *(PhraseDigest(*rule) for rule in block["rules"])]
+    for key in block["dependencies"]:
+        rules.extend(limits(state.items[key]))
+
+    def safe(text):
+        return documents.safe(text.replace("\n", " "), state.names, rules)
+
+    history = [turn.model_dump() for turn in body.history]
+    previous = [value for turn in history for value in turn.values() if value]
+    if not all(safe(value) for value in (question, body.wording, body.answer, *previous)):
+        raise HTTPException(422, "Remove personal or restricted details before sending to Deep.")
+    await db.commit()
+
+    async def still_allowed():
+        latest = await documents.workspace(db, uid, save=False)
+        valid = latest["revision"] == body.revision and await master.same_provider(
+            db, uid, provider, cfg
+        )
+        await db.commit()
+        return valid
+
+    try:
+        result = await authoring.clarify(
+            question,
+            body.wording,
+            history,
+            body.answer,
+            client=client,
+            uid=uid,
+            cfg=cfg,
+            still_allowed=still_allowed,
+        )
+    except (LLMError, PlanError) as exc:
+        raise build_error(exc, "clarify this entry") from exc
+    except ValueError as exc:
+        raise HTTPException(422, "Deep returned invalid wording. Try again.") from exc
+    if not await still_allowed():
+        raise master.changed()
+    if not safe(result.reply) or (result.wording and not safe(result.wording)):
+        raise HTTPException(422, "Deep returned restricted wording. Try rephrasing your answer.")
+    return result
 
 
 def editable(c):

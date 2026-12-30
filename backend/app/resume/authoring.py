@@ -100,6 +100,24 @@ class Changes(Contract):
     changes: list[Change] = Field(max_length=50)
 
 
+class Clarification(Contract):
+    reply: str = Field(min_length=1, max_length=1000)
+    wording: str | None = Field(min_length=1, max_length=4000)
+
+
+async def clarify(question, wording, history, answer, **kwargs) -> Clarification:
+    result = await _request(
+        "clarify_master",
+        "v1",
+        Clarification,
+        dict(question=question, wording=wording, history=history, answer=answer),
+        **kwargs,
+    )
+    if not _plain(result.reply) or (result.wording is not None and not _plain(result.wording)):
+        raise ValueError("Expected plain text.")
+    return result
+
+
 Verdict = Literal["supported", "unsupported", "unclear", "conflict"]
 
 

@@ -1573,6 +1573,15 @@ selected approved facts and a screened instruction for editing and
 verification. Rejecting an edit leaves your approved wording in place.
 Corrections and disputes can invalidate dependent suggestions.
 
+When a draft needs clarification, choose **Respond** in the yellow warning
+to chat with Deep about that entry. Each send shares the question, the current
+wording, your reply and up to six previous exchanges, even if the entry
+defaults to private. This uses your Deep budget. Close and reopen the chat
+while editing to keep talking. **Use this wording** copies a proposal into
+the editor. Review it and save your correction with the checkmark. Saving
+or cancelling the edit clears the conversation. Chatting leaves the entry’s
+permissions unchanged.
+
 The approved Markdown download contains only currently permitted content.
 The ZIP includes `master-resume.md`, `roles/<id>.md` and `projects/<id>.md`
 where those headings exist. Working drafts and approvals are stored separately

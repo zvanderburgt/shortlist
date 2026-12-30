@@ -293,11 +293,12 @@ async def page(
             await db.scalars(select(exact.c.group_id).where(exact.c.group_id.in_(groups)))
         )
     if groups:
-        for group, board, url, is_available, job_id, built in await db.execute(
+        for group, board, url, url_hash, is_available, job_id, built in await db.execute(
             select(
                 Listing.group_id,
                 Listing.board_url,
                 Listing.posting["url"].as_string(),
+                Listing.canonical_url_hash,
                 available,
                 Job.id,
                 handled.built(owner),
@@ -307,14 +308,16 @@ async def page(
                 and_(Job.user_id == owner, Job.canonical_url_hash == Listing.canonical_url_hash),
             )
             .where(Listing.user_id == owner, Listing.group_id.in_(groups))
+            # Keep the displayed copy's source and URL when several searches found it.
+            .order_by(Listing.id.in_([r.id for r in rows]).desc(), Listing.id)
         ):
             if job_id and (built or group not in scores):
                 scores[group] = job_id
             if built:
                 packages.add(group)
             if is_available:
-                links.setdefault(group, []).append(
-                    dict(source=source_for_url(board) or "Unknown", url=url)
+                links.setdefault(group, {}).setdefault(
+                    url_hash, dict(source=source_for_url(board) or "Unknown", url=url)
                 )
     return dict(
         **({"focused_view": view} if listing_id else {}),
@@ -339,7 +342,7 @@ async def page(
                 decision_detail=r.decision_detail,
                 last_seen=r.last_seen_at,
                 source=source_for_url(r.board_url) or "Unknown",
-                links=links.get(r.group_id, []),
+                links=list(links.get(r.group_id, {}).values()),
                 expired=r.group_id not in links,
                 job_id=scores.get(r.group_id),
                 package_built=r.group_id in packages,

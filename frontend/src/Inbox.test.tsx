@@ -299,6 +299,35 @@ it("searches unranked postings and scores only an explicitly chosen posting", as
   expect(score).toHaveBeenCalledWith(posting);
 });
 
+it("distinguishes different application links from the same source", async () => {
+  const source = "Google Jobs";
+  const links = [
+    { source, url: "https://jobs.example.com/apply/1" },
+    { source, url: "https://jobs.example.com/apply/2" },
+    { source, url: "https://other.example/jobs/123" },
+  ];
+  const item = {
+    id: "1",
+    posting: { title: "Dispatcher", url: links[0].url },
+    last_seen: "2026-01-01",
+    source,
+    links,
+  };
+  vi.stubGlobal("fetch", async () => Response.json({ items: [item] }));
+  render(<Inbox />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Dispatcher" }));
+  const destinations = screen.getAllByRole("link", { name: /via Google Jobs/ });
+  expect(destinations.map((link) => link.textContent)).toEqual([
+    "View on jobs.example.com (via Google Jobs) · Link 1 ↗",
+    "View on jobs.example.com (via Google Jobs) · Link 2 ↗",
+    "View on other.example (via Google Jobs) ↗",
+  ]);
+  expect(destinations.map((link) => link.getAttribute("href"))).toEqual(
+    links.map((link) => link.url),
+  );
+});
+
 it("keeps Adzuna results separate and requires a pasted description", async () => {
   const user = userEvent.setup(),
     score = vi.fn();

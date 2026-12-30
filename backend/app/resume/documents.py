@@ -760,6 +760,13 @@ async def project(db, uid, state: EditorSnapshot):
                     status="conflict",
                     reason="Evidence changed. Reject this proposal and request a new draft.",
                 )
+            elif (
+                body["reason"]
+                and body["category"] != "education"
+                and body["action"] in {"add", "replace"}
+                and all(key in rows or key in pending for key in body["refs"])
+            ):
+                e["can_clarify"] = True
             entries[rec.id] = e
         elif rec.state == "approved" and current(body, items):
             if target and body.get("quote"):
