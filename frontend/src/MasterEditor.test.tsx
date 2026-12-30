@@ -876,6 +876,175 @@ it("groups decisions with the floating tools and replaces them with edit control
   expect(document.activeElement).toBe(article);
 });
 
+it("cycles through independently approvable entries before children or blocked overviews", async () => {
+  const heading = entry("Engineer", { kind: "heading" });
+  const detail = entry("Built routing tools", { parent_id: heading.id });
+  const skill = entry("TypeScript", { category: "skill" });
+  const summary = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [{ id: detail.id, reason: "Approve the detail first." }],
+  });
+  const { user, calls } = setup([
+    summary,
+    entry("Needs clarification", { status: "conflict" }),
+    entry("Check contribution", { agent_report: true }),
+    heading,
+    detail,
+    skill,
+  ]);
+  const next = await screen.findByRole("button", { name: /Review next/ });
+  for (const name of [heading.id, skill.id, heading.id]) {
+    await user.click(next);
+    expect(document.activeElement).toBe(screen.getByRole("article", { name }));
+  }
+  expect(calls.some((call) => call.path === "decisions")).toBe(false);
+});
+
+it("continues from the approved heading to its newly available detail and wraps in reading order", async () => {
+  const first = entry("Earlier entry");
+  const role = entry("Engineer", { kind: "heading" });
+  const detail = entry("Built maps", { parent_id: role.id });
+  const skill = entry("SQL", { category: "skill" });
+  const summary = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [{ id: detail.id, reason: "Check the detail." }],
+  });
+  const savedRole = approved("saved-role", {
+    kind: "heading",
+    text: role.text,
+  });
+  const { user, calls } = setup([summary, first, role, detail, skill], {
+    responses: {
+      decisions: () =>
+        workspace(
+          [
+            summary,
+            first,
+            savedRole,
+            { ...detail, parent_id: savedRole.id },
+            skill,
+          ],
+          "saved",
+        ),
+    },
+  });
+  await screen.findByRole("article", { name: role.text });
+  await user.click(details(role.text));
+  await user.click(button("Approve for résumés"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: detail.text }),
+    ),
+  );
+  expect(details(detail.text).getAttribute("aria-expanded")).toBe("true");
+  expect(button("Approve for résumés").disabled).toBe(false);
+  for (const name of [skill.text, first.text]) {
+    await user.click(button(/Review next/));
+    expect(document.activeElement).toBe(screen.getByRole("article", { name }));
+  }
+  expect(calls.filter((c) => c.path === "decisions")).toHaveLength(1);
+});
+
+it("opens the overview automatically when its last confirmation is approved", async () => {
+  const fact = entry("Built routing tools", { agent_report: true });
+  const summary = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [{ id: fact.id, reason: "Confirm your contribution." }],
+  });
+  const { user } = setup([summary, fact], {
+    responses: {
+      decisions: () =>
+        workspace(
+          [{ ...summary, blocking_facts: undefined }, approved(fact.id)],
+          "saved",
+        ),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: /Review next/ }));
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: fact.id }),
+  );
+  await user.click(details(fact.id));
+  await user.click(screen.getByLabelText("I confirm this is my contribution"));
+  await user.click(button("Approve for résumés"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: summary.id }),
+    ),
+  );
+  expect(details(summary.id).getAttribute("aria-expanded")).toBe("true");
+});
+
+it("continues through linked facts before returning to the unblocked overview", async () => {
+  const first = entry("First fact");
+  const second = entry("Second fact");
+  const other = entry("Other work");
+  const summary = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [first, second].map(({ id }) => ({
+      id,
+      reason: "Review this fact.",
+    })),
+  });
+  let step = 0;
+  const { user } = setup([summary, first, other, second], {
+    responses: {
+      decisions: () => {
+        step++;
+        return workspace(
+          [
+            { ...summary, blocking_facts: summary.blocking_facts?.slice(step) },
+            approved(first.id),
+            other,
+            step === 1 ? second : approved(second.id),
+          ],
+          String(step),
+        );
+      },
+    },
+  });
+  await user.click(await screen.findByRole("link", { name: /First fact/ }));
+  await user.click(button("Approve for résumés"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: second.id }),
+    ),
+  );
+  expect(
+    block(second.id).getByRole("button", { name: "Back to overview" }),
+  ).toBeTruthy();
+  await user.click(button("Approve for résumés"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: summary.id }),
+    ),
+  );
+  expect(details(summary.id).getAttribute("aria-expanded")).toBe("true");
+});
+
+it("shows the blocker list when no independent review is left", async () => {
+  const fact = approved("Private work", { use: "private", status: "private" });
+  const { user } = setup([
+    entry("Overview", {
+      kind: "summary",
+      blocking_facts: [{ id: fact.id, reason: "Review permissions." }],
+    }),
+    fact,
+  ]);
+  await user.click(
+    await screen.findByRole("button", { name: "Review blockers (1)" }),
+  );
+  expect(screen.queryByRole("button", { name: /Review next/ })).toBeNull();
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: "Overview" }),
+  );
+  expect(details("Overview").getAttribute("aria-expanded")).toBe("true");
+  await user.click(screen.getByRole("link", { name: /Private work/ }));
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: fact.id }),
+  );
+});
+
 it("tracks section navigation and returns to the focused line when escaping review", async () => {
   const { user, calls } = setup([
     approved("Engineer", { kind: "heading" }),

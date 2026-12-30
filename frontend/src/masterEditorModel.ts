@@ -119,12 +119,38 @@ export function projectDateIssue(entry: Entry, role?: Entry) {
     return "early_start";
 }
 
-export const canGroup = (entry: Entry, byId: Map<string, Entry>) =>
+const canApproveDirectly = (entry: Entry, byId: Map<string, Entry>) =>
   entry.status === "pending" &&
   !entry.agent_report &&
   !blockedUse(entry) &&
-  !projectDateIssue(entry, byId.get(entry.parent_id ?? "")) &&
-  entry.action !== "remove";
+  !projectDateIssue(entry, byId.get(entry.parent_id ?? ""));
+
+export const canGroup = (entry: Entry, byId: Map<string, Entry>) =>
+  canApproveDirectly(entry, byId) && entry.action !== "remove";
+
+// A batch can approve a parent and its children together. Individual review
+// must wait for the saved parent and any cited facts to clear first.
+export function reviewQueue(
+  pending: Entry[],
+  byId: Map<string, Entry>,
+  overrides: Record<string, EvidenceUse>,
+  skipped: Record<string, string> = {},
+) {
+  const independent = pending.filter((entry) => {
+    if (entry.blocking_facts?.length || blockedUse(entry)) return false;
+    if (!entry.parent_id) return true;
+    const parent = byId.get(entry.parent_id);
+    if (!parent || needsReview(parent)) return false;
+    return (
+      (overrides[entry.id] ?? entry.use) !== "resume" ||
+      (parent.use === "resume" && parent.status !== "excluded")
+    );
+  });
+  const direct = independent.filter(
+    (entry) => !skipped[entry.id] && canApproveDirectly(entry, byId),
+  );
+  return direct.length ? direct : independent;
+}
 
 export function approvals(entries: Entry[]): Decision[] {
   return entries.map(({ id, use }) => ({ id, action: "approve", use }));

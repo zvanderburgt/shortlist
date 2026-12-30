@@ -1560,6 +1560,12 @@ entries across all sections with their current permissions. Conflicts,
 removals, competing suggestions and entries that need your confirmation
 stay pending. If a check fails, the editor shows the reason beside the entry.
 
+**Review next** takes you to entries you can approve individually, then to
+entries that need your confirmation or correction. It skips suggestions
+waiting on a heading or cited fact. After you approve an entry or a selection,
+the next available review opens automatically. When every remaining suggestion
+is blocked, **Review blockers** shows what needs attention.
+
 If a project began before you formally took a role and continued into it,
 open the project, check **I started this work before taking the role** and
 approve it individually. Both date ranges are kept. Changing either range
@@ -1567,8 +1573,9 @@ requires a new confirmation if the project still starts earlier.
 
 When an overview depends on unapproved or restricted facts, **Review before
 approval** lists the entries that need attention. Follow a link to open the
-exact fact or heading. Saving it returns you to the overview and updates the
-list. **Back to overview** returns without approving anything. You can keep
+exact fact or heading. Approving it opens the next available linked fact,
+then returns you to the overview when it's ready. **Back to overview**
+returns without approving anything. You can keep
 a fact private, but an overview citing it cannot be approved for résumés.
 
 If a heading or detail matches a confirmed entry during approval, the editor

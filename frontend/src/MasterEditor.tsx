@@ -55,6 +55,7 @@ import {
   permission,
   projectDateIssue,
   readyForApproval,
+  reviewQueue,
   unchanged,
   type Decision,
   type Entry,
@@ -1561,12 +1562,9 @@ export function MasterEditor({
   const [reviewLink, setReviewLink] = useState<{ from: string; to: string }>();
   const [cursor, setCursor] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
-  const [destination, setDestination] = useState("");
-  useEffect(() => {
-    if (!destination || working) return;
-    if (active) jump(destination);
-    setDestination("");
-  }, [destination, working, active]);
+  const [destination, setDestination] = useState<
+    string | { following: string[]; from?: string }
+  >("");
   useUnsaved(!!draft || !!working);
 
   // Only skip the claims patch produced by this exact save. A new source,
@@ -1619,6 +1617,7 @@ export function MasterEditor({
     permissions?.revision === revision ? permissions.values : {};
   const selected = selection?.revision === revision ? selection.ids : [];
   const pending = blocks.filter(needsReview);
+  const queue = reviewQueue(pending, byId, overrides, workspace?.skipped);
   const ready = readyForApproval(byId, overrides, workspace?.skipped);
   const canRequest = !localOnly && blocks.some(canAsk);
   function startEdit(
@@ -1662,7 +1661,7 @@ export function MasterEditor({
     setPaused(paused.slice(0, -1));
     if (previous) setActiveLine(previous.entry.id);
   }
-  function openReview(id: string) {
+  const openReview = useCallback((id: string) => {
     setActiveLine(id);
     const article = document.getElementById("master-block-" + id);
     article
@@ -1671,7 +1670,32 @@ export function MasterEditor({
       )
       ?.click();
     setDestination("block-" + id);
-  }
+  }, []);
+  useEffect(() => {
+    if (!destination || working) return;
+    if (!active || typeof destination === "string") {
+      if (active && typeof destination === "string") jump(destination);
+      setDestination("");
+      return;
+    }
+    // Resolve against the saved outline, once the review controls are enabled.
+    const targets = queue.length ? queue : pending;
+    const available = new Set(targets.map((entry) => entry.id));
+    const origin = byId.get(destination.from ?? "");
+    const linked = origin?.blocking_facts?.find(
+      ({ id }) => id && available.has(id),
+    )?.id;
+    const id =
+      origin && available.has(origin.id)
+        ? origin.id
+        : (linked ??
+          destination.following.find((id) => available.has(id)) ??
+          targets[0]?.id);
+    if (!id) return setDestination("feedback");
+    if (origin && id === linked) setReviewLink({ from: origin.id, to: id });
+    setCursor(id);
+    openReview(id);
+  }, [destination, working, active, queue, pending, byId, openReview]);
   function onAdd(targetId?: string) {
     if (
       (draft || ask) &&
@@ -1681,11 +1705,13 @@ export function MasterEditor({
     add(targetId);
   }
   function reviewNext() {
-    const index = pending.findIndex((entry) => entry.id === cursor);
-    const id = pending[(index + 1) % pending.length].id;
+    const targets = queue.length ? queue : pending;
+    const index = targets.findIndex((entry) => entry.id === cursor);
+    const id = targets[(index + 1) % targets.length].id;
     setCursor(id);
-    setActiveLine(id);
     setPreview(false);
+    if (!queue.length) return openReview(id);
+    setActiveLine(id);
     setDestination("block-" + id);
   }
   function perform(label: string, operation: () => Promise<void>) {
@@ -1740,15 +1766,30 @@ export function MasterEditor({
       const target =
         result.blocks.find((e) => originals.has(e.id)) ??
         result.blocks.find(needsReview);
-      if (
+      const linked =
         reviewLink &&
         !approveAll &&
         decisions.some((d) => d.id === reviewLink.to) &&
-        result.blocks.some((e) => e.id === reviewLink.from)
+        result.blocks.some((e) => e.id === reviewLink.from);
+      if (linked) setReviewLink(undefined);
+      const last = decisions.at(-1);
+      if (
+        !approveAll &&
+        !draft &&
+        result.pending &&
+        last?.action === "approve" &&
+        byId.get(last.id)?.status === "pending"
       ) {
+        // Approving a proposal can replace its ID. Keep the following entries
+        // in reading order so we can continue even when the original is gone.
+        const index = pending.findIndex((entry) => entry.id === last.id);
+        setDestination({
+          following: pending.slice(index + 1).map((entry) => entry.id),
+          from: linked ? reviewLink.from : undefined,
+        });
+      } else if (linked) {
         setActiveLine(reviewLink.from);
         setDestination("block-" + reviewLink.from);
-        setReviewLink(undefined);
       } else if (!edited || !paused.length) {
         setDestination(
           !approveAll && target ? "block-" + target.id : "feedback",
@@ -1851,7 +1892,9 @@ export function MasterEditor({
           </button>
           {!!pending.length && (
             <button onClick={reviewNext}>
-              Review next ({pending.length})<ArrowDown size={16} aria-hidden />
+              {queue.length ? "Review next" : "Review blockers"} (
+              {pending.length})
+              <ArrowDown size={16} aria-hidden />
             </button>
           )}
         </div>
@@ -1983,7 +2026,7 @@ export function MasterEditor({
                 )}
                 {!!pending.length && (
                   <button className="secondary" onClick={reviewNext}>
-                    Review a block
+                    {queue.length ? "Review a block" : "Show blockers"}
                   </button>
                 )}
               </div>
