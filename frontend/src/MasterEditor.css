@@ -383,6 +383,60 @@
   color: var(--issue, var(--green));
   font-size: 0.87rem;
 }
+.master-blockers {
+  margin-block: 0.5rem;
+  padding: 0.7rem 0.9rem;
+  background: #fff5e2;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  color: #7d4215;
+}
+.master-blockers ul {
+  padding: 0;
+  list-style: none;
+}
+.master-blockers li {
+  display: grid;
+  gap: 0.15rem;
+  padding-top: 0.5rem;
+}
+.master-blockers li + li {
+  margin-top: 0.5rem;
+  border-top: 1px solid #ebd7b4;
+}
+.master-blockers a {
+  justify-self: start;
+  font-weight: 590;
+}
+.master-blockers span {
+  font-size: 0.86rem;
+}
+.master-back {
+  padding: 4px 0;
+  min-height: 34px;
+  grid-row: 1;
+  justify-self: start;
+}
+/* A jump can leave the pointer over a different entry's floating toolbar. */
+.master-block:has(> .master-back) {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+}
+.master-block:has(> .master-back) > :not(.master-tools, .master-back) {
+  grid-column: 1 / -1;
+}
+.master-back ~ .master-tools {
+  position: static;
+  grid-area: 1 / 2;
+  flex-direction: row;
+  box-shadow: none;
+}
+@media (max-width: 420px) {
+  .master-back ~ .master-tools {
+    grid-area: 2 / 1 / auto / -1;
+  }
+}
 .master-block[data-status="pending"] .master-status {
   color: #8c500b;
 }
@@ -593,13 +647,13 @@
 @media (min-width: 661px) and (pointer: fine) {
   /* Only one vertical toolbar can occupy the document margin at a time. */
   .master-paper:has(.master-block:hover):not(:has(.master-tools :focus-visible))
-    .master-block:not(:hover)
+    .master-block:not(:hover, :has(> .master-back))
     .master-tools,
   .master-paper:has(.master-tools :focus-visible)
-    .master-block:not(:focus-within)
+    .master-block:not(:focus-within, :has(> .master-back))
     .master-tools,
   .master-paper:not(:has(.master-block:hover)):has(.master-block:focus-within)
-    .master-block:not(:focus-within)
+    .master-block:not(:focus-within, :has(> .master-back))
     .master-tools {
     visibility: hidden;
   }

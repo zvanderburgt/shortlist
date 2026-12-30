@@ -50,7 +50,14 @@ def invalidate_approvals(claim):
         claim.experience = {
             key: value
             for key, value in claim.experience.items()
-            if key not in {"independent", "correction_approval", "correction_links", "attestation"}
+            if key
+            not in {
+                "independent",
+                "correction_approval",
+                "correction_links",
+                "attestation",
+                "early_start",
+            }
         }
 
 

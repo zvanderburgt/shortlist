@@ -421,6 +421,60 @@ it("edits a bullet in place without rewriting its context or dates", async () =>
   });
 });
 
+it("switches focus between a manual job's first bullet and header", async () => {
+  const first = {
+    ...role,
+    kind: "bullet" as const,
+    employer_or_context: "Lake — Developer",
+    claim_text: "Built APIs",
+  };
+  const { user, calls } = setup([first], {});
+  await user.click(screen.getByText(first.claim_text));
+  await user.click(screen.getByText("Developer"));
+  expect(document.activeElement).toBe(screen.getByLabelText("Title"));
+  await user.click(screen.getByText(first.claim_text));
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("Experience or skill"),
+  );
+  expect(screen.queryByText("Save header")).toBeNull();
+  await user.click(screen.getByText("2024 – Present"));
+  expect(document.activeElement).toBe(screen.getByLabelText("Date range"));
+  await user.type(document.activeElement!, " revised");
+  await user.click(screen.getByText("Lake"));
+  expect(document.activeElement).toBe(
+    screen.getByLabelText("Employer or context"),
+  );
+  expect(screen.getByDisplayValue("2024 – Present revised")).toBeTruthy();
+  await user.click(screen.getByText(first.claim_text));
+  await user.type(screen.getByLabelText("Experience or skill"), " for users");
+  await user.click(screen.getByText("Developer"));
+  expect(screen.getByDisplayValue("2024 – Present revised")).toBeTruthy();
+  await user.click(screen.getByText("Cancel"));
+  await user.click(screen.getByText(first.claim_text));
+  expect(screen.getByDisplayValue("Built APIs for users")).toBeTruthy();
+  expect(calls).toHaveLength(0);
+});
+
+it("keeps the full detail form when clicking back into a changed context", async () => {
+  const first = { ...role, kind: "bullet" as const, claim_text: "Built APIs" };
+  const second = { ...first, id: "two", claim_text: "Wrote tests" };
+  const { user, calls } = setup([first, second], { "/api/claims/role": first });
+  await user.click(screen.getAllByTitle("Edit")[0]);
+  await user.type(screen.getByLabelText("Employer or context"), " Inc");
+  await user.click(screen.getByText(second.claim_text));
+  await user.type(screen.getByLabelText("Experience or skill"), " daily");
+  await user.click(screen.getByText(first.claim_text));
+  expect(screen.getByDisplayValue("Lake Inc")).toBeTruthy();
+  await user.click(screen.getByText("Save for review"));
+  expect(calls).toHaveLength(1);
+  expect(calls[0].body).toMatchObject({
+    employer_or_context: "Lake Inc",
+    claim_text: first.claim_text,
+  });
+  await user.click(screen.getByText(second.claim_text));
+  expect(screen.getByDisplayValue("Wrote tests daily")).toBeTruthy();
+});
+
 it("edits shared dates across a manual job without merging separate tenures", async () => {
   const first = {
     ...role,

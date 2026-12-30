@@ -53,6 +53,7 @@ import {
   needsReview,
   outline,
   permission,
+  projectDateIssue,
   readyForApproval,
   unchanged,
   type Decision,
@@ -306,6 +307,45 @@ function Evidence({ entry }: { entry: Entry }) {
   );
 }
 
+function ApprovalBlockers({
+  entry,
+  byId,
+  visit,
+}: {
+  entry: Entry;
+  byId: Map<string, Entry>;
+  visit: (id: string) => void;
+}) {
+  const blockers = entry.blocking_facts;
+  if (!blockers?.length) return null;
+  return (
+    <div className="master-blockers">
+      <strong>Review before approval ({blockers.length})</strong>
+      <ul>
+        {blockers.map(({ id, reason }) => {
+          const fact = id && byId.get(id);
+          return (
+            <li key={id}>
+              {fact && (
+                <a
+                  href={"#master-block-" + fact.id}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    visit(fact.id);
+                  }}
+                >
+                  {describe(fact)}
+                </a>
+              )}
+              <span>{reason}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 type Save = (decisions: Decision[]) => void;
 
 function ReviewGroup({
@@ -321,7 +361,7 @@ function ReviewGroup({
   selected: string[];
   change: (ids: string[]) => void;
 }) {
-  const exact = entries.filter(unchanged);
+  const exact = entries.filter((entry) => unchanged(entry, byId));
   const picked = entries.filter((e) => selected.includes(e.id));
   const missing = missingParent(picked, byId);
 
@@ -381,10 +421,66 @@ type Draft = {
   dates: string;
   use: EvidenceUse;
   attested: boolean;
+  confirmEarlyStart?: boolean;
   editFact?: boolean;
   caret?: number;
   thread?: Thread;
 };
+
+type EditOptions = Pick<Draft, "editFact" | "caret" | "thread">;
+
+function hasChanges(draft: Draft) {
+  const { entry, thread } = draft;
+  return (
+    !!thread?.answer?.trim() ||
+    !!thread?.history?.length ||
+    draft.text !== (draft.editFact ? entry.original : entry.text) ||
+    draft.context !== entry.context ||
+    draft.dates !== (entry.dates ?? "") ||
+    draft.use !== entry.use ||
+    draft.attested ||
+    !!draft.confirmEarlyStart
+  );
+}
+
+function ProjectDates({
+  issue,
+  dates,
+  role,
+  checked,
+  confirm,
+}: {
+  issue: NonNullable<ReturnType<typeof projectDateIssue>>;
+  dates: string | null;
+  role: Entry;
+  checked: boolean;
+  confirm: (checked: boolean) => void;
+}) {
+  return (
+    <div className="warning">
+      {issue === "early_start" ? (
+        <>
+          This project ({dates}) started before the {role.text} role (
+          {role.dates}).
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={(event) => confirm(event.target.checked)}
+            />
+            I started this work before taking the role. Keep both date ranges.
+          </label>
+        </>
+      ) : (
+        <>
+          Check the project dates ({dates}) against the {role.text} role (
+          {role.dates}). Correct the dates or the role assignment before
+          approving.
+        </>
+      )}
+    </div>
+  );
+}
 
 function Correction({
   draft,
@@ -394,6 +490,7 @@ function Correction({
   save,
   missing,
   send,
+  parent,
 }: {
   draft: Draft;
   change: (next?: Draft) => void;
@@ -402,6 +499,7 @@ function Correction({
   save: Save;
   missing: string;
   send?: () => void;
+  parent?: Entry;
 }) {
   const { text, context, dates, use, entry, attested } = draft;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -424,10 +522,24 @@ function Correction({
   const fixed = !draft.editFact && narrative(entry);
   const report = entry.agent_report || current?.agent_report;
   const inherited = !!entry.parent_id && entry.kind !== "heading";
+  const dateIssue = projectDateIssue(
+    {
+      ...entry,
+      dates,
+      early_start_confirmed:
+        entry.early_start_confirmed &&
+        dates === entry.dates &&
+        text === entry.text &&
+        context === entry.context,
+    },
+    parent,
+  );
   const contextTooLong =
     !fixed && Array.from(context.trim()).length > claimContextLimit;
   const blocked =
     !current ||
+    current.blocking_facts?.length ||
+    (dateIssue && (dateIssue === "invalid" || !draft.confirmEarlyStart)) ||
     draft.thread?.sending ||
     stale ||
     missing ||
@@ -436,16 +548,21 @@ function Correction({
     (report && !attested) ||
     blockedUse(current);
   function update(patch: Partial<Draft>) {
-    change({ ...draft, attested: false, ...patch });
+    const changedProject =
+      "dates" in patch ||
+      "text" in patch ||
+      "context" in patch ||
+      "revision" in patch;
+    change({
+      ...draft,
+      attested: false,
+      ...(changedProject && { confirmEarlyStart: false }),
+      ...patch,
+    });
   }
   function cancel() {
     if (
-      (!draft.thread?.answer?.trim() &&
-        !draft.thread?.history?.length &&
-        text === (draft.editFact ? entry.original : entry.text) &&
-        context === entry.context &&
-        dates === (entry.dates ?? "") &&
-        use === entry.use) ||
+      !hasChanges(draft) ||
       window.confirm(
         draft.thread?.answer || draft.thread?.history?.length
           ? "Discard your correction and conversation with Deep?"
@@ -484,6 +601,7 @@ function Correction({
             id: entry.id,
             action: "edit",
             ...(draft.editFact && { edit_fact: true }),
+            ...(dateIssue === "early_start" && { confirm_early_start: true }),
             attest: true,
             text,
             use,
@@ -575,6 +693,9 @@ function Correction({
         <details
           open={
             !entry.context ||
+            !!dateIssue ||
+            entry.status === "private" ||
+            entry.status === "excluded" ||
             entry.context.length > claimContextLimit ||
             draft.editFact ||
             report
@@ -617,6 +738,17 @@ function Correction({
           )}
           <Usage value={use} change={(use) => update({ use })} />
         </details>
+      )}
+      {dateIssue && parent && !stale && (
+        <ProjectDates
+          issue={dateIssue}
+          dates={dates}
+          role={parent}
+          checked={!!draft.confirmEarlyStart}
+          confirm={(confirmEarlyStart) =>
+            change({ ...draft, confirmEarlyStart })
+          }
+        />
       )}
       <small className="master-edit-hint">
         Saving confirms this is your statement.
@@ -689,7 +821,7 @@ function Block({
   edit,
   checked,
   toggle,
-  editing,
+  editDisabled,
   revision,
   use,
   setUse,
@@ -697,10 +829,10 @@ function Block({
   entry: Entry;
   byId: Map<string, Entry>;
   save: Save;
-  edit: (options?: Pick<Draft, "editFact" | "caret" | "thread">) => void;
+  edit: (options?: EditOptions) => void;
   checked: boolean;
   toggle: () => void;
-  editing: boolean;
+  editDisabled: boolean;
   use: EvidenceUse;
   setUse: (use: EvidenceUse) => void;
   revision: string;
@@ -739,6 +871,8 @@ function Block({
   const [open, setOpen] = useState(false);
   const [confirmedRevision, confirm] = useState<string>();
   const confirmed = confirmedRevision === revision;
+  const dateIssue = projectDateIssue(entry, parent || undefined);
+  const [confirmedStart, confirmStart] = useState<string>();
   const missing =
     open && status === "pending" ? missingParent([entry], byId) : "";
   const approve = approvalLabel(entry, use);
@@ -769,14 +903,14 @@ function Block({
         <Line className={kind === "bullet" ? "master-bullet" : ""}>
           <span
             className="master-copy"
-            data-editable={editable && !editing}
+            data-editable={editable && !editDisabled}
             onClick={(event) => {
               const selection = window.getSelection();
               if (selection && !selection.isCollapsed) return;
               if (
                 (event.target as Element).closest("mark") ||
                 !editable ||
-                editing
+                editDisabled
               ) {
                 setOpen(true);
                 return;
@@ -848,7 +982,7 @@ function Block({
         {editable && (
           <button
             className="ghost"
-            disabled={editing}
+            disabled={editDisabled}
             title={resolve}
             aria-label={resolve}
             onClick={() => edit()}
@@ -863,6 +997,7 @@ function Block({
           aria-expanded={open}
           onClick={() => {
             confirm(undefined);
+            confirmStart(undefined);
             setOpen(!open);
           }}
         >
@@ -882,7 +1017,13 @@ function Block({
           <button
             title={approve}
             aria-label={approve}
-            disabled={!!missing || (entry.agent_report && !confirmed)}
+            disabled={
+              !!missing ||
+              !!entry.blocking_facts?.length ||
+              dateIssue === "invalid" ||
+              (dateIssue === "early_start" && confirmedStart !== revision) ||
+              (entry.agent_report && !confirmed)
+            }
             onClick={() =>
               save([
                 {
@@ -890,6 +1031,9 @@ function Block({
                   action: "approve",
                   use,
                   ...(entry.agent_report ? { attest: true } : {}),
+                  ...(dateIssue === "early_start" && {
+                    confirm_early_start: true,
+                  }),
                 },
               ])
             }
@@ -938,17 +1082,19 @@ function Block({
                 <small>Technology stack · No linked project</small>
               )}
             </div>
-            {canGroup(entry) && use === entry.use && (
-              <label className="check">
-                <input
-                  type="checkbox"
-                  aria-label={"Select for approval · " + text}
-                  checked={checked}
-                  onChange={toggle}
-                />
-                Select for approval
-              </label>
-            )}
+            {canGroup(entry, byId) &&
+              !entry.blocking_facts?.length &&
+              use === entry.use && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    aria-label={"Select for approval · " + text}
+                    checked={checked}
+                    onChange={toggle}
+                  />
+                  Select for approval
+                </label>
+              )}
           </div>
           {action === "move" && (
             <p className="info">
@@ -972,7 +1118,7 @@ function Block({
             (!localOnly && editable && entry.can_clarify ? (
               <Question
                 reason={reason}
-                disabled={editing}
+                disabled={editDisabled}
                 respond={() => edit({ thread: { initiallyOpen: true } })}
               />
             ) : (
@@ -1050,13 +1196,24 @@ function Block({
             {entry.original !== undefined && (
               <button
                 className="secondary"
-                disabled={editing}
+                disabled={editDisabled}
                 onClick={() => edit({ editFact: true })}
               >
                 Edit fact and permissions
               </button>
             )}
           </div>
+          {dateIssue && parent && status === "pending" && (
+            <ProjectDates
+              issue={dateIssue}
+              dates={entry.dates}
+              role={parent}
+              checked={confirmedStart === revision}
+              confirm={(checked) =>
+                confirmStart(checked ? revision : undefined)
+              }
+            />
+          )}
           {status === "pending" && (
             <div className="end">
               {blockedUse(entry) ? (
@@ -1386,6 +1543,7 @@ export function MasterEditor({
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey((n) => n + 1), []);
   const [draft, setDraft] = useState<Draft>();
+  const [paused, setPaused] = useState<Draft[]>([]);
   const [ask, setAsk] = useState(false);
   const [preview, setPreview] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -1400,6 +1558,7 @@ export function MasterEditor({
   // Keep the previous toolbar in place until the click lands. Moving it on
   // pointer-down shifts the next line out from under a tap on small screens.
   const [activeLine, setActiveLine] = useState("");
+  const [reviewLink, setReviewLink] = useState<{ from: string; to: string }>();
   const [cursor, setCursor] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
   const [destination, setDestination] = useState("");
@@ -1462,6 +1621,57 @@ export function MasterEditor({
   const pending = blocks.filter(needsReview);
   const ready = readyForApproval(byId, overrides, workspace?.skipped);
   const canRequest = !localOnly && blocks.some(canAsk);
+  function startEdit(
+    entry: Entry,
+    previous: Draft | undefined,
+    { editFact = false, caret, thread }: EditOptions = {},
+  ) {
+    // Keep one draft per entry. Linked reviews also return to an untouched overview.
+    const remaining = paused.filter((d) => d !== previous);
+    if (
+      draft &&
+      (hasChanges(draft) ||
+        (reviewLink?.from === draft.entry.id && reviewLink.to === entry.id))
+    )
+      remaining.push(draft);
+    setPaused(remaining);
+    if (previous) {
+      setDraft({
+        ...previous,
+        caret,
+        thread: { ...previous.thread, initiallyOpen: thread?.initiallyOpen },
+      });
+      return;
+    }
+    setDraft({
+      entry,
+      revision,
+      editFact,
+      caret,
+      thread,
+      text: editFact ? (entry.original ?? entry.text) : entry.text,
+      context: entry.context,
+      dates: entry.dates ?? "",
+      use: overrides[entry.id] ?? entry.use,
+      attested: false,
+    });
+  }
+  function finishEdit() {
+    const previous = paused.at(-1);
+    setDraft(previous);
+    setPaused(paused.slice(0, -1));
+    if (previous) setActiveLine(previous.entry.id);
+  }
+  function openReview(id: string) {
+    setActiveLine(id);
+    const article = document.getElementById("master-block-" + id);
+    article
+      ?.querySelector<HTMLButtonElement>(
+        '.master-tools [aria-expanded="false"]',
+      )
+      ?.click();
+    setDestination("block-" + id);
+  }
   function onAdd(targetId?: string) {
     if (
       (draft || ask) &&
@@ -1508,7 +1718,8 @@ export function MasterEditor({
       setLoading(false);
       setWorkspace(result);
       setSelection(undefined);
-      if (decisions.some((d) => d.action === "edit")) setDraft(undefined);
+      const edited = decisions.some((d) => d.action === "edit");
+      if (edited) finishEdit();
       const merged = Object.keys(result.merged ?? {}).length;
       const saved = decisions.filter(
         ({ id }) => !result.skipped?.[id] && !result.merged?.[id],
@@ -1529,7 +1740,20 @@ export function MasterEditor({
       const target =
         result.blocks.find((e) => originals.has(e.id)) ??
         result.blocks.find(needsReview);
-      setDestination(!approveAll && target ? "block-" + target.id : "feedback");
+      if (
+        reviewLink &&
+        !approveAll &&
+        decisions.some((d) => d.id === reviewLink.to) &&
+        result.blocks.some((e) => e.id === reviewLink.from)
+      ) {
+        setActiveLine(reviewLink.from);
+        setDestination("block-" + reviewLink.from);
+        setReviewLink(undefined);
+      } else if (!edited || !paused.length) {
+        setDestination(
+          !approveAll && target ? "block-" + target.id : "feedback",
+        );
+      }
       const claims = await api<Data["claims"]>("/claims");
       savedPatch.current = {
         claims,
@@ -1595,8 +1819,9 @@ export function MasterEditor({
       draft && (
         <Correction
           draft={draft}
-          change={setDraft}
+          change={(next) => (next ? setDraft(next) : finishEdit())}
           current={entry}
+          parent={byId.get(draft.entry.parent_id ?? "")}
           send={localOnly ? undefined : () => reply(draft)}
           revision={revision}
           save={save}
@@ -1848,6 +2073,9 @@ export function MasterEditor({
                       {sections[i - 1]?.name !== name && <h3>{name}</h3>}
                       {entries.map((entry) => {
                         const checked = picked.includes(entry.id);
+                        const previous = paused.find(
+                          (d) => d.entry.id === entry.id,
+                        );
                         return (
                           <article
                             className="master-block"
@@ -1901,11 +2129,29 @@ export function MasterEditor({
                               byId.get(entry.parent_id)?.category === "project"
                             }
                           >
-                            {workspace.skipped?.[entry.id] && (
-                              <p className="warning">
-                                {workspace.skipped[entry.id]}
-                              </p>
-                            )}
+                            {reviewLink?.to === entry.id &&
+                              draft?.entry.id !== entry.id &&
+                              byId.has(reviewLink.from) && (
+                                <button
+                                  type="button"
+                                  className="ghost master-back"
+                                  onClick={() => {
+                                    openReview(reviewLink.from);
+                                    setReviewLink(undefined);
+                                  }}
+                                >
+                                  <ArrowUp size={14} aria-hidden />
+                                  {byId.get(reviewLink.from)?.kind === "summary"
+                                    ? "Back to overview"
+                                    : "Back to suggestion"}
+                                </button>
+                              )}
+                            {workspace.skipped?.[entry.id] &&
+                              !entry.blocking_facts?.length && (
+                                <p className="warning">
+                                  {workspace.skipped[entry.id]}
+                                </p>
+                              )}
                             {draft?.entry.id === entry.id ? (
                               correction(entry)
                             ) : (
@@ -1918,7 +2164,7 @@ export function MasterEditor({
                                 onAdd={onAdd}
                                 onStrengthen={onStrengthen}
                                 checked={checked}
-                                editing={!!draft}
+                                editDisabled={!!draft?.thread?.sending}
                                 use={overrides[entry.id] ?? entry.use}
                                 setUse={(use) => {
                                   choose(
@@ -1936,31 +2182,25 @@ export function MasterEditor({
                                       : [...picked, entry.id],
                                   )
                                 }
-                                edit={({
-                                  editFact = false,
-                                  caret,
-                                  thread,
-                                } = {}) => {
+                                edit={(options) => {
                                   choose(
                                     picked.filter((key) => key !== entry.id),
                                   );
-                                  setDraft({
-                                    entry,
-                                    revision,
-                                    editFact,
-                                    caret,
-                                    thread,
-                                    text: editFact
-                                      ? (entry.original ?? entry.text)
-                                      : entry.text,
-                                    context: entry.context,
-                                    dates: entry.dates ?? "",
-                                    use: overrides[entry.id] ?? entry.use,
-                                    attested: false,
-                                  });
+                                  startEdit(entry, previous, options);
                                 }}
                               />
                             )}
+                            {previous && hasChanges(previous) && (
+                              <small>Unsaved edit</small>
+                            )}
+                            <ApprovalBlockers
+                              entry={entry}
+                              byId={byId}
+                              visit={(id) => {
+                                setReviewLink({ from: entry.id, to: id });
+                                openReview(id);
+                              }}
+                            />
                           </article>
                         );
                       })}

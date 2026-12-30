@@ -20,9 +20,11 @@ export type Entry = {
   ai: boolean;
   reason: string | null;
   can_clarify?: boolean;
+  early_start_confirmed?: boolean;
   agent_report: boolean;
   action: "add" | "replace" | "remove" | "move";
   facts: string[];
+  blocking_facts?: { id: string | null; reason: string }[];
   history: string[];
 };
 export type Workspace = {
@@ -40,6 +42,7 @@ export type Decision = {
   use: EvidenceUse;
   attest?: boolean;
   edit_fact?: boolean;
+  confirm_early_start?: boolean;
   text?: string;
   context?: string;
   dates?: string | null;
@@ -68,10 +71,59 @@ export const narrative = (entry: Entry) =>
   (entry.status === "approved" && !entry.claim_id);
 export const blockedUse = (entry: Entry) =>
   narrative(entry) && entry.use !== "resume";
-export const canGroup = (entry: Entry) =>
+// Preview the server's chronology check while the owner edits the date field.
+// Compare months only when both dates include one.
+function period(text: string) {
+  const months = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+  const dates = Array.from(
+    text.toLowerCase().matchAll(/([a-z]*)\s*((?:19|20)\d\d)(?:-(\d\d)\b)?/g),
+    ([, month, year, number]) => ({
+      year: Number(year),
+      month: number ? Number(number) : months.indexOf(month.slice(0, 3)) + 1,
+    }),
+  );
+  return {
+    start: dates[0],
+    end: dates.at(-1),
+    hasEndDate: dates.length > 1,
+    open: /\b(present|current|now|ongoing)\b/i.test(text),
+  };
+}
+
+export function projectDateIssue(entry: Entry, role?: Entry) {
+  if (
+    entry.kind !== "heading" ||
+    entry.category !== "project" ||
+    role?.category !== "role" ||
+    !entry.dates ||
+    !role.dates
+  )
+    return;
+  const p = period(entry.dates);
+  const r = period(role.dates);
+  if (!p.end || !r.end) return;
+  function earlier(a: typeof p.start, b: typeof p.start) {
+    return (
+      a.year < b.year ||
+      (a.year === b.year && a.month > 0 && b.month > 0 && a.month < b.month)
+    );
+  }
+  if (
+    earlier(p.end, p.start) ||
+    earlier(r.end, r.start) ||
+    (p.hasEndDate && earlier(p.end, r.start)) ||
+    (!r.open && (p.open || earlier(r.end, p.end)))
+  )
+    return "invalid";
+  if (earlier(p.start, r.start) && !entry.early_start_confirmed)
+    return "early_start";
+}
+
+export const canGroup = (entry: Entry, byId: Map<string, Entry>) =>
   entry.status === "pending" &&
   !entry.agent_report &&
   !blockedUse(entry) &&
+  !projectDateIssue(entry, byId.get(entry.parent_id ?? "")) &&
   entry.action !== "remove";
 
 export function approvals(entries: Entry[]): Decision[] {
@@ -94,10 +146,10 @@ export function readyForApproval(
 
   // The outline visits parents first. A skipped heading also blocks its subtree.
   const ready = new Set<string>();
-  return [...byId.values()].filter((entry) => {
+  const candidates = [...byId.values()].filter((entry) => {
     const { id, parent_id, use } = entry;
     if (
-      !canGroup(entry) ||
+      !canGroup(entry, byId) ||
       skipped[id] ||
       alternatives.has(entry.claim_id ?? id) ||
       (overrides[id] && overrides[id] !== use)
@@ -116,10 +168,17 @@ export function readyForApproval(
     ready.add(id);
     return true;
   });
+  // Overviews appear before their sources, but the server approves facts first.
+  return candidates.filter(
+    (entry) =>
+      !entry.blocking_facts?.some(
+        ({ id }) => !id || !ready.has(id) || byId.get(id)?.use !== "resume",
+      ),
+  );
 }
 
-export const unchanged = (entry: Entry) =>
-  canGroup(entry) &&
+export const unchanged = (entry: Entry, byId: Map<string, Entry>) =>
+  canGroup(entry, byId) &&
   !entry.ai &&
   entry.action === "add" &&
   entry.source === "resume" &&

@@ -1256,7 +1256,7 @@ it("keeps job drafts and discovery filters across navigation and Back", async ()
   expect(screen.getByDisplayValue("nurse")).toBeTruthy();
 });
 
-it("focuses the detail editor and prevents switching over unsaved text", async () => {
+it("switches detail editors directly and protects unsaved text", async () => {
   responses["/claims"] = [
     claim,
     { ...claim, id: "C2", claim_text: "Other detail" },
@@ -1271,7 +1271,23 @@ it("focuses the detail editor and prevents switching over unsaved text", async (
   expect(document.activeElement).toBe(
     screen.getByLabelText("Employer or context"),
   );
-  expect(edits[1].matches(":disabled")).toBe(true);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  await user.click(edits[1]);
+  expect(screen.getByDisplayValue("Other detail")).toBeTruthy();
+  expect(confirm).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("Experience or skill"), " revised");
+  await user.click(screen.getByText(claim.claim_text));
+  expect(document.activeElement).toBe(
+    screen.getByDisplayValue(claim.claim_text),
+  );
+  expect(screen.getByText("Unsaved edit")).toBeTruthy();
+  await user.click(screen.getByText("Other detail"));
+  expect(document.activeElement).toBe(
+    screen.getByDisplayValue("Other detail revised"),
+  );
+  expect(confirm).not.toHaveBeenCalled();
+  await user.click(screen.getByText("Cancel"));
+  expect(screen.queryByText("Unsaved edit")).toBeNull();
 });
 
 it("posts only the pasted job and shows ranking evidence and gaps", async () => {

@@ -852,13 +852,53 @@ function Claims({
   const [textOnly, setTextOnly] = useState(false);
   const [actionsFor, setActionsFor] = useState<string>();
   const busy = editing !== undefined;
+  const editor = useRef<HTMLFormElement>(null);
+  const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>(
+    {},
+  );
+  const draftKey = header ? "header:" + header.key : "detail:" + editing?.id;
+  function field(name: string, original: string) {
+    return {
+      name,
+      value: drafts[draftKey]?.[name] ?? original,
+      onChange(
+        event: React.ChangeEvent<
+          HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
+        >,
+      ) {
+        const value = event.currentTarget.value;
+        setDrafts((current) => {
+          const next = { ...current };
+          const values = { ...next[draftKey] };
+          if (value === original) delete values[name];
+          else values[name] = value;
+          if (Object.keys(values).length) next[draftKey] = values;
+          else delete next[draftKey];
+          return next;
+        });
+      },
+    };
+  }
   function closeEditor() {
+    setDrafts((current) => {
+      const next = { ...current };
+      delete next[draftKey];
+      return next;
+    });
     setTextOnly(false);
     setHeader(undefined);
     edit(undefined);
   }
-  const editor = useRef<HTMLFormElement>(null);
-  const [unsaved, markUnsaved] = useState(false);
+  function editDetail(claim: Claim, wordingOnly = false) {
+    const savedFields = drafts["detail:" + claim.id];
+    setHeader(undefined);
+    // A compact editor can't submit changes to context, dates or category.
+    setTextOnly(
+      wordingOnly &&
+        Object.keys(savedFields ?? {}).every((name) => name === "claim_text"),
+    );
+    edit(claim);
+  }
   const [support, setSupport] = useState<string>();
   const [session, start] = useState<{ id: string; topic: string }[]>([]);
   const [step, advance] = useState(0);
@@ -883,7 +923,7 @@ function Claims({
       setNotice("Experience changed. Start a new session to continue.");
     }
   }, [question, session, step]);
-  useUnsaved((unsaved && editing !== undefined) || !!(question && answer));
+  useUnsaved(Object.keys(drafts).length > 0 || !!(question && answer));
   function update(changed: Claim[]) {
     const replacements = new Map(changed.map((c) => [c.id, c]));
     patch({
@@ -913,7 +953,6 @@ function Claims({
     setAnswer("");
   }
   useLayoutEffect(() => {
-    markUnsaved(false);
     if (editing !== undefined) {
       const name =
         header?.field || (textOnly && "claim_text") || "employer_or_context";
@@ -921,7 +960,7 @@ function Claims({
         ?.querySelector<HTMLElement>('[name="' + name + '"]')
         ?.focus();
     }
-  }, [editing]);
+  }, [editing, header, textOnly]);
   const [onlyDrafts, filter] = useState(false);
   const [showCopies, toggleCopies] = useState(false);
   const reviewKey = (c: Claim) =>
@@ -1021,7 +1060,6 @@ function Claims({
     <form
       className="stack inset"
       ref={editor}
-      onChange={() => markUnsaved(true)}
       key={editing.id}
       onSubmit={(e) => {
         e.preventDefault();
@@ -1052,16 +1090,15 @@ function Claims({
             Employer or context
             <input
               required
-              name="employer_or_context"
+              {...field("employer_or_context", editing.employer_or_context)}
               maxLength={claimContextLimit}
-              defaultValue={editing.employer_or_context}
               readOnly={!!editing.parent_id}
             />
           </label>
           <div className="columns">
             <label>
               Category
-              <select name="category" defaultValue={editing.category}>
+              <select {...field("category", editing.category)}>
                 {["role", "project", "skill", "education", "metric"].map(
                   (k) => (
                     <option key={k}>{k}</option>
@@ -1072,8 +1109,7 @@ function Claims({
             <label>
               Date range
               <input
-                name="date_range"
-                defaultValue={editing.date_range ?? ""}
+                {...field("date_range", editing.date_range ?? "")}
                 readOnly={!!editing.parent_id}
               />
             </label>
@@ -1082,11 +1118,7 @@ function Claims({
       )}{" "}
       <label>
         Experience or skill
-        <textarea
-          name="claim_text"
-          required
-          defaultValue={editing?.claim_text}
-        />
+        <textarea {...field("claim_text", editing.claim_text)} required />
       </label>
       <div className="end">
         <button type="button" className="ghost" onClick={() => closeEditor()}>
@@ -1361,7 +1393,7 @@ function Claims({
   ) {
     const first = heading ?? claims[0];
     const bullets = claims.filter((c) => c !== heading);
-    const drafts = claims.filter((c) => !c.verified_by_user).length;
+    const unconfirmed = claims.filter((c) => !c.verified_by_user).length;
     const context = first.employer_or_context;
     const split =
       !heading &&
@@ -1378,6 +1410,13 @@ function Claims({
         : context.slice(0, split);
     const isHeader = header?.key === key;
     function editHeader(field: string) {
+      if (isHeader) {
+        editor.current
+          ?.querySelector<HTMLElement>('[name="' + field + '"]')
+          ?.focus();
+        return;
+      }
+      setTextOnly(false);
       const ids = new Set([first.id]);
       if (heading) {
         for (const c of data.claims)
@@ -1416,7 +1455,6 @@ function Claims({
           <ChevronDown size={16} />
           <span className="resume-identity">
             <button
-              disabled={busy}
               className="resume-text resume-title"
               onClick={() =>
                 editHeader(
@@ -1430,17 +1468,18 @@ function Claims({
               employer !== title &&
               !(key !== root && context.endsWith(" · " + title)) && (
                 <button
-                  disabled={busy}
                   className="resume-text resume-employer"
                   onClick={() => editHeader("employer_or_context")}
                 >
                   {employer}
                 </button>
               )}
+            {!isHeader && drafts["header:" + key] && (
+              <small className="resume-draft">Unsaved edit</small>
+            )}
             {visibleHeading && status(heading)}
           </span>
           <button
-            disabled={busy}
             className="resume-text resume-dates"
             onClick={() => editHeader("date_range")}
           >
@@ -1449,9 +1488,9 @@ function Claims({
           {toggleActions(key)}
           <span className="resume-actions">
             {visibleHeading && review(heading)}
-            {drafts > 0 &&
+            {unconfirmed > 0 &&
               action(
-                "Confirm all (" + drafts + ")",
+                "Confirm all (" + unconfirmed + ")",
                 <CheckCheck />,
                 () => applyGroup(claims, false),
                 busy,
@@ -1472,7 +1511,6 @@ function Claims({
             <form
               ref={editor}
               className="stack inset"
-              onChange={() => markUnsaved(true)}
               onSubmit={(e) => {
                 e.preventDefault();
                 const f = new FormData(e.currentTarget);
@@ -1506,8 +1544,7 @@ function Claims({
                   <label>
                     Title
                     <input
-                      name="title"
-                      defaultValue={title}
+                      {...field("title", title)}
                       required
                       maxLength={4000}
                     />
@@ -1516,8 +1553,10 @@ function Claims({
                 <label>
                   Employer or context
                   <input
-                    name="employer_or_context"
-                    defaultValue={split < 0 ? context : employer}
+                    {...field(
+                      "employer_or_context",
+                      split < 0 ? context : employer,
+                    )}
                     required
                     maxLength={claimContextLimit}
                   />
@@ -1525,8 +1564,7 @@ function Claims({
                 <label>
                   Date range
                   <input
-                    name="date_range"
-                    defaultValue={first.date_range ?? ""}
+                    {...field("date_range", first.date_range ?? "")}
                     maxLength={100}
                   />
                 </label>
@@ -1555,20 +1593,19 @@ function Claims({
                       <div className="resume-copy">
                         <button
                           className="resume-text"
-                          disabled={busy}
-                          onClick={() => {
-                            setTextOnly(true);
-                            edit(c);
-                          }}
+                          onClick={() => editDetail(c, true)}
                         >
                           {c.claim_text}
                         </button>
+                        {drafts["detail:" + c.id] && (
+                          <small className="resume-draft">Unsaved edit</small>
+                        )}
                         {status(c)}
                       </div>
                       {toggleActions(c.id)}
                       <div className="resume-actions">
                         {review(c)}
-                        {action("Edit", <Pencil />, () => edit(c), busy)}
+                        {action("Edit", <Pencil />, () => editDetail(c))}
                         {action(
                           "Delete " + c.claim_text,
                           <Trash2 />,

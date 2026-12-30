@@ -1560,6 +1560,17 @@ entries across all sections with their current permissions. Conflicts,
 removals, competing suggestions and entries that need your confirmation
 stay pending. If a check fails, the editor shows the reason beside the entry.
 
+If a project began before you formally took a role and continued into it,
+open the project, check **I started this work before taking the role** and
+approve it individually. Both date ranges are kept. Changing either range
+requires a new confirmation if the project still starts earlier.
+
+When an overview depends on unapproved or restricted facts, **Review before
+approval** lists the entries that need attention. Follow a link to open the
+exact fact or heading. Saving it returns you to the overview and updates the
+list. **Back to overview** returns without approving anything. You can keep
+a fact private, but an overview citing it cannot be approved for résumés.
+
 If a heading or detail matches a confirmed entry during approval, the editor
 merges the duplicate and keeps the existing wording, source and permissions.
 New details move under the matching heading. They still need approval unless

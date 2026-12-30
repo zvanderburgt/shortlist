@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 
 from app.db.models import EditorialBlock, ExperienceDocument, ProfileClaim, SourceDocument, User
 from app.resume import CLAIM_CONTEXT_LIMIT, dossier
-from app.resume.assembly import scrub
+from app.resume.assembly import early_start_confirmed, scrub
 from app.resume.experience import ancestry, limits
 from app.resume.export import chronology, markdown
 from app.resume.grouping import clean
@@ -123,13 +123,19 @@ def safe(value, names, rules):
     )
 
 
+def reference_allowed(body, key, rows):
+    return key in rows and (
+        body.get("kind") != "summary" or rows[key].get("summary_eligible", True)
+    )
+
+
 def allowed_wording(record, rows, items, names, banned):
     body = record.content
     ids = body.get("refs", [])
-    if not ids or not current(body, items) or any(k not in rows for k in ids):
-        return False
-    if body.get("kind") == "summary" and any(
-        not rows[k].get("summary_eligible", True) for k in ids
+    if (
+        not ids
+        or not current(body, items)
+        or not all(reference_allowed(body, k, rows) for k in ids)
     ):
         return False
     rules = [r for k in ids for a in ancestry(items[k], items) for r in limits(a)]
@@ -720,6 +726,44 @@ async def workspace(db, uid, *, save=True):
     return await project(db, uid, await snapshot(db, uid, lock=save))
 
 
+def approval_blockers(body, entries, state):
+    """Explain failed reference checks using IDs in this owner's editor, parents first."""
+    issues = {}
+    for key in body["refs"]:
+        if reference_allowed(body, key, state.rows):
+            continue
+        if key in state.rows:
+            issues[key] = (
+                "This fact needs its original context or attribution. "
+                "Keep it under the role or project and request a new overview."
+            )
+            continue
+        chain = []
+        current_id = key
+        while current_id and current_id not in chain:
+            chain.append(current_id)
+            item = state.items.get(current_id)
+            anchor = (item.experience or {}).get("anchor") if item else None
+            current_id = anchor or entries.get(current_id, {}).get("parent_id")
+        for ref in reversed(chain):
+            source = entries.get(ref)
+            if not source:
+                issues[None] = "A source is no longer available. Request a new draft."
+            elif source["status"] == "conflict":
+                issues[ref] = "Resolve the conflicting details and confirm the correction."
+            elif source["status"] == "pending":
+                issues[ref] = (
+                    "Confirm your contribution and approve for résumés."
+                    if source["agent_report"]
+                    else "Review and approve for résumés."
+                )
+            elif source["use"] != "resume":
+                issues[ref] = "Résumé use is off. Review the permissions on this entry."
+            elif ref == key or source["status"] == "excluded":
+                issues[ref] = source["reason"] or "Review the source and résumé permissions."
+    return [dict(id=key, reason=reason) for key, reason in issues.items()]
+
+
 async def project(db, uid, state: EditorSnapshot):
     rows, names, banned = state.rows, state.names, state.banned
     items, reasons, save = state.items, state.reasons, state.locked
@@ -727,6 +771,14 @@ async def project(db, uid, state: EditorSnapshot):
         k: entry(c, reasons.get(k, "Check evidence and source selection."))
         for k, c in items.items()
     }
+    for key, claim in items.items():
+        if (
+            claim.kind == "heading"
+            and claim.verified_by_user
+            and claim.parent_id in items
+            and early_start_confirmed(claim, items[claim.parent_id])
+        ):
+            entries[key]["early_start_confirmed"] = True
     if save:
         revisions = await fact_history(db, uid, items)
         await db.flush()
@@ -794,6 +846,11 @@ async def project(db, uid, state: EditorSnapshot):
                 e = proposed(rec, None, [items[k].claim_text for k in body["refs"]])
                 e.update(status="approved", use="resume")
                 entries[rec.id] = e
+    for key, record in pending.items():
+        body = record.content
+        if body["refs"] and current(body, items):
+            if blockers := approval_blockers(body, entries, state):
+                entries[key]["blocking_facts"] = blockers
     blocks = ordered(entries)
     approved = [e for e in blocks if e["status"] == "approved"]
     files = render(approved, "approved")

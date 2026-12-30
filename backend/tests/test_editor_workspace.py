@@ -18,7 +18,7 @@ from app.db.models import (
     ResumeMaster,
     SourceDocument,
 )
-from app.resume import documents
+from app.resume import assembly, documents
 from app.resume.authoring import Block
 from app.resume.experience import evidence
 from app.resume.library import library
@@ -55,7 +55,7 @@ async def decide(client, ws, *actions, status=200):
     return response.json()
 
 
-async def draft(test_env, *, overview=False):
+async def draft(test_env, *, overview=False, role_dates="2022 – 2024", project_dates=None):
     factory, person, *_ = test_env
     role = Block(
         id="a",
@@ -63,7 +63,7 @@ async def draft(test_env, *, overview=False):
         kind="heading",
         text="Engineer",
         context="Transit",
-        dates="2022 – 2024",
+        dates=role_dates,
         source="n0",
         quote="Engineer",
         verified=True,
@@ -74,6 +74,7 @@ async def draft(test_env, *, overview=False):
         kind="heading",
         parent_id="a",
         text="Dispatch",
+        dates=project_dates,
         source="n0",
         quote="Dispatch",
         verified=True,
@@ -165,6 +166,49 @@ async def test_joint_publication_exports_and_withdrawal(test_env, owners):
     assert REWRITE not in (await view(client))["markdown"]
 
 
+async def test_overview_links_only_outstanding_facts_and_their_headings(test_env, owners):
+    client, other = owners
+    await draft(test_env, overview=True)
+    ws = await view(client)
+    overview, role, project, detail = ws["blocks"]
+    assert overview["kind"] == "summary"
+    assert [b["id"] for b in overview["blocking_facts"]] == [
+        role["id"],
+        project["id"],
+        detail["id"],
+    ]
+    assert not (await view(other))["blocks"]
+    ws = await decide(client, ws, approval(role), approval(project))
+    assert ws["blocks"][0]["blocking_facts"] == [
+        dict(id=detail["id"], reason="Review and approve for résumés.")
+    ]
+    ws = await decide(client, ws, approval(detail))
+    assert "blocking_facts" not in ws["blocks"][0]
+    assert (await decide(client, ws, approval(overview)))["pending"] == 0
+
+
+async def test_granting_permission_with_a_rewrite_still_retires_the_old_overview(test_env, owners):
+    client, _ = owners
+    await draft(test_env, overview=True)
+    ws = await view(client)
+    overview, role, project, detail = ws["blocks"]
+    ws = await decide(
+        client, ws, approval(role), approval(project), approval(detail, use="private")
+    )
+    fact = next(b for b in ws["blocks"] if b["kind"] == "bullet")
+    assert [b["id"] for b in ws["blocks"][0]["blocking_facts"]] == [fact["id"]]
+    corrected = approval(
+        fact,
+        action="edit",
+        text="Tested routing tools.",
+        context=fact["context"],
+        dates=fact["dates"],
+        attest=True,
+    )
+    ws = await decide(client, ws, corrected)
+    assert all(b["id"] != overview["id"] for b in ws["blocks"])
+
+
 async def test_approve_all_keeps_private_facts_and_skips_unsupported_overview(test_env, owners):
     client, _ = owners
     await draft(test_env, overview=True)
@@ -178,8 +222,92 @@ async def test_approve_all_keeps_private_facts_and_skips_unsupported_overview(te
     assert set(saved.pop("skipped")) == {overview["id"]}
     assert saved["pending"] == 1 and not saved["markdown"]
     assert [b["status"] for b in saved["blocks"]].count("private") == 3
+    issues = saved["blocks"][0]["blocking_facts"]
+    assert [b["id"] for b in issues] == [b["id"] for b in saved["blocks"][1:]]
+    assert all("permissions" in issue["reason"] for issue in issues)
     assert await view(client) == saved
     assert (await client.post(API + "/decisions", json=body)).status_code == 409
+    for fact in saved["blocks"][1:]:
+        saved = await decide(
+            client,
+            saved,
+            approval(
+                fact,
+                action="edit",
+                attest=True,
+                text=fact["text"],
+                context=fact["context"],
+                dates=fact["dates"],
+            ),
+        )
+        assert saved["blocks"][0]["id"] == overview["id"]
+    assert "blocking_facts" not in saved["blocks"][0]
+    assert (await decide(client, saved, approval(overview)))["pending"] == 0
+
+
+async def test_confirm_project_started_before_role_and_keep_both_dates(test_env, owners):
+    client, _ = owners
+    role_dates = "September 2024 – Present"
+    project_dates = "March 2024 – Present"
+    await draft(test_env, role_dates=role_dates, project_dates=project_dates)
+    ws = await view(client)
+    role, project, detail = ws["blocks"]
+    actions = [approval(role), approval(project), approval(detail)]
+    error = await decide(client, ws, *actions, status=422)
+    assert "before the role" in error["detail"]
+    actions[1]["confirm_early_start"] = True
+    bulk = dict(revision=ws["revision"], decisions=actions, approve_all=True)
+    assert (await client.post(API + "/decisions", json=bulk)).status_code == 422
+    saved = await decide(client, ws, *actions)
+    assert saved == await view(client)
+    assert saved["approved"] == 3
+    assert role_dates in saved["markdown"] and project_dates in saved["markdown"]
+    role, project, detail = saved["blocks"]
+    assert project["early_start_confirmed"] and detail["dates"] == project_dates
+    factory, user, *_ = test_env
+    async with factory() as db:
+        memory = {}
+        rows, *_ = await library(db, user.id, memory=memory)
+        row = rows[detail["id"]]
+        assert not assembly.editorial_review(rows, [row], memory)
+    edit = approval(
+        project,
+        action="edit",
+        attest=True,
+        text=project["text"],
+        context=project["context"],
+        dates="February 2024 – Present",
+    )
+    await decide(client, saved, edit, status=422)
+    edited = await decide(client, saved, edit | {"confirm_early_start": True})
+    assert edited["blocks"][1]["early_start_confirmed"]
+    assert "February 2024" in edited["markdown"]
+    role_edit = approval(
+        role,
+        action="edit",
+        attest=True,
+        text=role["text"],
+        context=role["context"],
+        dates="October 2024 – Present",
+    )
+    changed = await decide(client, edited, role_edit)
+    project = changed["blocks"][1]
+    assert not project.get("early_start_confirmed")
+    await decide(client, changed, approval(project), status=422)
+    confirmed = await decide(client, changed, approval(project, confirm_early_start=True))
+    assert confirmed["blocks"][1]["early_start_confirmed"]
+
+
+@pytest.mark.parametrize("dates", ["2021 – 2020", "2010 – 2012", "2021 – 2025", "2021 – Present"])
+async def test_early_start_confirmation_cannot_override_other_date_errors(test_env, owners, dates):
+    client, _ = owners
+    await draft(test_env, project_dates=dates)
+    ws = await view(client)
+    role, project, _ = ws["blocks"]
+    await decide(
+        client, ws, approval(role), approval(project, confirm_early_start=True), status=422
+    )
+    assert await view(client) == ws
 
 
 async def test_approve_all_skips_invalid_project_and_children(test_env, owners):

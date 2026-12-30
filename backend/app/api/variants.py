@@ -385,7 +385,7 @@ async def save_export(
                 )
                 - len(wording),
                 "generation": diagnostics or None,
-                "editorial": editorial_review(current, output),
+                "editorial": editorial_review(current, output, memory),
                 "automatic_suggestions": accepted if initial else [],
                 "approved_suggestions": [] if initial else accepted,
                 "follow_ups": prompts,

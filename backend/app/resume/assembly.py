@@ -141,23 +141,38 @@ def scope(c):
     )
 
 
-def project_dates_fit(project, role):
-    """Reject known date conflicts without inferring missing months or endpoints."""
-    project_open, *project_dates = chronology({"date_range": project.date_range})
-    role_open, *role_dates = chronology({"date_range": role.date_range})
+def project_date_issue(project_period, role_period):
+    """Distinguish an early start from incompatible or reversed periods."""
+    project_open, *project_dates = chronology({"date_range": project_period})
+    role_open, *role_dates = chronology({"date_range": role_period})
     if not project_dates or not role_dates:
-        return True
+        return None
 
     def earlier(left, right):
         return left[0] < right[0] or (
             left[0] == right[0] and left[1] and right[1] and left[1] < right[1]
         )
 
-    return not (
+    if (
         earlier(project_dates[0], project_dates[-1])
-        or earlier(project_dates[-1], role_dates[-1])
+        or earlier(role_dates[0], role_dates[-1])
+        or (len(project_dates) > 1 and earlier(project_dates[0], role_dates[-1]))
         or (not role_open and (project_open or earlier(role_dates[0], project_dates[0])))
-    )
+    ):
+        return "invalid"
+    if earlier(project_dates[-1], role_dates[-1]):
+        return "early_start"
+    return None
+
+
+def early_start_confirmed(project, role):
+    confirmation = (project.experience or {}).get("early_start")
+    return bool(confirmation and confirmation == relationship(project, role))
+
+
+def project_dates_fit(project, role):
+    issue = project_date_issue(project.date_range, role.date_range)
+    return not issue or (issue == "early_start" and early_start_confirmed(project, role))
 
 
 def source_issue(c, doc_id, documents, sources, by_id):
@@ -192,6 +207,8 @@ def source_issue(c, doc_id, documents, sources, by_id):
         ):
             return "Project link changed. Confirm the role, dates and assignment again."
         if not project_dates_fit(c, role):
+            if project_date_issue(c.date_range, role.date_range) == "early_start":
+                return "Edit the project to confirm the earlier start or correct its dates."
             return "Date conflict. Check the project period against the role dates."
     legacy_manual = not c.provenance and not doc_id and not c.kind and not c.parent_id
     if not legacy_manual and c.provenance not in ("owner", "owner_correction"):
@@ -454,7 +471,7 @@ def single_skill_line(text):
     return wrapped(text, width, 10.5) == 1
 
 
-def editorial_review(rows, output):
+def editorial_review(rows, output, memory):
     warnings = []
     shown = {r["supports"][-1] for r in output if r["supports"]}
     missing = {}
@@ -467,7 +484,11 @@ def editorial_review(rows, output):
         if len(parents) == 2:
             project, role = parents
             dates = [chronology(item)[1:] for item in parents]
-            if all(dates) and dates[0][-1] < dates[1][-1]:
+            if (
+                all(dates)
+                and dates[0][-1] < dates[1][-1]
+                and not early_start_confirmed(memory[project["id"]], memory[role["id"]])
+            ):
                 warnings.append(f"Check project start against role dates · {title(project)}")
         text = fact["claim_text"]
         if re.search(r"\band lead development of\b", text):

@@ -13,7 +13,7 @@ from app.api.support import classify
 from app.db.models import EditorialBlock, ProfileClaim, new_claim_id
 from app.resume import CLAIM_CONTEXT_LIMIT, master
 from app.resume import documents as doc
-from app.resume.assembly import project_dates_fit
+from app.resume.assembly import early_start_confirmed, project_date_issue, project_dates_fit
 from app.resume.experience import Use, ancestry, draft_issue, exclusion
 from app.resume.grouping import clean, valid_parent
 from app.resume.revisions import fingerprint
@@ -28,6 +28,7 @@ class Decision(Contract):
     use: Use
     attest: StrictBool = False
     edit_fact: StrictBool = False
+    confirm_early_start: StrictBool = False
     text: str | None = Field(default=None, min_length=1, max_length=4000)
     context: str | None = Field(default=None, min_length=1, max_length=CLAIM_CONTEXT_LIMIT)
     dates: str | None = Field(default=None, max_length=100)
@@ -41,7 +42,9 @@ class Review(Contract):
     @model_validator(mode="after")
     def check_batch(self):
         if self.approve_all:
-            if any(d.action != "approve" or d.attest for d in self.decisions):
+            if any(
+                d.action != "approve" or d.attest or d.confirm_early_start for d in self.decisions
+            ):
                 raise ValueError("Review edits and confirmations individually.")
         elif len(self.decisions) > 500:
             raise ValueError("Select up to 500 decisions at a time.")
@@ -80,7 +83,7 @@ def apply_edit(c, d):
     c.as_of = datetime.now(UTC).date()
 
 
-def validate(c, items):
+def validate(c, items, decision):
     parent = items.get(c.parent_id)
     if len(c.employer_or_context) > CLAIM_CONTEXT_LIMIT:
         raise HTTPException(
@@ -90,8 +93,14 @@ def validate(c, items):
         raise HTTPException(422, "Only a job or a project can have a heading.")
     if c.parent_id and (not parent or not valid_parent(c, parent) or not parent.verified_by_user):
         raise HTTPException(409, "Confirm the linked heading, context and dates first.")
-    if parent and c.kind == "heading" and not project_dates_fit(c, parent):
-        raise HTTPException(422, "Check the project period against the role dates.")
+    if parent and c.kind == "heading":
+        issue = project_date_issue(c.date_range, parent.date_range)
+        if issue == "invalid":
+            raise HTTPException(422, "Check the project period against the role dates.")
+        if issue == "early_start" and not early_start_confirmed(c, parent):
+            if not decision.confirm_early_start:
+                raise HTTPException(422, "Confirm that this project started before the role.")
+            c.experience = {**(c.experience or {}), "early_start": relationship(c, parent)}
     if not ancestry(c, items):
         raise HTTPException(422, "Check the role and project assignment.")
 
@@ -203,7 +212,9 @@ def fact(uid, b, d, items, sources):
         meta["independent"] = identity(c)
     if d.action == "edit":
         apply_edit(c, d)
-    validate(c, items)
+        if parent and (c.experience or {}).get("approved_role"):
+            c.experience = {**c.experience, "approved_role": relationship(c, parent)}
+    validate(c, items, d)
     context = doc.context_key(c.employer_or_context)
     peers = [
         a
@@ -283,6 +294,7 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
     }
     promoted = {}
     merged = {}
+    resume_permissions = {}
     decisions = []
 
     def merge(record, existing):
@@ -427,7 +439,11 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
                         and d.dates == c.date_range
                         and d.attest
                     ):
+                        previous_use = (c.experience or {}).get("use", "resume")
+                        previous_stamp = doc.stamp(c)
                         c.experience = {**(c.experience or {}), "use": d.use}
+                        if d.use == "resume" and previous_use != "resume":
+                            resume_permissions[c.id] = (previous_stamp, doc.stamp(c))
                     else:
                         apply_edit(c, d)
                         if c.kind == "heading":
@@ -440,7 +456,7 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
                         "approved_role": relationship(c, items[c.parent_id]),
                     }
                 set_verified(c, True)
-                validate(c, items)
+                validate(c, items, d)
             c.updated_at = now
             changed[c.id] = d.id
         if r and r.claim_id:
@@ -513,6 +529,16 @@ async def _apply(db, uid, before, entries, selected, invalid=None):
     remaining = (r for r in pending.values() if r.state == "pending")
     for r in sorted(remaining, key=order):
         b = r.content
+        # Granting résumé use leaves the cited wording intact. Keep pending
+        # overviews only when the prior dependency stamp matched exactly.
+        if b["kind"] == "summary" and resume_permissions:
+            grants = {
+                key: new
+                for key, (prior, new) in resume_permissions.items()
+                if b["dependencies"].get(key) == prior
+            }
+            if grants:
+                b = r.content = {**b, "dependencies": {**b["dependencies"], **grants}}
         if not ({b["parent"], *b["refs"]} & (promoted.keys() | removed)) and not (
             b["parent"] in corrected and not b["refs"]
         ):

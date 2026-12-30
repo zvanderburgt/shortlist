@@ -778,6 +778,62 @@ it("renders approved Markdown separately and edits a line with the keyboard shor
   );
 });
 
+it("switches directly between sections without reopening untouched entries", async () => {
+  const { user, calls } = setup([
+    approved("Developer", { kind: "heading" }),
+    approved("TypeScript", { category: "skill" }),
+    entry("New project", { category: "project" }),
+  ]);
+  await user.click(
+    await screen.findByText("Developer", { selector: ".master-copy" }),
+  );
+  await user.click(block("TypeScript").getByText("TypeScript"));
+  expect(document.activeElement).toBe(screen.getByDisplayValue("TypeScript"));
+  await user.click(block("New project").getByRole("button", { name: "Edit" }));
+  expect(document.activeElement).toBe(screen.getByDisplayValue("New project"));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByLabelText("Wording")).toBeNull();
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+});
+
+it("keeps unsaved corrections when switching back and forth and only saves the active edit", async () => {
+  const first = approved("Built maps");
+  const second = approved("Wrote docs");
+  const { user, calls } = setup([first, second], {
+    responses: {
+      decisions: () =>
+        workspace([first, approved("Wrote docs for APIs")], "next"),
+    },
+  });
+  const confirm = vi.spyOn(window, "confirm");
+  await user.click(await screen.findByText(first.text));
+  await user.keyboard("{End} for transit");
+  await user.click(block(second.text).getByRole("button", { name: "Edit" }));
+  expect(block(first.text).getByText("Unsaved edit")).toBeTruthy();
+  await user.keyboard("{End} for APIs");
+  await user.click(block(first.text).getByText(first.text));
+  expect(document.activeElement).toBe(
+    screen.getByDisplayValue("Built maps for transit"),
+  );
+  await user.click(block(second.text).getByText(second.text));
+  expect(document.activeElement).toBe(
+    screen.getByDisplayValue("Wrote docs for APIs"),
+  );
+  expect(confirm).not.toHaveBeenCalled();
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  await user.click(button("Save as my correction"));
+  expect(
+    await screen.findByDisplayValue("Built maps for transit"),
+  ).toBeTruthy();
+  expect(
+    calls.filter((c) => c.path === "decisions").map((c) => c.body),
+  ).toMatchObject([
+    { decisions: [{ id: second.id, text: "Wrote docs for APIs" }] },
+  ]);
+  expect(button("Save as my correction").disabled).toBe(true);
+  expect(button("Continue from latest version")).toBeTruthy();
+});
+
 it("marks just the proposed date when only the dates changed", async () => {
   const role = approved("Engineer", { kind: "heading", dates: "2020" });
   const { user } = setup([
@@ -947,4 +1003,191 @@ it("keeps clarification local without a Deep connection", async () => {
   await user.click(await screen.findByRole("button", { name: "Resolve" }));
   expect(screen.getByText(overview.reason!)).toBeTruthy();
   expect(screen.queryByText("Respond")).toBeNull();
+});
+
+it("links each blocker by ID, opens its review and returns to the overview as approvals clear", async () => {
+  const first = entry("first", {
+    text: "Built scheduling tools",
+    context: "Transit",
+  });
+  const other = approved("other", { text: first.text, context: "Warehouse" });
+  const summary = entry("Summary", {
+    kind: "summary",
+    derived: true,
+    facts: ["Original wording", other.text],
+    blocking_facts: [
+      { id: first.id, reason: "Review and approve for résumés." },
+    ],
+  });
+  const { user, calls } = setup([summary, other, first], {
+    responses: {
+      decisions: () =>
+        workspace(
+          [
+            { ...summary, blocking_facts: undefined },
+            other,
+            approved("new fact"),
+          ],
+          "next",
+        ),
+    },
+  });
+  const source = await screen.findByRole("link", {
+    name: /Built scheduling tools · Transit/,
+  });
+  expect(source.getAttribute("href")).toBe("#master-block-first");
+  expect(screen.queryByRole("link", { name: /Warehouse/ })).toBeNull();
+  await user.click(details("Summary"));
+  const approve = () =>
+    block("Summary").getByRole<HTMLButtonElement>("button", {
+      name: "Approve for résumés",
+    });
+  expect(approve().disabled).toBe(true);
+  expect(block("Summary").queryByRole("checkbox")).toBeNull();
+  expect(button("Approve all (2)")).toBeTruthy();
+  await user.click(source);
+  const article = document.getElementById("master-block-first")!;
+  expect(document.activeElement).toBe(article);
+  expect(
+    within(article)
+      .getByRole("button", { name: "Review suggestion" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  await user.click(button("Back to overview"));
+  expect(document.activeElement).toBe(
+    screen.getByRole("article", { name: "Summary" }),
+  );
+  await user.click(source);
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+  await user.click(
+    within(article).getByRole("button", { name: "Approve for résumés" }),
+  );
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: "Summary" }),
+    ),
+  );
+  expect(screen.queryByText(/Review before approval/)).toBeNull();
+  expect(approve().disabled).toBe(false);
+  await user.click(approve());
+  expect(
+    calls.filter((c) => c.path === "decisions").at(-1)?.body,
+  ).toMatchObject({
+    revision: "next",
+    decisions: [{ id: summary.id, action: "approve" }],
+  });
+});
+
+it("keeps the overview correction while reviewing a linked private fact and avoids invalid bulk approval", async () => {
+  const fact = approved("Private work", { use: "private", status: "private" });
+  const summary = entry("Overview", {
+    kind: "summary",
+    derived: true,
+    blocking_facts: [
+      { id: fact.id, reason: "Review permissions." },
+      { id: null, reason: "Source unavailable." },
+    ],
+  });
+  const { user, calls } = setup([summary, fact]);
+  await screen.findByText("Review permissions.");
+  expect(screen.getAllByRole("link")).toHaveLength(1);
+  expect(screen.getByText("Source unavailable.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
+  await user.click(block("Overview").getByRole("button", { name: "Edit" }));
+  await user.type(screen.getByLabelText("Wording"), " revised");
+  expect(button("Save as my correction").disabled).toBe(true);
+  await user.click(screen.getByRole("link", { name: /Private work/ }));
+  await user.click(block("Private work").getByRole("button", { name: "Edit" }));
+  expect(screen.getByLabelText("Allow use for").closest("details")?.open).toBe(
+    true,
+  );
+  await user.click(button("Cancel edit"));
+  expect(screen.getByDisplayValue("Overview revised")).toBeTruthy();
+  expect(calls.some((c) => c.path === "decisions")).toBe(false);
+});
+
+const developerRole = approved("Software Developer", {
+  kind: "heading",
+  dates: "September 2024 – Present",
+});
+const earlierProject = entry("Pricing tools", {
+  kind: "heading",
+  category: "project",
+  parent_id: developerRole.id,
+  context: "Lake · Pricing tools",
+  dates: "March 2024 – Present",
+});
+
+it("lets the owner confirm an earlier project start individually without changing either date", async () => {
+  const { user, calls } = setup([
+    developerRole,
+    earlierProject,
+    entry("Pricing detail", { parent_id: earlierProject.id }),
+  ]);
+  await screen.findByRole("article", { name: earlierProject.id });
+  expect(screen.queryByRole("button", { name: /Approve all/ })).toBeNull();
+  await user.click(details(earlierProject.id));
+  expect(
+    screen.getByText(/March 2024.*before.*Software Developer.*September 2024/),
+  ).toBeTruthy();
+  const approve = button("Approve for résumés");
+  expect(approve.disabled).toBe(true);
+  expect(screen.queryByLabelText(/Select for approval/)).toBeNull();
+  await user.click(
+    screen.getByLabelText(/I started this work before taking the role/),
+  );
+  await user.click(approve);
+  expect(calls.find((c) => c.path === "decisions")?.body).toEqual({
+    revision: "base",
+    decisions: [
+      {
+        id: earlierProject.id,
+        action: "approve",
+        use: "resume",
+        confirm_early_start: true,
+      },
+    ],
+  });
+});
+
+it("asks again after editing a confirmed project date and never overrides a reversed range", async () => {
+  const { user, calls } = setup([
+    developerRole,
+    approved(earlierProject.id, {
+      ...earlierProject,
+      status: "approved",
+      claim_id: earlierProject.id,
+      early_start_confirmed: true,
+    }),
+  ]);
+  await screen.findByRole("article", { name: earlierProject.id });
+  await user.click(
+    block(earlierProject.id).getByRole("button", { name: "Edit" }),
+  );
+  const save = button("Save as my correction");
+  expect(save.disabled).toBe(false);
+  const dates = screen.getByLabelText("Dates (optional)");
+  const check = /I started this work before taking the role/;
+  expect(screen.queryByLabelText(check)).toBeNull();
+  fireEvent.change(dates, { target: { value: "2024-02 – Present" } });
+  expect(save.disabled).toBe(true);
+  await user.click(screen.getByLabelText(check));
+  expect(save.disabled).toBe(false);
+  fireEvent.change(dates, { target: { value: "2024-02 – 2023-12" } });
+  expect(screen.queryByLabelText(check)).toBeNull();
+  expect(save.disabled).toBe(true);
+  fireEvent.change(dates, { target: { value: "June 2024 – Present" } });
+  expect(save.disabled).toBe(true);
+  await user.click(screen.getByLabelText(check));
+  await user.click(save);
+  expect(calls.find((c) => c.path === "decisions")?.body).toMatchObject({
+    decisions: [
+      {
+        id: earlierProject.id,
+        action: "edit",
+        dates: "June 2024 – Present",
+        confirm_early_start: true,
+      },
+    ],
+  });
 });
