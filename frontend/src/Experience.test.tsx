@@ -421,6 +421,30 @@ it("edits a bullet in place without rewriting its context or dates", async () =>
   });
 });
 
+it("keeps only the selected Experience editor open across the master and source entries", async () => {
+  const { user, calls } = setup([role, project, stack], {
+    "/api/experience/workspace": workspace(role),
+  });
+  const article = await screen.findByRole("article", { name: role.claim_text });
+  const editMaster = () =>
+    within(article).getByRole("button", { name: "Edit" });
+  await user.click(editMaster());
+  await user.keyboard("{End} II");
+  await user.click(screen.getByTitle("Edit"));
+  expect(screen.queryByLabelText("Wording")).toBeNull();
+  expect(screen.getByLabelText("Experience or skill")).toBeTruthy();
+  await user.click(editMaster());
+  expect(screen.queryByLabelText("Experience or skill")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByDisplayValue("Developer II"));
+  await user.click(screen.getByRole("button", { name: project.claim_text }));
+  expect(screen.queryByLabelText("Wording")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByLabelText("Title"));
+  await user.click(screen.getByText("Cancel"));
+  expect(screen.queryByLabelText("Title")).toBeNull();
+  expect(screen.queryByLabelText("Wording")).toBeNull();
+  expect(calls).toHaveLength(0);
+});
+
 it("switches focus between a manual job's first bullet and header", async () => {
   const first = {
     ...role,

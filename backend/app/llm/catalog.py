@@ -9,15 +9,18 @@ from decimal import Decimal, DecimalException
 import httpx
 
 from app.config import DEFAULT_CLAIM_RESERVATION, Settings
+from app.llm import anthropic
 from app.llm.pricing import BUILTIN_MODEL_PRICING_USD_PER_1M, GO_URL
 
 PROVIDERS = {
+    anthropic.BASE_URL: "anthropic",
     "https://opencode.ai/inference/openai/v1": "opencode",
     GO_URL: "opencode-go",
     "https://api.openai.com/v1": "openai",
     "https://openrouter.ai/api/v1": "openrouter",
 }
 MODEL_LISTS = {
+    "anthropic": anthropic.BASE_URL + "/models?limit=1000",
     "opencode": "https://opencode.ai/inference/v1/models",
     "opencode-go": "https://opencode.ai/inference/go/v1/models",
 }
@@ -56,6 +59,8 @@ def high_claim_limits(cfg: Settings) -> tuple[int, float] | None:
 
 
 def provider(url: str) -> str:
+    if url.rstrip("/") == anthropic.BASE_URL + "/messages":
+        return "anthropic"
     return PROVIDERS.get(base(url), "custom")
 
 
@@ -95,6 +100,11 @@ def price(row: dict, vendor: str) -> dict | None:
 
 def modes(row: dict, fallback: dict, vendor: str) -> list[str]:
     caps = obj(row.get("capabilities"))
+    if vendor == "anthropic":
+        effort = obj(caps.get("effort"))
+        if effort.get("supported") is False:
+            return []
+        return [v for v in anthropic.EFFORTS if obj(effort.get(v)).get("supported") is True]
     supported = caps.get("reasoning", row.get("reasoning"))
     reasoning = obj(supported)
     params = row.get("supported_parameters")
@@ -127,6 +137,14 @@ def modes(row: dict, fallback: dict, vendor: str) -> list[str]:
 
 
 def chat(row: dict, vendor: str) -> bool:
+    if vendor == "anthropic":
+        structured = obj(row.get("capabilities")).get("structured_outputs")
+        return (
+            row.get("type", "model") == "model"
+            and row.get("lifecycle") != "retired"
+            and structured is not False
+            and obj(structured).get("supported") is not False
+        )
     if row.get("type", "chat") != "chat":
         return False
     protocols = obj(row.get("api"))
@@ -200,9 +218,11 @@ async def reference(vendor: str) -> dict:
 async def discover(cfg: Settings) -> list[dict]:
     vendor = provider(cfg.llm_base_url)
     url = MODEL_LISTS.get(vendor, base(cfg.llm_base_url) + "/models")
-    headers = {} if cfg.llm_keyless_local else cfg.llm_custom_headers
-    if not cfg.llm_keyless_local:
-        headers["Authorization"] = "Bearer " + cfg.llm_api_key
+    headers = {}
+    if vendor == "anthropic":
+        headers = anthropic.headers(cfg)
+    elif not cfg.llm_keyless_local:
+        headers = {**cfg.llm_custom_headers, "Authorization": "Bearer " + cfg.llm_api_key}
     data = await read_json(url, headers, 4_000_000)
     rows = data.get("data")
     if not isinstance(rows, list):

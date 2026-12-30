@@ -805,6 +805,11 @@ function DeleteClaimsDialog({
 }
 
 type StrengthenRequest = { id?: string };
+type ClaimEdit = {
+  claim: Claim;
+  textOnly?: boolean;
+  header?: { key: string; field: string; items: Claim[] };
+};
 function Claims({
   data,
   patch,
@@ -813,8 +818,12 @@ function Claims({
   request,
   strengthen,
   finish,
+  selection,
+  edit,
   children,
 }: Props & {
+  selection?: ClaimEdit;
+  edit: (next?: ClaimEdit) => void;
   children: React.ReactNode;
   request?: StrengthenRequest;
   strengthen: (id: string) => void;
@@ -842,14 +851,8 @@ function Claims({
       }
     });
   }
-  const [editing, edit] = useState<Claim>();
-  const [header, setHeader] = useState<{
-    key: string;
-    field: string;
-    items: Claim[];
-  }>();
+  const { claim: editing, header, textOnly } = selection ?? {};
   const [expanded, setExpanded] = useState<string>();
-  const [textOnly, setTextOnly] = useState(false);
   const [actionsFor, setActionsFor] = useState<string>();
   const busy = editing !== undefined;
   const editor = useRef<HTMLFormElement>(null);
@@ -885,19 +888,17 @@ function Claims({
       delete next[draftKey];
       return next;
     });
-    setTextOnly(false);
-    setHeader(undefined);
     edit(undefined);
   }
   function editDetail(claim: Claim, wordingOnly = false) {
     const savedFields = drafts["detail:" + claim.id];
-    setHeader(undefined);
     // A compact editor can't submit changes to context, dates or category.
-    setTextOnly(
-      wordingOnly &&
+    edit({
+      claim,
+      textOnly:
+        wordingOnly &&
         Object.keys(savedFields ?? {}).every((name) => name === "claim_text"),
-    );
-    edit(claim);
+    });
   }
   const [support, setSupport] = useState<string>();
   const [session, start] = useState<{ id: string; topic: string }[]>([]);
@@ -1416,7 +1417,6 @@ function Claims({
           ?.focus();
         return;
       }
-      setTextOnly(false);
       const ids = new Set([first.id]);
       if (heading) {
         for (const c of data.claims)
@@ -1429,8 +1429,7 @@ function Claims({
           ? ids.has(c.id)
           : !c.parent_id && c.kind !== "heading" && groupKey(c) === key,
       );
-      setHeader({ key, field, items });
-      edit(first);
+      edit({ claim: first, header: { key, field, items } });
     }
     const visibleHeading = heading && claims.includes(heading);
     return (
@@ -1632,6 +1631,7 @@ type Panel = "skills" | "preferences" | "import";
 type Composer = { target?: string; initial?: Preview; additive: boolean };
 export function ProfilePage(props: Props) {
   const { data, patch, run, active = true, localOnly } = props;
+  const [editing, edit] = useState<ClaimEdit | { entryId: string }>();
   const [conflict, setConflict] = useState<Profile>();
   const [localPanel, select] = useState<Panel>();
   const [session, setSession] = useState(0);
@@ -1851,6 +1851,8 @@ export function ProfilePage(props: Props) {
           )}
           <Claims
             {...props}
+            selection={editing && "claim" in editing ? editing : undefined}
+            edit={edit}
             active={enabled}
             request={request}
             strengthen={(id) => ask({ id })}
@@ -1859,6 +1861,10 @@ export function ProfilePage(props: Props) {
             {(enabled || visited) && (
               <MasterEditor
                 key={session}
+                editingId={
+                  editing && "entryId" in editing ? editing.entryId : undefined
+                }
+                onEdit={(entryId) => edit(entryId ? { entryId } : undefined)}
                 localOnly={localOnly}
                 data={data}
                 patch={patch}

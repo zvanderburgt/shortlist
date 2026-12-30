@@ -643,6 +643,7 @@ def test_structlog_scrubber_redacts_secrets_and_pii() -> None:
         {
             "event": "Authorization: Bearer sk-secret-123456789 for alice@example.test",
             "api_key": "sk-secret-123456789",
+            "headers": {"X-Api-Key": "private-anthropic-key"},
             "raw_text": "Private resume text",
             "contact_header": {"full_name": "Jordan Vance", "phone": "416-555-0199"},
             "input_tokens": 120,
@@ -651,6 +652,7 @@ def test_structlog_scrubber_redacts_secrets_and_pii() -> None:
     )
     serialized = json.dumps(event)
     assert "sk-secret-123456789" not in serialized
+    assert "private-anthropic-key" not in serialized
     assert "alice@example.test" not in serialized
     assert "Private resume text" not in serialized
     assert "Jordan Vance" not in serialized

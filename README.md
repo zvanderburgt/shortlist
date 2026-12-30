@@ -20,7 +20,7 @@ Browser (Tailscale / LAN)
 
 - **Backend (`backend/`):** Python 3.12+, FastAPI, async SQLAlchemy 2, Alembic, Pydantic v2, `structlog` (with secret/PII log scrubbing).
 - **Database:** PostgreSQL 16 + `pgvector` tuned for low RAM (`shared_buffers=96MB`, `max_connections=30`).
-- **LLM Gateway (`backend/app/llm/`):** Independent Fast and Deep routes using ChatGPT plan access or an OpenAI-compatible client (OpenCode Console, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
+- **LLM Gateway (`backend/app/llm/`):** Independent Fast and Deep routes using ChatGPT plan access, Anthropic’s Claude Messages API, or an OpenAI-compatible client (OpenCode Go, OpenCode Console, OpenAI API, OpenRouter, external Ollama), bounded retries, JSON Schema + Pydantic validation with at most one targeted repair, versioned hashed YAML prompts (`backend/app/prompts/`), per-attempt `llm_runs` accounting, and fail-closed daily/monthly request/token/USD caps.
 - **Privacy-Safe Resume Intake (`backend/app/resume/`, `backend/app/api/`):** PDF, DOCX and pasted text with deterministic local PII scrubbing (full name, email, phone, Canadian postal codes, URLs), local-only contact header storage, explicit SHA-256 confirmation of reviewed redacted text before any model call, source-linked unverified draft claims, and user-scoped profile/claims CRUD.
 - **Frontend (`frontend/`):** React + TypeScript + Vite + Tailwind CSS served by Caddy with a responsive profile, job ranking, review, export and usage workflow.
 - **Auth:** Tailscale-first `AUTH_MODE=trusted_network` (auto-seeds `default@local`), with optional Argon2id password login over HTTPS and legacy passcode support.
@@ -202,9 +202,10 @@ secret or third-party client ID is needed.
 
 #### API and local setup
 
-1. Choose OpenCode Go, OpenCode Console, OpenAI API, OpenRouter, Local or Custom. Paste the
-   provider key or finish typing and leave the key field. Shortlist lists
-   models automatically. **Settings → Models & system → Model connection** reopens the list using
+1. Choose Claude by Anthropic, OpenCode Go, OpenCode Console, OpenAI API,
+   OpenRouter, Local or Custom. Paste the provider key or finish typing and leave
+   the key field. Shortlist lists models automatically.
+   **Settings → Models & system → Model connection** reopens the list using
    the saved key on the server. **Refresh models** retries discovery.
 2. Search **Fast model** for job extraction. Choose **Deep
    model** for resume extraction and tailoring. Each has its own **Thinking** selector. For example,
@@ -225,6 +226,22 @@ secret or third-party client ID is needed.
    of provider, model and thinking setting. Different modes on one model use two checks.
    Only successful checks replace the saved connection. Each attempt counts
    against your limits and may incur charges. No resume or profile is included.
+
+**Claude by Anthropic**
+
+Select **Add provider → Claude by Anthropic** and paste an Anthropic API key.
+[Claude API billing](https://support.claude.com/en/articles/9876003-why-is-claude-api-usage-billed-separately-from-my-paid-claude-plan)
+applies. Assign Claude to Fast, Deep or both. For example, keep OpenCode Go
+on Fast and choose Claude for Deep. Check the rates before **Test & save**.
+
+Shortlist lists models and supported effort levels through Anthropic’s
+[Models API](https://platform.claude.com/docs/en/api/models/list) and requests
+[structured JSON](https://platform.claude.com/docs/en/build-with-claude/structured-outputs/raw-json-schema)
+through the Messages API. For environment setup, set
+`LLM_BASE_URL=https://api.anthropic.com/v1`, use the Anthropic key for
+`LLM_API_KEY`, set `LLM_FAST_MODEL` and `LLM_DEEP_MODEL` to your Claude model
+IDs, and enter their rates in `LLM_MODEL_PRICING_JSON`.
+Claude model IDs selected through OpenCode or OpenRouter stay on those services.
 
 **How API discovery works**
 
@@ -278,7 +295,8 @@ Provider prices are base estimates. Cache discounts, context tiers, time
 multipliers and account-specific charges can change the bill. Reasoning shares
 the completion allowance with visible text and can increase output cost.
 Shortlist reserves an output allowance before each attempt and accounts for
-reported usage afterward. Chat Completions requests send that limit. ChatGPT
+reported usage afterward. Claude Messages sends the allowance as `max_tokens`
+for every request. Chat Completions sends it except for default claim extraction. ChatGPT
 plan routes use the allowance for budget checks only. If a check fails, review the cap, try lower
 effort or choose a model supporting structured JSON. The gateway uses
 [OpenRouter reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens),
@@ -1218,7 +1236,8 @@ Existing deployments inherit these defaults. Optional overrides go in `.env`.
 | Job description | 4,096 | `LLM_EXTRACT_JD_TOKENS` |
 | Resume tailoring | 16,384 | `LLM_TAILOR_RESUME_TOKENS` |
 
-Resume extraction and repairs use the provider’s output limit by default.
+For Claude, Shortlist sends the reserved amount as a hard output limit.
+Other providers use their own output limit for claim extraction and repairs by default.
 Shortlist reserves the amounts above for budget checks. Actual usage can exceed
 the reservation and push spending or token usage over a daily cap. A nondefault
 `LLM_EXTRACT_CLAIMS_TOKENS` or explicit `LLM_GO_HIGH_CLAIMS_TOKENS` also sets

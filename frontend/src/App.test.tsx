@@ -1423,6 +1423,7 @@ it("loads only auth, health and connection until explicit test and save", async 
   for (const name of [
     /ChatGPT via Codex/,
     /ChatGPT direct/,
+    /Claude by Anthropic/,
     /OpenAI API/,
     /OpenCode Go/,
     /OpenRouter/,
@@ -1451,6 +1452,55 @@ it("loads only auth, health and connection until explicit test and save", async 
     daily_usd_cap: "1.25",
   });
   expect(calls.findIndex((c) => c.path === "/profile")).toBeGreaterThan(post);
+});
+
+it("adds Claude for Deep while keeping the saved Fast connection", async () => {
+  responses["/connection"] = {
+    ...firstRun,
+    has_key: true,
+    ready: true,
+    problem: null,
+    max_daily_requests: 20,
+  };
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await link("Settings"));
+  await user.click(await button("Models & system"));
+  await user.click(await button("Model connection"));
+  await user.click(await button("Add provider"));
+  await user.click(await button(/Claude by Anthropic/));
+  const url = "https://api.anthropic.com/v1";
+  expect(screen.getByDisplayValue(url)).toBeTruthy();
+  const rate = { input_per_1m: "3", output_per_1m: "15" };
+  responses["/connection/models"] = {
+    models: [
+      { id: "claude-test", source: "models.dev", rate, modes: ["high"] },
+    ],
+  };
+  await user.click(screen.getByLabelText(/API key/));
+  await user.paste("anthropic-test-key");
+  await screen.findByText(/1 model available/);
+  await user.click(await button("Done"));
+  await user.selectOptions(screen.getByLabelText("Deep provider"), "p2");
+  await user.click(screen.getByLabelText("Deep model"));
+  await user.click(screen.getByRole("option", { name: /claude-test/ }));
+  await user.selectOptions(screen.getByLabelText("Deep thinking"), "high");
+  await user.click(screen.getByLabelText(/I agree/));
+  await user.click(await button("Test & save"));
+  expect(
+    calls.find((c) => c.path === "/connection" && c.body)?.body,
+  ).toMatchObject({
+    fast_id: "p1",
+    deep_id: "p2",
+    llm_fast_model: "fast",
+    llm_deep_model: "claude-test",
+    llm_deep_thinking: "high",
+    deep_rate: rate,
+    providers: {
+      p1: { saved_id: "p1", api_key: "" },
+      p2: { llm_base_url: url, api_key: "anthropic-test-key" },
+    },
+  });
 });
 
 it("drops old endpoint secrets and clears rates when switching providers", async () => {
@@ -2083,7 +2133,9 @@ it("adds, configures, and removes providers through pop-up dialogs with provider
   render(<App />);
   await user.click(await button("Add provider"));
   const picker = screen.getByRole("dialog", { name: "Add a provider" });
-  expect(picker.querySelectorAll(".provider-logo svg").length).toBe(8);
+  for (const card of picker.querySelectorAll(".provider-pick-card")) {
+    expect(card.querySelector(".provider-logo svg")).toBeTruthy();
+  }
   await user.click(within(picker).getByRole("button", { name: /OpenRouter/ }));
   const config = await screen.findByRole("dialog", { name: "OpenRouter" });
   expect(

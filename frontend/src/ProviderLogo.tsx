@@ -1,7 +1,10 @@
+import { Asterisk } from "lucide-react";
+
 export const presets = {
   "Codex · Device code": "codex",
   ChatGPT: "chatgpt",
   OpenAI: "https://api.openai.com/v1",
+  Claude: "https://api.anthropic.com/v1",
   "OpenCode Go": "https://opencode.ai/inference/go/openai/v1",
   "OpenCode Console": "https://opencode.ai/inference/openai/v1",
   OpenRouter: "https://openrouter.ai/api/v1",
@@ -15,6 +18,7 @@ export const presetOrder: PresetKey[] = [
   "Codex · Device code",
   "ChatGPT",
   "OpenAI",
+  "Claude",
   "OpenCode Go",
   "OpenCode Console",
   "OpenRouter",
@@ -48,6 +52,12 @@ export const providerMeta: Record<
     subtitle: "API key · api.openai.com",
     optionLabel: "OpenAI API · API key",
     tone: "openai",
+  },
+  Claude: {
+    title: "Claude by Anthropic",
+    subtitle: "API key · api.anthropic.com",
+    optionLabel: "Claude by Anthropic · API key",
+    tone: "claude",
   },
   "OpenCode Go": {
     title: "OpenCode Go",
@@ -208,6 +218,8 @@ export function ProviderLogo({
     preset === "ChatGPT" ||
     preset === "Codex · Device code" ? (
       <OpenAIMark size={size} />
+    ) : preset === "Claude" ? (
+      <Asterisk size={size} strokeWidth={3} aria-hidden="true" />
     ) : preset === "OpenCode Go" || preset === "OpenCode Console" ? (
       <OpenCodeMark size={size} />
     ) : preset === "OpenRouter" ? (

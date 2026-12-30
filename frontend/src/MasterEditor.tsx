@@ -67,6 +67,8 @@ import "./MasterEditor.css";
 const Markdown = lazy(() => import("react-markdown"));
 
 type EditorProps = {
+  editingId?: string;
+  onEdit: (id?: string) => void;
   data: Pick<Data, "claims" | "docs" | "profile">;
   localOnly?: boolean;
   run: Run;
@@ -76,10 +78,10 @@ type EditorProps = {
   active: boolean;
 };
 
-function focusAt(id: string) {
+function focusAt(id: string, block: ScrollLogicalPosition = "nearest") {
   const element = document.getElementById(id);
   element?.focus({ preventScroll: true });
-  element?.scrollIntoView?.({ block: "nearest" });
+  element?.scrollIntoView?.({ block });
 }
 
 function message(error: unknown) {
@@ -1435,7 +1437,7 @@ function AskDeep({
 }
 
 function jump(id: string) {
-  focusAt("master-" + id);
+  focusAt("master-" + id, id.startsWith("block-") ? "start" : "nearest");
 }
 
 function SectionPicker({
@@ -1528,6 +1530,8 @@ async function download(bundle: boolean) {
 }
 
 export function MasterEditor({
+  editingId,
+  onEdit,
   data,
   run,
   patch,
@@ -1543,8 +1547,10 @@ export function MasterEditor({
   const [note, setNote] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey((n) => n + 1), []);
-  const [draft, setDraft] = useState<Draft>();
-  const [paused, setPaused] = useState<Draft[]>([]);
+  const [drafts, setDrafts] = useState(new Map<string, Draft>());
+  const draft = editingId ? drafts.get(editingId) : undefined;
+  const unsaved = new Map([...drafts].filter(([, value]) => hasChanges(value)));
+  const unfinished = !!draft || unsaved.size > 0;
   const [ask, setAsk] = useState(false);
   const [preview, setPreview] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
@@ -1565,7 +1571,7 @@ export function MasterEditor({
   const [destination, setDestination] = useState<
     string | { following: string[]; from?: string }
   >("");
-  useUnsaved(!!draft || !!working);
+  useUnsaved(unfinished || !!working);
 
   // Only skip the claims patch produced by this exact save. A new source,
   // profile, refresh or return to the editor must still reload permissions.
@@ -1620,46 +1626,47 @@ export function MasterEditor({
   const queue = reviewQueue(pending, byId, overrides, workspace?.skipped);
   const ready = readyForApproval(byId, overrides, workspace?.skipped);
   const canRequest = !localOnly && blocks.some(canAsk);
+  function updateDraft(next: Draft) {
+    setDrafts((current) => new Map(current).set(next.entry.id, next));
+  }
   function startEdit(
     entry: Entry,
-    previous: Draft | undefined,
     { editFact = false, caret, thread }: EditOptions = {},
   ) {
-    // Keep one draft per entry. Linked reviews also return to an untouched overview.
-    const remaining = paused.filter((d) => d !== previous);
-    if (
-      draft &&
-      (hasChanges(draft) ||
-        (reviewLink?.from === draft.entry.id && reviewLink.to === entry.id))
-    )
-      remaining.push(draft);
-    setPaused(remaining);
-    if (previous) {
-      setDraft({
-        ...previous,
-        caret,
-        thread: { ...previous.thread, initiallyOpen: thread?.initiallyOpen },
-      });
-      return;
-    }
-    setDraft({
-      entry,
-      revision,
-      editFact,
-      caret,
-      thread,
-      text: editFact ? (entry.original ?? entry.text) : entry.text,
-      context: entry.context,
-      dates: entry.dates ?? "",
-      use: overrides[entry.id] ?? entry.use,
-      attested: false,
-    });
+    const previous = unsaved.get(entry.id);
+    const next: Draft = previous
+      ? {
+          ...previous,
+          caret,
+          thread: {
+            ...previous.thread,
+            initiallyOpen: thread?.initiallyOpen,
+          },
+        }
+      : {
+          entry,
+          revision,
+          editFact,
+          caret,
+          thread,
+          text: editFact ? (entry.original ?? entry.text) : entry.text,
+          context: entry.context,
+          dates: entry.dates ?? "",
+          use: overrides[entry.id] ?? entry.use,
+          attested: false,
+        };
+    // Keep changed text independently of which single editor is visible.
+    setDrafts(new Map(unsaved).set(entry.id, next));
+    onEdit(entry.id);
   }
   function finishEdit() {
-    const previous = paused.at(-1);
-    setDraft(previous);
-    setPaused(paused.slice(0, -1));
-    if (previous) setActiveLine(previous.entry.id);
+    if (!draft) return;
+    setDrafts((current) => {
+      const next = new Map(current);
+      next.delete(draft.entry.id);
+      return next;
+    });
+    onEdit(undefined);
   }
   const openReview = useCallback((id: string) => {
     setActiveLine(id);
@@ -1698,7 +1705,7 @@ export function MasterEditor({
   }, [destination, working, active, queue, pending, byId, openReview]);
   function onAdd(targetId?: string) {
     if (
-      (draft || ask) &&
+      (unfinished || ask) &&
       !window.confirm("Leave your unfinished edit to add experience?")
     )
       return;
@@ -1790,7 +1797,7 @@ export function MasterEditor({
       } else if (linked) {
         setActiveLine(reviewLink.from);
         setDestination("block-" + reviewLink.from);
-      } else if (!edited || !paused.length) {
+      } else {
         setDestination(
           !approveAll && target ? "block-" + target.id : "feedback",
         );
@@ -1833,12 +1840,14 @@ export function MasterEditor({
     const history = draft.thread?.history ?? [];
     const pending = { answer, history, sending: true };
     function finish(thread: Thread) {
-      setDraft((current) =>
-        current?.thread === pending ? { ...current, thread } : current,
-      );
+      setDrafts((current) => {
+        const active = current.get(draft.entry.id);
+        if (active?.thread !== pending) return current;
+        return new Map(current).set(draft.entry.id, { ...active, thread });
+      });
     }
     run("Waiting for Deep", async () => {
-      setDraft({ ...draft, thread: pending });
+      updateDraft({ ...draft, thread: pending });
       try {
         const result = await api<DeepReply>("/experience/clarify", {
           revision,
@@ -1860,7 +1869,7 @@ export function MasterEditor({
       draft && (
         <Correction
           draft={draft}
-          change={(next) => (next ? setDraft(next) : finishEdit())}
+          change={(next) => (next ? updateDraft(next) : finishEdit())}
           current={entry}
           parent={byId.get(draft.entry.parent_id ?? "")}
           send={localOnly ? undefined : () => reply(draft)}
@@ -2032,6 +2041,18 @@ export function MasterEditor({
               </div>
             )}
           </div>
+          {[...unsaved.values()].map(({ entry }) =>
+            entry.id !== editingId && !byId.has(entry.id) ? (
+              <button
+                key={entry.id}
+                className="secondary"
+                disabled={!!draft?.thread?.sending}
+                onClick={() => startEdit(entry)}
+              >
+                Recover unsaved edit · {entry.text}
+              </button>
+            ) : null,
+          )}
           {draft && !byId.has(draft.entry.id) && correction()}
           {!blocks.length ? (
             <p className="empty-state">
@@ -2082,7 +2103,7 @@ export function MasterEditor({
                     {!!ready.length && (
                       <button
                         className="secondary"
-                        disabled={loading || !!draft}
+                        disabled={loading || unfinished}
                         title="Approve eligible entries in all sections with their current permissions"
                         onClick={() => save(approvals(ready), true)}
                       >
@@ -2116,9 +2137,6 @@ export function MasterEditor({
                       {sections[i - 1]?.name !== name && <h3>{name}</h3>}
                       {entries.map((entry) => {
                         const checked = picked.includes(entry.id);
-                        const previous = paused.find(
-                          (d) => d.entry.id === entry.id,
-                        );
                         return (
                           <article
                             className="master-block"
@@ -2229,13 +2247,14 @@ export function MasterEditor({
                                   choose(
                                     picked.filter((key) => key !== entry.id),
                                   );
-                                  startEdit(entry, previous, options);
+                                  startEdit(entry, options);
                                 }}
                               />
                             )}
-                            {previous && hasChanges(previous) && (
-                              <small>Unsaved edit</small>
-                            )}
+                            {entry.id !== editingId &&
+                              unsaved.has(entry.id) && (
+                                <small>Unsaved edit</small>
+                              )}
                             <ApprovalBlockers
                               entry={entry}
                               byId={byId}

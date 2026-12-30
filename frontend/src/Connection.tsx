@@ -577,6 +577,12 @@ function ProviderConfigDialog({
               subscription.
             </div>
           )}
+          {provider === "Claude" && (
+            <div className="info">
+              Use an Anthropic API key. API usage is billed separately from a
+              Claude subscription.
+            </div>
+          )}
           <SettingToggle
             title="Keyless local service"
             description="Use a private address reachable from the API container. Shortlist sends no API key or custom headers in this mode."

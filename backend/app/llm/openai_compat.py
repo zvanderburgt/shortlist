@@ -1,4 +1,4 @@
-"""Configurable httpx OpenAI-compatible LLM client with retries, repair, and budget ledger."""
+"""Structured LLM gateway with retries, repair, and budget ledger."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from app.config import DEFAULT_CLAIM_RESERVATION, Settings
-from app.llm import codex, plan
+from app.llm import anthropic, codex, plan
 from app.llm.catalog import high_claim_limits, is_go_deepseek_flash, provider
 from app.llm.diagnostics import IncompleteStream, counters, read_completion
 from app.llm.errors import LLMError, LLMRequestError, StructuredOutputError
@@ -96,6 +96,10 @@ def _extract_message_content(body: dict[str, Any]) -> str:
         raise StructuredOutputError("Invalid LLM choice payload", error_code="invalid_choice")
     if first.get("finish_reason") in ("length", "max_tokens"):
         raise StructuredOutputError("Model reached output limit", error_code="output_limit")
+    if first.get("finish_reason") == "context_too_large":
+        raise StructuredOutputError("Model reached context limit", error_code="context_too_large")
+    if first.get("finish_reason") == "content_filter":
+        raise StructuredOutputError("Provider declined the request", error_code="content_filter")
     message = first.get("message")
     if not isinstance(message, dict):
         raise StructuredOutputError("LLM choice missing message", error_code="missing_message")
@@ -154,7 +158,7 @@ class StructuredCompletionResult[M: BaseModel]:
 
 
 class OpenAICompatClient:
-    """Async httpx client for OpenAI-compatible endpoints (OpenCode, OpenAI, OpenRouter, Ollama)."""
+    """Shared client for Chat Completions, Claude Messages and ChatGPT plan routes."""
 
     def __init__(
         self,
@@ -259,17 +263,30 @@ class OpenAICompatClient:
         ):
             mode = "disabled"
         grant = None
+        vendor = "plan" if cfg.plan_slot else provider(cfg.llm_base_url)
         if cfg.plan_slot:
             if not cfg.codex_device:
                 grant = Grant(cfg, user_id, cfg.plan_slot)
             payload = plan.request_body(model_id, messages, response_schema, mode)
             estimated_tokens = estimate_input_tokens(messages) + len(payload["instructions"])
             estimate_out = cfg.output_limit(task_type, mode)
+        elif vendor == "anthropic":
+            url = anthropic.BASE_URL + "/messages"
+            headers = anthropic.headers(cfg)
+            # Messages requires a hard max_tokens even for default claim extraction.
+            reservation_only = False
+            estimate_out = cfg.output_limit(task_type, mode)
+            payload = anthropic.request_body(
+                model_id, messages, response_schema, mode, estimate_out
+            )
+            estimated_tokens = estimate_input_tokens(messages) + len(
+                json.dumps(payload["output_config"])
+            )
         else:
             url, headers, payload, estimated_tokens, estimate_out = self._chat_request(
                 cfg, model_id, messages, response_schema, mode, task_type, reservation_only
             )
-            if provider(cfg.llm_base_url) == "opencode-go":
+            if vendor == "opencode-go":
                 headers = {
                     k: v
                     for k, v in headers.items()
@@ -403,6 +420,8 @@ class OpenAICompatClient:
                             body = streamed if streamed is not None else response.json()
                         if not isinstance(body, dict):
                             raise ValueError("Expected object")
+                        if vendor == "anthropic":
+                            body = anthropic.completion(body)
                     except ValueError as exc:
                         await fail("error", "invalid_http_json")
                         raise LLMRequestError(
@@ -477,7 +496,10 @@ class OpenAICompatClient:
                 )
 
                 if (
-                    response.status_code in _RETRYABLE_STATUS_CODES
+                    (
+                        response.status_code in _RETRYABLE_STATUS_CODES
+                        or (vendor == "anthropic" and response.status_code == 529)
+                    )
                     and attempt < max_attempts - 1
                     and not (response.status_code == 504 and timeout_seconds is not None)
                 ):
@@ -593,7 +615,7 @@ class OpenAICompatClient:
         discovery_metadata: dict | None = None,
         still_allowed: Callable[[], Awaitable[bool]] | None = None,
     ) -> StructuredCompletionResult[T]:
-        """Call OpenAI-compatible endpoint, validate with Pydantic, and run at most one repair."""
+        """Call the selected provider, validate with Pydantic, and run at most one repair."""
         configured_model = (
             self._settings.llm_deep_model if slot == "deep" else self._settings.llm_fast_model
         )

@@ -249,6 +249,8 @@ async def connect(
                 "http_403": "Check key and model permissions.",
                 "http_404": "Check base URL and model ID.",
                 "http_429": "Provider limit reached. Retry later.",
+                "http_529": "Provider overloaded. Retry later.",
+                "content_filter": "The provider declined the test request.",
                 "timeout": "Provider timed out. Check connectivity or lower thinking effort.",
                 "empty_content": "Try less thinking effort or a different model.",
                 "transport_error": "Check the server address and TLS connection.",

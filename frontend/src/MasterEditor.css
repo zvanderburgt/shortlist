@@ -9,6 +9,18 @@
 .master-editor :is(section, article, textarea) {
   scroll-margin-block: 5rem;
 }
+/* Keep the app's usual clearance when a sticky notice is visible. */
+html:has(.master-block:focus):not(
+    :has(.workspace > :is(.notice, .workspace-error))
+  ) {
+  scroll-padding-top: 0.8rem;
+}
+.master-editor .master-block {
+  scroll-margin-block-start: 0;
+}
+.master-paper h3 + .master-block {
+  scroll-margin-block-start: 2rem;
+}
 .master-page {
   display: grid;
   grid-template-columns: minmax(9rem, 24%) minmax(0, 1fr);
@@ -307,9 +319,19 @@
   background: #f4faf7;
   box-shadow: inset 2px 0 var(--green);
 }
-.master-block:focus-visible {
+.master-block:focus,
+.master-block[data-active="true"]:has(.master-notes, .master-correction) {
   outline: 2px solid var(--green);
   outline-offset: 1px;
+}
+/* Let even the final entry reach the top without moving the content below it. */
+.master-block[data-active="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 1px;
+  height: 100dvh;
+  pointer-events: none;
 }
 .master-line mark,
 .master-key span {

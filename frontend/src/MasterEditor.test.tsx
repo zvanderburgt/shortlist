@@ -9,7 +9,8 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import { MasterEditor } from "./MasterEditor";
+import { useState } from "react";
+import { MasterEditor as Editor } from "./MasterEditor";
 import { type Profile, type Run, usageEvent } from "./api";
 import { type Entry, type Workspace } from "./masterEditorModel";
 
@@ -57,6 +58,13 @@ function workspace(blocks: Entry[], revision = "base"): Workspace {
     ).length,
     markdown: "untrusted cache",
   };
+}
+
+function MasterEditor(
+  props: Omit<React.ComponentProps<typeof Editor>, "editingId" | "onEdit">,
+) {
+  const [editingId, onEdit] = useState<string>();
+  return <Editor {...props} editingId={editingId} onEdit={onEdit} />;
 }
 
 function setup(
@@ -822,6 +830,9 @@ it("keeps unsaved corrections when switching back and forth and only saves the a
   expect(confirm).not.toHaveBeenCalled();
   expect(calls.some((c) => c.path === "decisions")).toBe(false);
   await user.click(button("Save as my correction"));
+  await waitFor(() => expect(screen.queryByLabelText("Wording")).toBeNull());
+  expect(block(first.text).getByText("Unsaved edit")).toBeTruthy();
+  await user.click(block(first.text).getByRole("button", { name: "Edit" }));
   expect(
     await screen.findByDisplayValue("Built maps for transit"),
   ).toBeTruthy();
@@ -832,6 +843,21 @@ it("keeps unsaved corrections when switching back and forth and only saves the a
   ]);
   expect(button("Save as my correction").disabled).toBe(true);
   expect(button("Continue from latest version")).toBeTruthy();
+});
+
+it("leaves a removed entry closed until its unsaved text is requested", async () => {
+  const { user } = setup([approved("Maps"), approved("Docs")]);
+  await user.click(await screen.findByText("Maps"));
+  await user.keyboard("{End} for transit");
+  await user.click(block("Docs").getByRole("button", { name: "Edit" }));
+  await user.click(button("Save as my correction"));
+  const recover = await screen.findByRole("button", {
+    name: /Recover unsaved edit · Maps/,
+  });
+  expect(screen.queryByLabelText("Wording")).toBeNull();
+  await user.click(recover);
+  expect(screen.getByDisplayValue("Maps for transit")).toBeTruthy();
+  expect(button("Save as my correction").disabled).toBe(true);
 });
 
 it("marks just the proposed date when only the dates changed", async () => {
@@ -960,18 +986,18 @@ it("opens the overview automatically when its last confirmation is approved", as
         ),
     },
   });
-  await user.click(await screen.findByRole("button", { name: /Review next/ }));
-  expect(document.activeElement).toBe(
-    screen.getByRole("article", { name: fact.id }),
-  );
+  const source = await screen.findByRole("article", { name: fact.id });
+  const overview = screen.getByRole("article", { name: summary.id });
+  source.scrollIntoView = vi.fn();
+  overview.scrollIntoView = vi.fn();
+  await user.click(button(/Review next/));
+  expect(document.activeElement).toBe(source);
+  expect(source.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
   await user.click(details(fact.id));
   await user.click(screen.getByLabelText("I confirm this is my contribution"));
   await user.click(button("Approve for résumés"));
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      screen.getByRole("article", { name: summary.id }),
-    ),
-  );
+  await waitFor(() => expect(document.activeElement).toBe(overview));
+  expect(overview.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
   expect(details(summary.id).getAttribute("aria-expanded")).toBe("true");
 });
 
@@ -1271,6 +1297,8 @@ it("keeps the overview correction while reviewing a linked private fact and avoi
     true,
   );
   await user.click(button("Cancel edit"));
+  expect(screen.queryByLabelText("Wording")).toBeNull();
+  await user.click(block("Overview").getByRole("button", { name: "Edit" }));
   expect(screen.getByDisplayValue("Overview revised")).toBeTruthy();
   expect(calls.some((c) => c.path === "decisions")).toBe(false);
 });

@@ -12,6 +12,7 @@ import structlog
 
 _SENSITIVE_KEY_FRAGMENTS = (
     "api_key",
+    "x-api-key",
     "authorization",
     "bearer",
     "secret",

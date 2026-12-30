@@ -1420,6 +1420,10 @@ button.posting-title:enabled:active {
   background: #f1f3f5;
   color: #18181b;
 }
+.provider-logo.tone-claude {
+  background: #fff0e8;
+  color: #b84a21;
+}
 .provider-logo.tone-chatgpt {
   background: #e4f5ef;
   color: #0d8a6a;
