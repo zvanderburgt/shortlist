@@ -152,6 +152,28 @@ export function reviewQueue(
   return direct.length ? direct : independent;
 }
 
+// Both navigation paths choose from the current queue, even if saving
+// changed the order or unlocked a suggestion that wasn't eligible before.
+export function nextReview(
+  blocks: Entry[],
+  queue: Entry[],
+  after: string,
+  origin?: Entry,
+) {
+  const available = new Set(queue.map((entry) => entry.id));
+  if (origin) {
+    if (available.has(origin.id)) return { id: origin.id };
+    const linked = origin.blocking_facts?.find(
+      ({ id }) => id && available.has(id),
+    );
+    if (linked?.id) return { id: linked.id, from: origin.id };
+  }
+  const start = blocks.findIndex((entry) => entry.id === after) + 1;
+  const next =
+    blocks.slice(start).find((entry) => available.has(entry.id)) ?? queue[0];
+  return next && { id: next.id };
+}
+
 export function approvals(entries: Entry[]): Decision[] {
   return entries.map(({ id, use }) => ({ id, action: "approve", use }));
 }

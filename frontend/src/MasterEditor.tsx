@@ -51,6 +51,7 @@ import {
   differences,
   missingParent,
   needsReview,
+  nextReview,
   outline,
   permission,
   projectDateIssue,
@@ -65,6 +66,8 @@ import {
 import "./MasterEditor.css";
 
 const Markdown = lazy(() => import("react-markdown"));
+
+type ReviewMode = "focus" | "open" | "blockers";
 
 type EditorProps = {
   editingId?: string;
@@ -1569,7 +1572,7 @@ export function MasterEditor({
   const [cursor, setCursor] = useState("");
   const request = useRef<AbortController | undefined>(undefined);
   const [destination, setDestination] = useState<
-    string | { following: string[]; from?: string }
+    string | { mode: ReviewMode; after: string; from?: string }
   >("");
   useUnsaved(unfinished || !!working);
 
@@ -1685,24 +1688,20 @@ export function MasterEditor({
       setDestination("");
       return;
     }
-    // Resolve against the saved outline, once the review controls are enabled.
-    // Only the explicit Review blockers action should open a blocked entry.
-    const available = new Set(queue.map((entry) => entry.id));
-    const origin = byId.get(destination.from ?? "");
-    const linked = origin?.blocking_facts?.find(
-      ({ id }) => id && available.has(id),
-    )?.id;
-    const id =
-      origin && available.has(origin.id)
-        ? origin.id
-        : (linked ??
-          destination.following.find((id) => available.has(id)) ??
-          queue[0]?.id);
-    if (!id) return setDestination("feedback");
-    if (origin && id === linked) setReviewLink({ from: origin.id, to: id });
-    setCursor(id);
-    openReview(id);
-  }, [destination, working, active, queue, byId, openReview]);
+    // Wait until the saved outline is rendered and its controls are enabled.
+    const next = nextReview(
+      blocks,
+      destination.mode === "blockers" ? pending : queue,
+      destination.after,
+      byId.get(destination.from ?? ""),
+    );
+    if (!next) return setDestination("feedback");
+    if (next.from) setReviewLink({ from: next.from, to: next.id });
+    setCursor(next.id);
+    if (destination.mode !== "focus") return openReview(next.id);
+    setActiveLine(next.id);
+    setDestination("block-" + next.id);
+  }, [destination, working, active, blocks, queue, pending, byId, openReview]);
   function onAdd(targetId?: string) {
     if (
       (unfinished || ask) &&
@@ -1711,15 +1710,12 @@ export function MasterEditor({
       return;
     add(targetId);
   }
-  function reviewNext() {
-    const targets = queue.length ? queue : pending;
-    const index = targets.findIndex((entry) => entry.id === cursor);
-    const id = targets[(index + 1) % targets.length].id;
-    setCursor(id);
+  function advanceReview(mode: ReviewMode, after = cursor, from?: string) {
     setPreview(false);
-    if (!queue.length) return openReview(id);
-    setActiveLine(id);
-    setDestination("block-" + id);
+    setDestination({ mode, after, from });
+  }
+  function reviewNext() {
+    advanceReview(queue.length ? "focus" : "blockers");
   }
   function perform(label: string, operation: () => Promise<void>) {
     run(label, async () => {
@@ -1770,9 +1766,7 @@ export function MasterEditor({
           ({ id }) => result.merged?.[id] ?? byId.get(id)?.claim_id ?? id,
         ),
       );
-      const target =
-        result.blocks.find((e) => originals.has(e.id)) ??
-        result.blocks.find(needsReview);
+      const target = result.blocks.find((e) => originals.has(e.id));
       const linked =
         reviewLink &&
         !approveAll &&
@@ -1780,22 +1774,29 @@ export function MasterEditor({
         result.blocks.some((e) => e.id === reviewLink.from);
       if (linked) setReviewLink(undefined);
       const last = decisions.at(-1);
+      const reviewed = last && byId.get(last.id);
       if (
         !approveAll &&
         result.pending &&
-        last?.action === "approve" &&
-        byId.get(last.id)?.status === "pending"
+        reviewed &&
+        (needsReview(reviewed) || linked) &&
+        (last.action === "approve" || last.action === "edit")
       ) {
-        // Approving a proposal can replace its ID. Keep the following entries
-        // in reading order so we can continue even when the original is gone.
-        const index = pending.findIndex((entry) => entry.id === last.id);
-        setDestination({
-          following: pending.slice(index + 1).map((entry) => entry.id),
-          from: linked ? reviewLink.from : undefined,
-        });
+        // A proposal can disappear on approval. Use the closest surviving
+        // position, leaving the choice of the next entry to the refreshed queue.
+        const remaining = new Set(result.blocks.map((entry) => entry.id));
+        let index = blocks.indexOf(reviewed);
+        while (index >= 0 && !remaining.has(blocks[index].id)) index--;
+        advanceReview(
+          "open",
+          blocks[index]?.id ?? "",
+          linked ? reviewLink.from : undefined,
+        );
       } else if (linked) {
         setActiveLine(reviewLink.from);
         setDestination("block-" + reviewLink.from);
+      } else if (!approveAll && !target && result.pending) {
+        advanceReview("focus");
       } else {
         setDestination(
           !approveAll && target ? "block-" + target.id : "feedback",

@@ -926,6 +926,59 @@ it("cycles through independently approvable entries before children or blocked o
   expect(calls.some((call) => call.path === "decisions")).toBe(false);
 });
 
+it.each(["Review next", "Approve for résumés"])(
+  "%s picks the first eligible entry in the current order, skipping blockers",
+  async (action) => {
+    const current = entry("Current");
+    const blocked = entry("Blocked", {
+      blocking_facts: [{ id: null, reason: "Missing source." }],
+    });
+    const next = entry("First available");
+    const later = entry("Later");
+    const saved = [approved(current.id), blocked, next, later];
+    const manual = action === "Review next";
+    const { user } = setup(manual ? saved : [current, blocked, later, next], {
+      responses: { decisions: () => workspace(saved, "saved") },
+    });
+    await screen.findByRole("article", { name: current.text });
+    if (!manual) await user.click(details(current.text));
+    await user.click(button(manual ? /Review next/ : action));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("article", { name: next.text }),
+      ),
+    );
+    expect(details(blocked.text).getAttribute("aria-expanded")).toBe("false");
+    await user.click(button(/Review next/));
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: later.text }),
+    );
+  },
+);
+
+it("skips the first blocked suggestion when saving a correction replaces its ID", async () => {
+  const current = entry("Correct me");
+  const blocked = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [{ id: null, reason: "Missing source." }],
+  });
+  const next = entry("Available");
+  const { user } = setup([blocked, current, next], {
+    responses: {
+      decisions: () =>
+        workspace([blocked, approved("Corrected"), next], "saved"),
+    },
+  });
+  await screen.findByRole("article", { name: current.text });
+  await user.click(block(current.text).getByRole("button", { name: "Edit" }));
+  await user.click(button("Save as my correction"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: next.text }),
+    ),
+  );
+});
+
 it("continues from the approved heading to its newly available detail and wraps in reading order", async () => {
   const first = entry("Earlier entry");
   const role = entry("Engineer", { kind: "heading" });
