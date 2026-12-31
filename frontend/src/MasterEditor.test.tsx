@@ -1048,6 +1048,70 @@ it("continues through linked facts before returning to the unblocked overview", 
   expect(details(summary.id).getAttribute("aria-expanded")).toBe("true");
 });
 
+it("stops automatic review when only blockers remain until Review blockers is clicked", async () => {
+  const fact = entry("Built maps");
+  const summary = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [{ id: null, reason: "Source unavailable." }],
+  });
+  const { user } = setup([summary, fact], {
+    responses: {
+      decisions: () => workspace([summary, approved(fact.id)], "saved"),
+    },
+  });
+  await screen.findByRole("article", { name: fact.text });
+  await user.click(details(fact.text));
+  await user.click(button("Approve for résumés"));
+  const blockers = await screen.findByRole("button", {
+    name: "Review blockers (1)",
+  });
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      document.getElementById("master-feedback"),
+    ),
+  );
+  expect(details(summary.text).getAttribute("aria-expanded")).toBe("false");
+  await user.click(blockers);
+  expect(details(summary.text).getAttribute("aria-expanded")).toBe("true");
+});
+
+it("skips a still-blocked overview after approving a linked fact with an edit open", async () => {
+  const fact = entry("Built maps");
+  const next = entry("Reviewed routes");
+  const other = approved("Wrote docs");
+  const missing = { id: null, reason: "Source unavailable." };
+  const summary = entry("Overview", {
+    kind: "summary",
+    blocking_facts: [{ id: fact.id, reason: "Approve this fact." }, missing],
+  });
+  const { user } = setup([summary, fact, next, other], {
+    responses: {
+      decisions: () =>
+        workspace(
+          [
+            { ...summary, blocking_facts: [missing] },
+            approved(fact.id),
+            next,
+            other,
+          ],
+          "saved",
+        ),
+    },
+  });
+  await user.click(await screen.findByText(other.text));
+  await user.keyboard("{End} revised");
+  await user.click(screen.getByRole("link", { name: /Built maps/ }));
+  await user.click(button("Approve for résumés"));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("article", { name: next.text }),
+    ),
+  );
+  expect(details(next.text).getAttribute("aria-expanded")).toBe("true");
+  expect(details(summary.text).getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByDisplayValue("Wrote docs revised")).toBeTruthy();
+});
+
 it("shows the blocker list when no independent review is left", async () => {
   const fact = approved("Private work", { use: "private", status: "private" });
   const { user } = setup([

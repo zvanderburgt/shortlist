@@ -1686,8 +1686,8 @@ export function MasterEditor({
       return;
     }
     // Resolve against the saved outline, once the review controls are enabled.
-    const targets = queue.length ? queue : pending;
-    const available = new Set(targets.map((entry) => entry.id));
+    // Only the explicit Review blockers action should open a blocked entry.
+    const available = new Set(queue.map((entry) => entry.id));
     const origin = byId.get(destination.from ?? "");
     const linked = origin?.blocking_facts?.find(
       ({ id }) => id && available.has(id),
@@ -1697,12 +1697,12 @@ export function MasterEditor({
         ? origin.id
         : (linked ??
           destination.following.find((id) => available.has(id)) ??
-          targets[0]?.id);
+          queue[0]?.id);
     if (!id) return setDestination("feedback");
     if (origin && id === linked) setReviewLink({ from: origin.id, to: id });
     setCursor(id);
     openReview(id);
-  }, [destination, working, active, queue, pending, byId, openReview]);
+  }, [destination, working, active, queue, byId, openReview]);
   function onAdd(targetId?: string) {
     if (
       (unfinished || ask) &&
@@ -1782,7 +1782,6 @@ export function MasterEditor({
       const last = decisions.at(-1);
       if (
         !approveAll &&
-        !draft &&
         result.pending &&
         last?.action === "approve" &&
         byId.get(last.id)?.status === "pending"

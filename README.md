@@ -1583,7 +1583,8 @@ stay pending. If a check fails, the editor shows the reason beside the entry.
 entries that need your confirmation or correction. It skips suggestions
 waiting on a heading or cited fact. After you approve an entry or a selection,
 the next available review opens automatically. When every remaining suggestion
-is blocked, **Review blockers** shows what needs attention.
+is blocked, automatic review stops. Choose **Review blockers** to see what
+needs attention.
 
 If a project began before you formally took a role and continued into it,
 open the project, check **I started this work before taking the role** and
